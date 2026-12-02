@@ -21,6 +21,7 @@
     "ItemMixin",
     "ItemModelManagerMixin",
     "LancingMixin",
+    "LivingEntityHandSwingMixin",
     "LocalPlayPacketMixin",
     "LocalNetworkHandlerMixin",
     "LocalPlayWorldMixin",

@@ -2,6 +2,8 @@ package dev.yachiyoc.config;
 
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonPrimitive;
 import net.fabricmc.loader.api.FabricLoader;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -14,6 +16,9 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 
 /**
  * JSON configuration. Writes through a temp file + atomic move so a crash cannot
@@ -90,6 +95,39 @@ public final class ConfigManager {
         }
         if (data.hudElements == null) {
             data.hudElements = new java.util.ArrayList<>();
+        }
+        migrateHandRender();
+    }
+
+    private void migrateHandRender() {
+        Boolean wasEnabled = data.moduleStates.remove("hand_render");
+        Map<String, JsonElement> legacy = data.moduleSettings.remove("hand_render");
+        if (wasEnabled == null && legacy == null) return;
+        if (legacy == null) legacy = Map.of();
+        var handView = data.moduleSettings.computeIfAbsent("hand_view", id -> new LinkedHashMap<>());
+
+        JsonElement balloon = handView.get("balloon");
+        if (balloon == null || balloon.isJsonNull()) {
+            JsonElement oldBalloon = legacy.get("balloon");
+            boolean showBalloon = Boolean.TRUE.equals(wasEnabled)
+                    && (oldBalloon == null || !oldBalloon.isJsonPrimitive() || oldBalloon.getAsBoolean());
+            handView.put("balloon", new JsonPrimitive(showBalloon));
+            if (showBalloon) data.moduleStates.put("hand_view", true);
+        }
+
+        for (String key : List.of("balloon_size", "rope_length", "can_pop", "respawn_delay",
+                "key:balloon", "key:can_pop")) {
+            JsonElement value = legacy.get(key);
+            if (value != null && value.isJsonPrimitive()) handView.putIfAbsent(key, value);
+        }
+
+        JsonElement oldBind = legacy.get("bind");
+        JsonElement handViewBind = handView.get("bind");
+        if (oldBind instanceof JsonPrimitive key && key.isNumber() && key.getAsInt() > 0
+                && (handViewBind == null || !handViewBind.isJsonPrimitive() || handViewBind.getAsInt() <= 0)) {
+            handView.put("bind", oldBind);
+            JsonElement trigger = legacy.get("trigger");
+            if (trigger != null && trigger.isJsonPrimitive()) handView.put("trigger", trigger);
         }
     }
 

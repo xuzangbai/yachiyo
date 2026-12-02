@@ -2,7 +2,7 @@ package dev.yachiyoc.render.v1_21_11;
 
 import com.mojang.blaze3d.systems.RenderSystem;
 import dev.yachiyoc.mixin.GameRendererAccessor;
-import dev.yachiyoc.module.impl.render.HandRender;
+import dev.yachiyoc.module.impl.render.HandView;
 import net.fabricmc.fabric.api.client.rendering.v1.LivingEntityFeatureRendererRegistrationCallback;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.model.ModelPart;
@@ -44,7 +44,7 @@ public final class BalloonWrist {
 
     public static void captureArm(MinecraftClient client, Arm arm, ModelPart part, MatrixStack matrices,
                                   OrderedRenderCommandQueue queue, int light) {
-        HandRender hand = firstPersonArm(client, arm);
+        HandView hand = firstPersonArm(client, arm);
         if (hand == null) return;
         boolean slim = isSlim(client);
         matrices.push();
@@ -66,7 +66,7 @@ public final class BalloonWrist {
 
     public static void captureItem(MinecraftClient client, Arm arm, MatrixStack matrices,
                                    OrderedRenderCommandQueue queue, int light) {
-        HandRender hand = firstPersonArm(client, arm);
+        HandView hand = firstPersonArm(client, arm);
         if (hand == null) return;
         float side = arm == Arm.RIGHT ? 1 : -1;
         Vec3d grip = new Vec3d(0.09F * side, -0.15F, 0.115F);
@@ -75,9 +75,9 @@ public final class BalloonWrist {
         if (hand.tetherVisible()) submitBow(matrices, queue, grip, 0, face, 0.015, false, light);
     }
 
-    private static HandRender firstPersonArm(MinecraftClient client, Arm arm) {
+    private static HandView firstPersonArm(MinecraftClient client, Arm arm) {
         if (client.player != null && client.getCameraEntity() == client.player
-                && client.options.getPerspective().isFirstPerson() && client.player.getMainArm() == arm) return HandRender.active();
+                && client.options.getPerspective().isFirstPerson() && client.player.getMainArm() == arm) return HandView.activeBalloon();
         return null;
     }
 
@@ -147,7 +147,7 @@ public final class BalloonWrist {
         public void render(MatrixStack matrices, OrderedRenderCommandQueue queue, int light,
                            PlayerEntityRenderState state, float limbAngle, float limbDistance) {
             MinecraftClient client = MinecraftClient.getInstance();
-            HandRender hand = HandRender.active();
+            HandView hand = HandView.activeBalloon();
             if (hand == null || client.player == null || state.id != client.player.getId()
                     || client.options.getPerspective().isFirstPerson()) return;
             var model = getContextModel();

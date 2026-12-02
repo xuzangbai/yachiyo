@@ -1,8 +1,12 @@
 package dev.yachiyoc.mixin;
 
+import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import dev.yachiyoc.YachiyoC;
 import dev.yachiyoc.module.Module;
+import dev.yachiyoc.module.impl.render.HandView;
 import dev.yachiyoc.render.v1_21_11.BalloonWrist;
+import dev.yachiyoc.render.v1_21_11.HandViewRenderer;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.render.command.OrderedRenderCommandQueue;
 import net.minecraft.client.render.entity.PlayerEntityRenderer;
@@ -24,6 +28,23 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
  */
 @Mixin(PlayerEntityRenderer.class)
 public abstract class EntityRendererMixin {
+    @WrapMethod(method = {"renderRightArm", "renderLeftArm"}, require = 2)
+    private void yachiyoc$transformFirstPersonArm(MatrixStack matrices, OrderedRenderCommandQueue queue, int light,
+                                                 Identifier skin, boolean sleeve, Operation<Void> original) {
+        HandView view = HandView.activeFor(MinecraftClient.getInstance().player);
+        if (view == null) {
+            original.call(matrices, queue, light, skin, sleeve);
+            return;
+        }
+        matrices.push();
+        try {
+            HandViewRenderer.applyTransform(matrices, view.armTransform());
+            original.call(matrices, queue, light, skin, sleeve);
+        } finally {
+            matrices.pop();
+        }
+    }
+
     @Inject(method = "renderRightArm", at = @At("TAIL"))
     private void yachiyoc$rightWrist(MatrixStack matrices, OrderedRenderCommandQueue queue, int light,
                                      Identifier skin, boolean sleeve, CallbackInfo ci) {

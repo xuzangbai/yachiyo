@@ -1,6 +1,6 @@
 package dev.yachiyoc.mixin;
 
-import dev.yachiyoc.module.impl.render.HandRender;
+import dev.yachiyoc.module.impl.render.HandView;
 import dev.yachiyoc.platform.MinecraftClientAccessor;
 import dev.yachiyoc.ui.home.YachiyoHomeScreen;
 import net.minecraft.client.MinecraftClient;
@@ -49,8 +49,8 @@ public abstract class MinecraftClientMixin implements MinecraftClientAccessor {
 
     @Inject(method = "doAttack", at = @At("HEAD"), cancellable = true)
     private void yachiyoc$hitLocalBalloon(CallbackInfoReturnable<Boolean> cir) {
-        HandRender hand = HandRender.active();
+        HandView hand = HandView.activeBalloon();
         // A handled press also suppresses vanilla's held-button block breaking on this tick.
-        if (hand != null && hand.attack((MinecraftClient) (Object) this)) cir.setReturnValue(true);
+        if (hand != null && hand.attackBalloon((MinecraftClient) (Object) this)) cir.setReturnValue(true);
     }
 }

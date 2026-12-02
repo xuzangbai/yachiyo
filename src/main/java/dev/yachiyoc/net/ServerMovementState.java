@@ -212,6 +212,10 @@ public final class ServerMovementState {
         return pitch;
     }
 
+    public static boolean hasSnapshot(ClientPlayerEntity player) {
+        return valid && owner == player;
+    }
+
     public static boolean onGround() {
         return onGround;
     }

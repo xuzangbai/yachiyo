@@ -1,22 +1,13 @@
-package dev.yachiyoc.module.impl.render;
+package dev.yachiyoc.render.balloon;
 
-import dev.yachiyoc.YachiyoC;
-import dev.yachiyoc.module.Module;
-import dev.yachiyoc.module.ModuleCategory;
-import dev.yachiyoc.module.setting.BoolSetting;
-import dev.yachiyoc.module.setting.DoubleSetting;
 import dev.yachiyoc.render.Render;
-import dev.yachiyoc.render.Render3DCallbacks;
-import dev.yachiyoc.render.balloon.BalloonPhysics;
 import dev.yachiyoc.render.v1_21_11.BalloonWrist;
-import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.client.sound.PositionedSoundInstance;
 import net.minecraft.client.world.ClientWorld;
 import net.minecraft.sound.SoundCategory;
 import net.minecraft.sound.SoundEvents;
-import net.minecraft.text.Text;
 import net.minecraft.util.Arm;
 import net.minecraft.util.Hand;
 import net.minecraft.util.hit.HitResult;
@@ -27,15 +18,8 @@ import net.minecraft.util.math.Vec3d;
 import java.util.ArrayList;
 import java.util.List;
 
-public final class HandRender extends Module {
-    private static final String ID = "hand_render";
+public final class WristBalloon {
     private static final int BURST_TICKS = 12;
-
-    private final BoolSetting balloon = add(new BoolSetting(ID, "balloon", true));
-    private final DoubleSetting size = add(new DoubleSetting(ID, "balloon_size", 0.48, 0.20, 1.60, 0.01));
-    private final DoubleSetting ropeLength = add(new DoubleSetting(ID, "rope_length", 1.08, 0.20, 2.50, 0.01));
-    private final BoolSetting canPop = add(new BoolSetting(ID, "can_pop", true));
-    private final DoubleSetting respawnDelay = add(new DoubleSetting(ID, "respawn_delay", 5, 0, 90, 0.1));
 
     private ClientWorld world;
     private ClientPlayerEntity player;
@@ -44,33 +28,11 @@ public final class HandRender extends Module {
     private int ticks;
     private int poppedAt = -1;
 
-    public HandRender() {
-        super(ID, ModuleCategory.RENDER);
-        group("balloon", balloon, size, ropeLength, canPop, respawnDelay);
-        for (var setting : List.of(size, canPop, respawnDelay)) {
-            setting.description(() -> Text.translatable(setting.translationKey() + ".description"));
-        }
-        BalloonWrist.register();
-        ClientTickEvents.END_CLIENT_TICK.register(this::tick);
-        Render3DCallbacks.register(this::render);
-    }
-
-    public static HandRender active() {
-        if (YachiyoC.modules() != null && YachiyoC.modules().byId(ID) instanceof HandRender render
-                && render.enabled() && render.balloon.get()) return render;
-        return null;
-    }
-
     public boolean tetherVisible() {
         return physics != null;
     }
 
-    @Override
-    public void onDisable() {
-        clear();
-    }
-
-    private void clear() {
+    public void clear() {
         world = null;
         player = null;
         physics = null;
@@ -80,8 +42,8 @@ public final class HandRender extends Module {
         BalloonWrist.clear();
     }
 
-    private void tick(MinecraftClient client) {
-        if (!enabled() || !balloon.get() || client.world == null || client.player == null
+    public void tick(MinecraftClient client, boolean enabled, double size, double length, double respawnDelay) {
+        if (!enabled || client.world == null || client.player == null
                 || !client.player.isAlive() || client.player.isSpectator()) {
             if (world != null) clear();
             return;
@@ -93,15 +55,14 @@ public final class HandRender extends Module {
         }
         ticks++;
         if (burst != null && ticks - burst.started() > BURST_TICKS) burst = null;
-        if (poppedAt >= 0 && ticks - poppedAt < Math.round(respawnDelay.get() * 20)) return;
+        if (poppedAt >= 0 && ticks - poppedAt < Math.round(respawnDelay * 20)) return;
         poppedAt = -1;
 
         Vec3d forward = Vec3d.fromPolar(0, player.getBodyYaw());
         Vec3d wrist = restWrist(player, forward);
         float wristFollow = client.options.getPerspective().isFirstPerson() ? 0.45F : 0.8F;
         wrist = wrist.lerp(BalloonWrist.displayPosition(client, wrist), wristFollow);
-        double radius = size.get() / 2;
-        double length = ropeLength.get();
+        double radius = size / 2;
         if (physics == null || physics.anchor().squaredDistanceTo(wrist) > 5.0) {
             physics = new BalloonPhysics(wrist, forward, radius, length);
         }
@@ -125,9 +86,8 @@ public final class HandRender extends Module {
         return boxes;
     }
 
-    private void render() {
-        MinecraftClient client = MinecraftClient.getInstance();
-        if (!enabled() || !balloon.get() || world == null || client.world != world || client.player != player
+    public void render(MinecraftClient client) {
+        if (world == null || client.world != world || client.player != player
                 || !player.isAlive() || player.isSpectator()) return;
         var render = Render.api();
         float delta = render.tickDelta();
@@ -147,7 +107,7 @@ public final class HandRender extends Module {
     }
 
     /** Consumes only a visible hit on the local balloon before the ordinary attack target. */
-    public boolean attack(MinecraftClient client) {
+    public boolean attack(MinecraftClient client, boolean canPop) {
         if (physics == null || world != client.world || player != client.player || client.getCameraEntity() != player
                 || client.attackCooldown > 0 || !player.isAlive() || player.isSpectator()) return false;
         boolean firstPerson = client.options.getPerspective().isFirstPerson();
@@ -162,7 +122,7 @@ public final class HandRender extends Module {
 
         // The two-argument vanilla swing updates the local view without the ClientPlayerEntity packet override.
         player.swingHand(Hand.MAIN_HAND, false);
-        if (!canPop.get()) {
+        if (!canPop) {
             physics.swat(direction);
         } else {
             burst = new Burst(frame.center(), frame.radius(), ticks);
