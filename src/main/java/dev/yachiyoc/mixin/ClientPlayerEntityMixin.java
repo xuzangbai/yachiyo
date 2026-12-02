@@ -11,6 +11,15 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
  * the silent rotation, then restores the camera. */
 @Mixin(ClientPlayerEntity.class)
 public abstract class ClientPlayerEntityMixin {
+    @Inject(method = "move", at = @At("HEAD"), cancellable = true)
+    private void yachiyoc$keepSourcePosition(net.minecraft.entity.MovementType cause, net.minecraft.util.math.Vec3d motion,
+                                            CallbackInfo ci) {
+        if (dev.yachiyoc.module.impl.tools.FakeAdmin.freezeBody((ClientPlayerEntity)(Object)this)) ci.cancel();
+    }
+    @Inject(method = "tick", at = @At("HEAD"), cancellable = true)
+    private void yachiyoc$stationaryBody(CallbackInfo ci) {
+        if (dev.yachiyoc.module.impl.tools.FakeAdmin.isBody((ClientPlayerEntity)(Object)this)) ci.cancel();
+    }
     @Inject(method = "sendMovementPackets", at = @At("HEAD"))
     private void yachiyoc$beforeMovementPacket(CallbackInfo ci) {
         RotationManager.beforeMovementPacket((ClientPlayerEntity) (Object) this);

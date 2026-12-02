@@ -1,4 +1,11 @@
 {
+  "module.yachiyoc.fake_admin": "Local Operator",
+  "module.yachiyoc.fake_admin.description": "Control a local player in the live multiplayer world.",
+  "setting.yachiyoc.fake_admin.show_body": "Show original player",
+  "setting.yachiyoc.fake_admin.long_term_save": "Persistent local changes",
+  "setting.yachiyoc.fake_admin.long_term_save.description": "Save your local inventory, blocks, containers and spawned entities. Resume them when you enable Fake Admin on this server again.",
+  "message.yachiyoc.fake_admin.outside": "Outside the chunks received from the server.",
+  "message.yachiyoc.fake_admin.local_target": "This command accepts the local player as its target.",
   "module.yachiyoc.packet_mine_plus": "PacketMine+",
   "module.yachiyoc.packet_mine_plus.description": "Tracks two mining targets and confirms breaks from server updates.",
   "setting.yachiyoc.packet_mine_plus.using_pause": "Using Pause",

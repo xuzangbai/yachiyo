@@ -1,4 +1,11 @@
 {
+  "module.yachiyoc.fake_admin": "假管理员",
+  "module.yachiyoc.fake_admin.description": "在实时联机世界中操控本地角色。",
+  "setting.yachiyoc.fake_admin.show_body": "显示本体位置",
+  "setting.yachiyoc.fake_admin.long_term_save": "长期保存",
+  "setting.yachiyoc.fake_admin.long_term_save.description": "在本地保存背包、方块、容器和生成的实体。回到同一服务器再开启时恢复。",
+  "message.yachiyoc.fake_admin.outside": "目标超出原服已下发的区块。",
+  "message.yachiyoc.fake_admin.local_target": "此指令的目标须为当前本地角色。",
   "module.yachiyoc.packet_mine_plus": "发包挖掘+",
   "module.yachiyoc.packet_mine_plus.description": "同时跟踪两个挖掘目标，并根据服务端更新确认破块。",
   "setting.yachiyoc.packet_mine_plus.using_pause": "使用暂停",

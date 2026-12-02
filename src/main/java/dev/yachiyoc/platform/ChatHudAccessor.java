@@ -8,4 +8,5 @@ import net.minecraft.network.message.MessageSignatureData;
  */
 public interface ChatHudAccessor {
     void yachiyoc$removeBySignature(MessageSignatureData signature);
+    void yachiyoc$removeLocal(java.util.Set<net.minecraft.text.Text> messages);
 }

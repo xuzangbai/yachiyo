@@ -11,6 +11,7 @@ import dev.yachiyoc.module.impl.misc.Example;
 import dev.yachiyoc.module.impl.misc.ViaFix;
 import dev.yachiyoc.module.impl.render.HandRender;
 import dev.yachiyoc.module.impl.render.NameTags;
+import dev.yachiyoc.module.impl.tools.FakeAdmin;
 import dev.yachiyoc.module.setting.Setting;
 
 import java.util.ArrayList;
@@ -39,6 +40,7 @@ public final class ModuleRegistry {
         register(new NameTags());
         register(new HandRender());
         register(new StubModule("toolbox", ModuleCategory.TOOLS));
+        register(new FakeAdmin());
         register(new Config());
         register(new Colors());
         register(new Example());

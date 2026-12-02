@@ -15,8 +15,15 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 /** Packet order and transaction boundary hooks. */
 @Mixin(ClientCommonNetworkHandler.class)
 public abstract class ClientCommonNetworkHandlerMixin {
-    @Inject(method = "sendPacket", at = @At("HEAD"))
+    @Inject(method = "sendPacket", at = @At("HEAD"), cancellable = true)
     private void yachiyoc$trackPacket(Packet<?> packet, CallbackInfo ci) {
+        if ((Object)this instanceof net.minecraft.client.network.ClientPlayNetworkHandler play &&
+                dev.yachiyoc.module.impl.tools.FakeAdmin.blocks(play.getConnection(), packet)) {
+            ci.cancel();
+            var session = dev.yachiyoc.module.impl.tools.FakeAdmin.local();
+            if (session != null && session.client.isOnThread()) session.localAction(packet);
+            return;
+        }
         PacketOrderManager.onSend(packet);
         if (packet instanceof UpdateSelectedSlotC2SPacket selected) {
             PacketMine mine = PacketMine.active();

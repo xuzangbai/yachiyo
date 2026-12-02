@@ -1,6 +1,9 @@
 package dev.yachiyoc.mixin;
 
 import dev.yachiyoc.module.impl.misc.ViaFix;
+import dev.yachiyoc.module.impl.tools.FakeAdmin;
+import net.minecraft.network.packet.Packet;
+import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.handler.codec.DecoderException;
 import net.minecraft.network.ClientConnection;
@@ -23,6 +26,11 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
  */
 @Mixin(ClientConnection.class)
 public abstract class ClientConnectionMixin {
+    @Inject(method = "send(Lnet/minecraft/network/packet/Packet;Lio/netty/channel/ChannelFutureListener;Z)V",
+            at = @At("HEAD"), cancellable = true)
+    private void yachiyoc$localOnly(Packet<?> packet, ChannelFutureListener listener, boolean flush, CallbackInfo ci) {
+        if (FakeAdmin.blocks((ClientConnection)(Object)this, packet)) ci.cancel();
+    }
     private static final Logger YACHIYOC_LOGGER = LoggerFactory.getLogger("yachiyoc");
 
     @Inject(method = "exceptionCaught", at = @At("HEAD"), cancellable = true)

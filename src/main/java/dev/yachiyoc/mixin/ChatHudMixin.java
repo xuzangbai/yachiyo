@@ -27,6 +27,11 @@ public abstract class ChatHudMixin implements ChatHudAccessor {
     @Final
     private List<ChatHudLine.Visible> visibleMessages;
 
+    @Shadow private void refresh() { throw new AssertionError(); }
+    @Override public void yachiyoc$removeLocal(java.util.Set<net.minecraft.text.Text> local) {
+        if (messages.removeIf(line -> local.contains(line.content()))) refresh();
+    }
+
     @Override
     public void yachiyoc$removeBySignature(MessageSignatureData signature) {
         int creationTick = -1;

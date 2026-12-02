@@ -30,6 +30,11 @@ public abstract class MinecraftClientMixin implements MinecraftClientAccessor {
         return fontManager;
     }
 
+    @Inject(method = "setScreen", at = @At("HEAD"), cancellable = true)
+    private void yachiyoc$bodyMenu(Screen screen, CallbackInfo ci) {
+        if (dev.yachiyoc.module.impl.tools.FakeAdmin.captureBodyScreen(screen)) ci.cancel();
+    }
+
     @ModifyVariable(method = "setScreen", at = @At("LOAD"), argsOnly = true,
             slice = @Slice(from = @At(value = "FIELD", target = "Lnet/minecraft/client/MinecraftClient;world:Lnet/minecraft/client/world/ClientWorld;", ordinal = 0),
                     to = @At(value = "FIELD", target = "Lnet/minecraft/client/MinecraftClient;currentScreen:Lnet/minecraft/client/gui/screen/Screen;", opcode = Opcodes.PUTFIELD)))
