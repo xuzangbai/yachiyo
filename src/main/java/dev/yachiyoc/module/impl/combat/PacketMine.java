@@ -53,6 +53,7 @@ public final class PacketMine extends Module {
 
     private final BoolSetting usingPause = add(new BoolSetting(ID, "using_pause", true));
     private final BoolSetting onlyMain = add(new BoolSetting(ID, "only_main", true));
+    private final BoolSetting switchReset = add(new BoolSetting(ID, "switch_reset", true));
     private final BoolSetting preferAnchor = add(new BoolSetting(ID, "prefer_anchor", true));
     private final BoolSetting preferWeb = add(new BoolSetting(ID, "prefer_web", true));
     private final BoolSetting farCancel = add(new BoolSetting(ID, "far_cancel", true));
@@ -233,12 +234,19 @@ public final class PacketMine extends Module {
             return;
         }
 
-        int heldSlot = primaryHeldSlot >= 0 ? primaryHeldSlot : toolSlot;
-        if (heldSlot != currentServerSlot() || !sameTool(mc.player.getInventory().getStack(toolSlot))) {
-            BlockPos pos = targetPos;
-            abortPrimary();
-            selectPrimary(pos);
-            return;
+        int heldSlot = currentServerSlot();
+        int expectedSlot = primaryHeldSlot >= 0 ? primaryHeldSlot : toolSlot;
+        if (heldSlot != expectedSlot || !sameTool(mc.player.getInventory().getStack(toolSlot))) {
+            if (switchReset.get()) {
+                BlockPos pos = targetPos;
+                abortPrimary();
+                selectPrimary(pos);
+                return;
+            }
+            toolSlot = autoSwitch.get() == MineSwitchMode.None ? heldSlot : getTool(targetPos);
+            primaryHeldSlot = heldSlot;
+            miningTool = mc.player.getInventory().getStack(toolSlot).copy();
+            fastestDelta = PacketMineTools.breakingDelta(mc, targetPos, toolSlot);
         }
 
         long now = System.nanoTime();

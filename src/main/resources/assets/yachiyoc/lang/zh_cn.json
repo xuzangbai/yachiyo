@@ -10,6 +10,7 @@
   "module.yachiyoc.packet_mine_plus.description": "同时跟踪两个挖掘目标，并根据服务端更新确认破块。",
   "setting.yachiyoc.packet_mine_plus.using_pause": "使用暂停",
   "setting.yachiyoc.packet_mine_plus.only_main": "仅检查主手",
+  "setting.yachiyoc.packet_mine_plus.switch_reset": "切换重置",
   "setting.yachiyoc.packet_mine_plus.auto_switch": "自动切镐",
   "setting.yachiyoc.packet_mine_plus.auto_switch.value.delay": "延迟切换",
   "setting.yachiyoc.packet_mine_plus.auto_switch.value.silent": "静默切换",

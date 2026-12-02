@@ -10,6 +10,7 @@
   "module.yachiyoc.packet_mine_plus.description": "Tracks two mining targets and confirms breaks from server updates.",
   "setting.yachiyoc.packet_mine_plus.using_pause": "Using Pause",
   "setting.yachiyoc.packet_mine_plus.only_main": "Only Main Hand",
+  "setting.yachiyoc.packet_mine_plus.switch_reset": "Reset on Switch",
   "setting.yachiyoc.packet_mine_plus.auto_switch": "Auto Switch",
   "setting.yachiyoc.packet_mine_plus.auto_switch.value.delay": "Delay",
   "setting.yachiyoc.packet_mine_plus.auto_switch.value.silent": "Silent",
