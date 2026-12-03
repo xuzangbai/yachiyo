@@ -36,6 +36,12 @@ public final class Config extends Module {
     public final BoolSetting liquidGlass = add(new BoolSetting("client.config", "liquid_glass", true));
     public final DoubleSetting glassStrength = add(new DoubleSetting(
             "client.config", "glass_strength", 0.65, 0.1, 1.0, 0.05));
+    public final BoolSetting moonSound = add(new BoolSetting("client.config", "moon_sound", true));
+    public final DoubleSetting moonVolume = add(new DoubleSetting("client.config", "moon_volume", 85, 0, 100, 1));
+    public final DoubleSetting moonHover = add(new DoubleSetting("client.config", "moon_hover", 90, 0, 100, 1));
+    public final DoubleSetting moonActions = add(new DoubleSetting("client.config", "moon_actions", 100, 0, 100, 1));
+    public final ButtonSetting moonPreview = add(new ButtonSetting("client.config", "moon_preview",
+            () -> playMoonSound("open"), () -> Text.translatable("moon.yachiyoc.preview")));
     public final BoolSetting loadingAnimation = add(new BoolSetting("client.config", "loading_animation", true));
     public final BoolSetting loadingSound = add(new BoolSetting("client.config", "loading_sound", true));
     public final DoubleSetting loadingVolume = add(new DoubleSetting("client.config", "loading_volume", 0.5, 0, 1, 0.05));
@@ -54,12 +60,20 @@ public final class Config extends Module {
     public final ColorSetting disabledColor =
             add(new ColorSetting("client.config", "disabled_color", 0xFFFF5555, Chat::setDisabledColor));
 
+    public void playMoonSound(String name) {
+        if (!moonSound.get()) return;
+        double level = name.startsWith("hover") ? moonHover.get() : moonActions.get();
+        float volume = (float) (moonVolume.get() * level / 10000);
+        if (volume > 0) dev.yachiyoc.platform.SoundPlayer.play("moon_" + name, volume);
+    }
+
     public Config() {
         super("config", ModuleCategory.CLIENT, true, false);
         UiStyle.configure(smoothMotion, liquidGlass, glassStrength);
         LoadingPreferences.configure(loadingAnimation, loadingSound, loadingVolume);
         glassStrength.visibleWhen(liquidGlass::get);
         group("appearance", smoothMotion, menuBackground, homeLayout, liquidGlass, glassStrength, font);
+        group("moon_audio", moonSound, moonVolume, moonHover, moonActions, moonPreview);
         homeLayout.description(() -> Text.translatable("setting.yachiyoc.client.config.home_layout.description"));
         menuBackground.description(() -> Text.translatable("setting.yachiyoc.client.config.menu_background.description"));
         group("loading", loadingAnimation, loadingSound, loadingVolume);

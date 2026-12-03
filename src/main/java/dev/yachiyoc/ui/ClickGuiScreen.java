@@ -240,6 +240,12 @@ public final class ClickGuiScreen extends Screen {
         float closeSize = 22.0F;
         float closeX = windowX + windowWidth - Theme.PADDING - closeSize;
         float closeY = windowY + 18.0F;
+        boolean moonHover = mouseX >= closeX - 62 && mouseX < closeX - 6
+                && mouseY >= closeY && mouseY <= closeY + closeSize;
+        Render2D.roundedRect(ctx, closeX - 62, closeY, 56, closeSize, 8,
+                moonHover ? Theme.CARD_HOVER : Theme.PRIMARY_CONTAINER);
+        Text2D.drawCentered(ctx, Text.translatable("moon.yachiyoc.moon"), closeX - 34,
+                closeY + 7, Theme.TEXT, false);
         boolean closeHovered = mouseX >= closeX && mouseX <= closeX + closeSize
                 && mouseY >= closeY && mouseY <= closeY + closeSize;
         closeHover.set(closeHovered ? 1.0F : 0.0F);
@@ -373,6 +379,11 @@ public final class ClickGuiScreen extends Screen {
         float closeSize = 22.0F;
         float closeX = windowX + windowWidth - Theme.PADDING - closeSize;
         float closeY = windowY + 18.0F;
+        if (click.button() == 0 && click.x() >= closeX - 62 && click.x() < closeX - 6
+                && click.y() >= closeY && click.y() <= closeY + closeSize) {
+            YachiyoC.switchClickGui(true);
+            return true;
+        }
         if (click.x() >= closeX && click.x() <= closeX + closeSize
                 && click.y() >= closeY && click.y() <= closeY + closeSize) {
             close();

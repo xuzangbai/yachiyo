@@ -387,7 +387,7 @@ public final class FakeAdmin extends Module {
             dev.yachiyoc.net.PostManager.clear();
             boolean same = client.world == world;
             if (same && client.player == actor && client.currentScreen != null && client.currentScreen != openingScreen
-                    && !(client.currentScreen instanceof dev.yachiyoc.ui.ClickGuiScreen)) client.setScreen(null);
+                    && !dev.yachiyoc.YachiyoC.isClickGui(client.currentScreen)) client.setScreen(null);
             if (same && (client.player == actor || client.player == body)) {
                 client.player = body;
                 client.interactionManager = originalManager;

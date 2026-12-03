@@ -32,11 +32,20 @@ public final class HudEffects {
             if (player == null || !client.options.getPerspective().isFirstPerson() || player.isSpectator()) return false;
             int x = context.getScaledWindowWidth() / 2;
             int y = context.getScaledWindowHeight() / 2;
-            int size = this.size.get().intValue();
             int radius = gap.get().intValue() + (dynamic.get() ? Math.round((1 - player.getAttackCooldownProgress(0)) * 4) : 0);
+            drawAt(context, x, y, radius, client.crosshairTarget instanceof EntityHitResult);
+            return true;
+        }
+
+        public void drawPreview(DrawContext context, boolean aiming) {
+            drawAt(context, 0, 0, gap.get().intValue() + (dynamic.get() && aiming ? 2 : 0), aiming);
+        }
+
+        private void drawAt(DrawContext context, int x, int y, int radius, boolean aiming) {
+            int size = this.size.get().intValue();
             int half = (thickness.get().intValue() - 1) / 2;
             int end = thickness.get().intValue() - half;
-            int tint = client.crosshairTarget instanceof EntityHitResult ? target.argb() : color.argb();
+            int tint = aiming ? target.argb() : color.argb();
             switch (style.get()) {
                 case CROSS -> {
                     rect(context, x - radius - size, y - half, x - radius, y + end, tint);
@@ -54,7 +63,6 @@ public final class HudEffects {
                     }
                 }
             }
-            return true;
         }
 
         private void rect(DrawContext context, int x, int y, int right, int bottom, int color) {

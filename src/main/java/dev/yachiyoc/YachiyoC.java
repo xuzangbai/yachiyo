@@ -12,6 +12,7 @@ import dev.yachiyoc.module.setting.Setting;
 import dev.yachiyoc.platform.Chat;
 import dev.yachiyoc.platform.Keybinds;
 import dev.yachiyoc.ui.ClickGuiScreen;
+import dev.yachiyoc.ui.moon.MoonScreen;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
@@ -261,10 +262,20 @@ public final class YachiyoC implements ClientModInitializer {
 
     public static void openClickGui() {
         MinecraftClient client = MinecraftClient.getInstance();
-        if (client.currentScreen instanceof ClickGuiScreen) {
+        if (isClickGui(client.currentScreen)) {
             return;
         }
-        client.setScreen(new ClickGuiScreen());
+        client.setScreen(config.data().moonGui ? new MoonScreen() : new ClickGuiScreen());
+    }
+
+    public static boolean isClickGui(net.minecraft.client.gui.screen.Screen screen) {
+        return screen instanceof ClickGuiScreen || screen instanceof MoonScreen;
+    }
+
+    public static void switchClickGui(boolean moon) {
+        config.data().moonGui = moon;
+        MinecraftClient.getInstance().setScreen(moon ? new MoonScreen() : new ClickGuiScreen());
+        saveAll();
     }
 
     public static void saveAll() {

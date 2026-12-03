@@ -78,6 +78,7 @@ public final class ConfigManager {
     }
 
     private void normalize() {
+        if (data.moonFavorites == null) data.moonFavorites = new ConfigData().moonFavorites;
         if (data.prefix == null || data.prefix.isBlank()) {
             data.prefix = "--";
         }
@@ -92,6 +93,12 @@ public final class ConfigManager {
         }
         if (data.moduleSettings == null) {
             data.moduleSettings = new java.util.LinkedHashMap<>();
+        }
+        // Earlier Moon builds stored only the toolbar mute switch.
+        if (data.moonMuted) {
+            data.moduleSettings.computeIfAbsent("config", ignored -> new LinkedHashMap<>())
+                    .putIfAbsent("moon_sound", new JsonPrimitive(false));
+            data.moonMuted = false;
         }
         if (data.hudElements == null) {
             data.hudElements = new java.util.ArrayList<>();

@@ -19,6 +19,11 @@ public final class ConfigData {
     public float guiY = -1.0F;
     public float guiWidth = 760.0F;
     public float guiHeight = 440.0F;
+    public boolean moonGui = true;
+    public boolean moonMuted, moonPaused, moonLake;
+    public Set<String> moonFavorites = new LinkedHashSet<>(java.util.List.of(
+            "crosshair", "zoom", "fullbright", "free_look", "skybox",
+            "particles", "waypoints", "nametags", "sprint", "block_highlight"));
     /** auto | en_us | zh_cn */
     public String language = "zh_cn";
     public boolean vanillaHomeScreen;

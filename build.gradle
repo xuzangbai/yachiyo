@@ -57,7 +57,7 @@ processResources {
     doLast {
         def json = [:]
         soundNames.each { name ->
-            json[name] = [sounds: [[name: "yachiyoc:${name}".toString(), stream: true]]]
+            json[name] = [sounds: [[name: "yachiyoc:${name}".toString(), stream: !name.startsWith('moon_')]]]
         }
         def target = new File(destinationDir, 'assets/yachiyoc/sounds.json')
         target.parentFile.mkdirs()
@@ -112,7 +112,15 @@ tasks.register('autoSwitchTest', JavaExec) {
     workingDir = layout.buildDirectory.get().asFile
 }
 
+tasks.register('moonLayoutTest', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'dev.yachiyoc.ui.moon.MoonLayoutTest'
+    enableAssertions = true
+}
+
 tasks.named('test', Test) {
+    exclude 'dev/yachiyoc/ui/moon/MoonLayoutTest.class'
     exclude 'dev/yachiyoc/module/impl/tools/AutoSwitchTest.class'
     // These standalone mains have dedicated JavaExec tasks instead of framework test runners.
     exclude 'dev/yachiyoc/render/esp/SonarGeometryTest.class'
@@ -121,6 +129,7 @@ tasks.named('test', Test) {
 }
 
 tasks.named('check') {
+    dependsOn tasks.named('moonLayoutTest')
     dependsOn tasks.named('autoSwitchTest')
     dependsOn tasks.named('sonarGeometryTest')
     dependsOn tasks.named('nameTagLayoutTest')
