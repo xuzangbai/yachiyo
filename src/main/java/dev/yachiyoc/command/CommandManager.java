@@ -27,6 +27,8 @@ public final class CommandManager {
     private final List<ClientCommand> commands = new ArrayList<>();
 
     public void bootstrap() {
+        register(new SimpleCommand("waypoints", List.of("waypoint", "wp"), "waypoints <add|remove|list> [name]",
+                "command.yachiyoc.waypoint.description", dev.yachiyoc.module.impl.render.Waypoints::command));
         register(new SimpleCommand("clickgui", List.of("gui", "cg"), "clickgui",
                 "command.yachiyoc.clickgui.desc", ctx -> ctx.client().execute(YachiyoC::openClickGui)));
 

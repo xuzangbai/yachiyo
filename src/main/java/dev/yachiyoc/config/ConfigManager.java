@@ -97,6 +97,26 @@ public final class ConfigManager {
             data.hudElements = new java.util.ArrayList<>();
         }
         migrateHandRender();
+        migrateTargetEsp();
+    }
+
+    private void migrateTargetEsp() {
+        Boolean wasEnabled = data.moduleStates.remove("target_esp");
+        var legacy = data.moduleSettings.remove("target_esp");
+        if (wasEnabled == null && legacy == null) return;
+
+        var aura = data.moduleSettings.computeIfAbsent("aura", id -> new LinkedHashMap<>());
+        if (wasEnabled != null) aura.putIfAbsent("esp_enabled", new JsonPrimitive(wasEnabled));
+        if (legacy == null) return;
+
+        // Existing Aura settings take precedence over data from the standalone module.
+        legacy.forEach((key, value) -> {
+            if (key.startsWith("esp_") || key.startsWith("key:esp_")) aura.putIfAbsent(key, value);
+        });
+        var binding = legacy.get("bind");
+        if (binding instanceof JsonPrimitive key && key.isNumber() && key.getAsInt() > 0) {
+            aura.putIfAbsent("key:esp_enabled", key);
+        }
     }
 
     private void migrateHandRender() {

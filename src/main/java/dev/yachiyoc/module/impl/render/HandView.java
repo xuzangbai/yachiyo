@@ -34,6 +34,7 @@ public final class HandView extends Module {
     private final DoubleSetting swingDuration = add(new DoubleSetting(ID, "swing_duration", 0, 0, 20, 1));
     private final DoubleSetting mainSwing = add(new DoubleSetting(ID, "main_swing_progress", 0, 0, 1, 0.1));
     private final DoubleSetting offSwing = add(new DoubleSetting(ID, "off_swing_progress", 0, 0, 1, 0.1));
+    private final DoubleSetting viewFov = add(new DoubleSetting(ID, "view_fov", 0, 0, 120, 1));
 
     private final Transform mainHand = createTransform("main_hand");
     private final Transform offHand = createTransform("off_hand");
@@ -137,6 +138,10 @@ public final class HandView extends Module {
 
     public boolean skipSwapping() {
         return skipSwapping.get();
+    }
+
+    public float itemFov(float vanilla) {
+        return viewFov.get() == 0 ? vanilla : Math.max(20, viewFov.get().floatValue());
     }
 
     public boolean disableEating() {

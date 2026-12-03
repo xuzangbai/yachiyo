@@ -4,6 +4,8 @@ import dev.yachiyoc.module.Module;
 import dev.yachiyoc.module.ModuleCategory;
 import dev.yachiyoc.module.setting.BoolSetting;
 import dev.yachiyoc.module.setting.DoubleSetting;
+import dev.yachiyoc.module.setting.RegistryListSetting;
+import dev.yachiyoc.platform.RegistryKind;
 import dev.yachiyoc.platform.Debug;
 import dev.yachiyoc.platform.EffectParticles;
 import dev.yachiyoc.render.Render;
@@ -20,6 +22,10 @@ import net.minecraft.component.type.ItemEnchantmentsComponent;
 import net.minecraft.enchantment.Enchantment;
 import net.minecraft.enchantment.EnchantmentHelper;
 import net.minecraft.entity.EquipmentSlot;
+import net.minecraft.entity.Entity;
+import net.minecraft.entity.LivingEntity;
+import net.minecraft.entity.ItemEntity;
+import net.minecraft.entity.projectile.thrown.EnderPearlEntity;
 import net.minecraft.item.ItemStack;
 import net.minecraft.registry.entry.RegistryEntry;
 import net.minecraft.entity.effect.StatusEffectCategory;
@@ -61,6 +67,14 @@ public final class NameTags extends Module {
             EquipmentSlot.MAINHAND, EquipmentSlot.OFFHAND
     };
     private static final int MAX_EFFECTS = 6;
+    private final RegistryListSetting extraEntities = add(new RegistryListSetting("nametags", "extra_entities", RegistryKind.ENTITY, List.of()));
+    private final BoolSetting items = add(new BoolSetting("nametags", "dropped_items", false));
+    private final BoolSetting pearls = add(new BoolSetting("nametags", "pearls", false));
+    private final BoolSetting entityId = add(new BoolSetting("nametags", "entity_id", false));
+    private final BoolSetting gameMode = add(new BoolSetting("nametags", "game_mode", false));
+    private final BoolSetting totems = add(new BoolSetting("nametags", "totems", false));
+    private final BoolSetting durability = add(new BoolSetting("nametags", "durability", false));
+    private final Map<UUID, Integer> totemCounts = new HashMap<>();
     /** 神龟（turtle_master）用的随机图标，放在 textures/images/turtles/ 下。 */
     private static final String[] TURTLE_ICONS = {"pig_turtle", "ufo_turtle"};
     /** 图标多久换一次（毫秒）。 */
@@ -143,8 +157,9 @@ public final class NameTags extends Module {
     public NameTags() {
         super("nametags", ModuleCategory.RENDER, true);
         group("layout", range, scale, constantSize, height, background, throughWalls, self, invisible);
-        group("information", health, healthBar, distance, ping);
-        group("equipment", equipment, equipName, equipEnchant, equipGapX, equipGapY, equipScale);
+        group("information", health, healthBar, distance, ping, entityId, gameMode, totems);
+        group("equipment", equipment, equipName, equipEnchant, durability, equipGapX, equipGapY, equipScale);
+        group("entities", extraEntities, items, pearls);
         group("effects", potions, effectTime, turtleSize, turtleStrict);
         healthBar.visibleWhen(health::get);
         constantSize.description(() -> Text.translatable("setting.yachiyoc.nametags.constant_size.description"));
@@ -164,7 +179,22 @@ public final class NameTags extends Module {
         visiblePlayers.clear();
         iconRoll.clear();
         particleCache.clear();
+        totemCounts.clear();
         renderedWorld = null;
+    }
+
+    public boolean replacesLabel(Entity entity) {
+        return entity instanceof PlayerEntity || entity instanceof ItemEntity && items.get()
+                || entity instanceof EnderPearlEntity && pearls.get()
+                || extraEntities.contains(Registries.ENTITY_TYPE.getId(entity.getType()).toString());
+    }
+
+    public void recordTotem(PlayerEntity player) {
+        totemCounts.merge(player.getUuid(), 1, Integer::sum);
+    }
+
+    public void clearTotems(PlayerEntity player) {
+        totemCounts.remove(player.getUuid());
     }
 
     private void renderNameTags() {
@@ -174,6 +204,7 @@ public final class NameTags extends Module {
             tags.clear();
             iconRoll.clear();
             particleCache.clear();
+            totemCounts.clear();
             renderedWorld = client.world;
         }
         RenderApi api = Render.api();
@@ -195,12 +226,42 @@ public final class NameTags extends Module {
         try {
             api.throughWalls(throughWalls.get());
             for (PlayerEntity player : visiblePlayers) draw(client, player, now);
+            if (items.get() || pearls.get() || extraEntities.count() != 0) {
+                for (var entity : client.world.getEntities()) {
+                    if (entity instanceof PlayerEntity || entity.isRemoved() || !replacesLabel(entity)
+                            || entity.squaredDistanceTo(camera) > squaredRange
+                            || entity.isInvisible() && !invisible.get()
+                            || !throughWalls.get() && !client.player.canSee(entity)) continue;
+                    drawEntity(api, client, entity);
+                }
+            }
         } finally {
             api.throughWalls(previousDepth);
         }
         tags.entrySet().removeIf(entry -> now - entry.getValue().lastSeen > 2_000_000_000L);
         iconRoll.keySet().removeIf(id -> !tags.containsKey(id));
         particleCache.keySet().removeIf(id -> !tags.containsKey(id));
+    }
+
+    private void drawEntity(RenderApi api, MinecraftClient client, Entity entity) {
+        MutableText label = entity.getName().copy();
+        if (entity instanceof ItemEntity item) {
+            label = Text.translatable("render.yachiyoc.nametag.item", item.getStack().getName(), item.getStack().getCount());
+        } else if (entity instanceof EnderPearlEntity pearl && pearl.getOwner() != null) {
+            label = Text.translatable("render.yachiyoc.nametag.pearl", pearl.getOwner().getName());
+        } else if (health.get() && entity instanceof LivingEntity living) {
+            label.append(Text.translatable("render.yachiyoc.nametag.health", Math.round(living.getHealth())).formatted(Formatting.GREEN));
+        }
+        if (distance.get()) label.append(Text.translatable("render.yachiyoc.nametag.distance",
+                Math.round(entity.distanceTo(client.player))).formatted(Formatting.GRAY));
+        if (entityId.get()) label.append(Text.literal(" #" + entity.getId()).formatted(Formatting.GRAY));
+        Vec3d anchor = entity.getLerpedPos(api.tickDelta()).add(0, entity.getHeight() + 0.35 + height.get(), 0);
+        float size = scale.get().floatValue() * (constantSize.get() ? api.billboardPixelSize(anchor) / 0.025F : 1);
+        if (size <= 0) return;
+        if (background.get()) {
+            api.billboardPanel(anchor, api.textWidth(label, size) + size * 0.16F, size * 0.32F, 0xAE151823);
+        }
+        api.text(label, api.billboardOffset(anchor, 0, 0, size * 0.01F), size, -1, true, throughWalls.get());
     }
 
     private void draw(MinecraftClient client, PlayerEntity player, long now) {
@@ -277,6 +338,15 @@ public final class NameTags extends Module {
             if (latency >= 0) addChip(chips, Text.literal(latency + "ms"),
                     latency < 100 ? 0xFF8EDDB8 : latency < 200 ? 0xFFFFCF7D : 0xFFFF919D);
         }
+        if (entityId.get()) addChip(chips, Text.literal("#" + player.getId()), 0xFFC2C7DA);
+        if (gameMode.get() && client.getNetworkHandler() != null) {
+            var entry = client.getNetworkHandler().getPlayerListEntry(player.getUuid());
+            if (entry != null) addChip(chips, entry.getGameMode().getTranslatableName(), 0xFFB2C6FA);
+        }
+        int spentTotems = totemCounts.getOrDefault(player.getUuid(), 0);
+        if (totems.get() && spentTotems > 0) {
+            addChip(chips, Text.translatable("render.yachiyoc.nametag.totems", spentTotems), 0xFFFFD887);
+        }
         state.chips = chips;
         state.chipWidth = 0;
         for (Chip chip : chips) state.chipWidth += chip.width() + 4;
@@ -318,10 +388,16 @@ public final class NameTags extends Module {
                     enchantments.add(entry.value().description().copy().append(level > 1 ? " " + roman(level) : ""));
                 }
             }
+            Text status = durability.get() && stack.isDamageable()
+                    ? Text.translatable("render.yachiyoc.nametag.durability",
+                            Math.round(100F * (stack.getMaxDamage() - stack.getDamage()) / stack.getMaxDamage())) : null;
             float widest = equipName.get() ? pixels(name, GEAR_FONT) : 0;
+            if (status != null) widest = Math.max(widest, pixels(status, GEAR_FONT));
             for (Text enchantment : enchantments) widest = Math.max(widest, pixels(enchantment, GEAR_FONT));
             float column = Math.max(equipScale.get().floatValue() / 0.025F + 8, Math.clamp(widest + 10, 34, 66));
-            List<Text> names = equipName.get() ? wrapStyled(name, column - 8) : List.of();
+            List<Text> names = new ArrayList<>();
+            if (equipName.get()) names.addAll(wrapStyled(name, column - 8));
+            if (status != null) names.add(status);
             List<Text> wrappedEnchantments = new ArrayList<>();
             for (Text enchantment : enchantments) wrappedEnchantments.addAll(wrapStyled(enchantment, column - 8));
             result.add(new Gear(stack, column, names, wrappedEnchantments));

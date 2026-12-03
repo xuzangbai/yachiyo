@@ -64,12 +64,21 @@ public final class RenderApiImpl implements RenderApi {
             RenderPipelines.register(RenderPipeline.builder(RenderPipelines.POSITION_COLOR_SNIPPET)
                     .withLocation(Identifier.of("yachiyoc", "pipeline/esp_through_walls"))
                     .withDepthTestFunction(DepthTestFunction.NO_DEPTH_TEST)
+                    .withDepthWrite(false)
+                    .withBlend(BlendFunction.TRANSLUCENT)
                     .withCull(false)
                     .build());
 
     private static final RenderLayer THROUGH_WALL_QUADS = RenderLayer.of(
             "yachiyoc:esp_through_walls",
             RenderSetup.builder(THROUGH_WALL_PIPELINE).translucent().build());
+    private static final RenderLayer THROUGH_WALL_LINES = RenderLayer.of("yachiyoc:lines_through_walls",
+            RenderSetup.builder(RenderPipelines.register(RenderPipeline.builder(RenderPipelines.RENDERTYPE_LINES_SNIPPET)
+                    .withLocation(Identifier.of("yachiyoc", "pipeline/lines_through_walls"))
+                    .withDepthTestFunction(DepthTestFunction.NO_DEPTH_TEST)
+                    .withDepthWrite(false)
+                    .withBlend(BlendFunction.TRANSLUCENT)
+                    .build())).build());
 
     private static final RenderLayer SONAR_SURFACE = sonarLayer(false);
     private static final RenderLayer SONAR_THROUGH_SURFACE = sonarLayer(true);
@@ -200,7 +209,7 @@ public final class RenderApiImpl implements RenderApi {
         if (!inWorld) {
             return;
         }
-        VertexConsumer buffer = consumers.getBuffer(RenderLayers.LINES);
+        VertexConsumer buffer = consumers.getBuffer(throughWalls ? THROUGH_WALL_LINES : RenderLayers.LINES);
         Matrix4f matrix = matrices.peek().getPositionMatrix();
         Vec3d cam = cameraPos();
         float x1 = (float) (from.x - cam.x);
@@ -438,7 +447,8 @@ public final class RenderApiImpl implements RenderApi {
         if (point.w <= 0.05F) {
             return null;
         }
-        return new Vec3d(point.x / point.w * 0.5D + 0.5D, 1.0D - (point.y / point.w * 0.5D + 0.5D), 0.0D);
+          return new Vec3d((point.x / point.w * 0.5D + 0.5D) * MC.getWindow().getScaledWidth(),
+                  (0.5D - point.y / point.w * 0.5D) * MC.getWindow().getScaledHeight(), 0.0D);
     }
 
     /**

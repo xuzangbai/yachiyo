@@ -30,7 +30,7 @@ public interface RenderApi {
      * {@link #box} 的面 / {@link #billboardRect}）一律关掉深度测试，也就是<b>穿墙可见</b>。
      *
      * <p>默认关。用完记得关回去——它是这一帧的全局状态，留着会把别的模块也一起变成穿墙。
-     * 线（{@link #line}）和文字另有自己的通道：文字用 {@code throughWalls} 参数。
+     * 线条也遵循此开关。文字使用各自的 {@code throughWalls} 参数。
      */
     void throughWalls(boolean enabled);
 

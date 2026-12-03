@@ -103,6 +103,8 @@ public final class RegistryCatalog {
                 }
             }
             case ENTITY_TARGET -> buildTargets(entries);
+            case PARTICLE -> Registries.PARTICLE_TYPE.getIds().forEach(id ->
+                    entries.add(new Entry(id.toString(), id.getPath().replace('_', ' '), ItemStack.EMPTY)));
         }
         entries.sort(Comparator.comparing(Entry::name, String.CASE_INSENSITIVE_ORDER)
                 .thenComparing(Entry::id));

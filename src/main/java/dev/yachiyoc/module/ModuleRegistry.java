@@ -11,6 +11,7 @@ import dev.yachiyoc.module.impl.misc.Example;
 import dev.yachiyoc.module.impl.misc.ViaFix;
 import dev.yachiyoc.module.impl.render.HandView;
 import dev.yachiyoc.module.impl.render.NameTags;
+import dev.yachiyoc.module.impl.render.RenderFeatures;
 import dev.yachiyoc.module.impl.tools.FakeAdmin;
 import dev.yachiyoc.module.setting.Setting;
 
@@ -39,6 +40,7 @@ public final class ModuleRegistry {
         register(new StubModule("scaffold", ModuleCategory.WORLD));
         register(new NameTags());
         register(new HandView());
+        RenderFeatures.register(this);
         register(new StubModule("toolbox", ModuleCategory.TOOLS));
         register(new FakeAdmin());
         register(new Config());

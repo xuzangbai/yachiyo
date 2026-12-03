@@ -13,5 +13,9 @@ public enum EspMode {
      */
     SONAR,
     /** 在目标身上上下往复、带拖尾的薰衣草光环。 */
-    HALO
+    HALO,
+    GHOST,
+    TAPE,
+    JELLO,
+    SPROUT
 }

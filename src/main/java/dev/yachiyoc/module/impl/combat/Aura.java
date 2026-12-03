@@ -14,12 +14,11 @@ import dev.yachiyoc.module.setting.ColorSetting;
 import dev.yachiyoc.module.setting.DoubleSetting;
 import dev.yachiyoc.module.setting.EnumSetting;
 import dev.yachiyoc.module.setting.RegistryListSetting;
+import dev.yachiyoc.module.setting.Setting;
 import dev.yachiyoc.net.ServerMovementState;
 import dev.yachiyoc.platform.Debug;
 import dev.yachiyoc.platform.RegistryKind;
-import dev.yachiyoc.render.Render;
 import dev.yachiyoc.render.Render3DCallbacks;
-import dev.yachiyoc.render.RenderApi;
 import dev.yachiyoc.render.esp.EspMode;
 import dev.yachiyoc.render.esp.EspRenderer;
 import dev.yachiyoc.render.esp.EspStyle;
@@ -32,6 +31,7 @@ import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.component.DataComponentTypes;
 import net.minecraft.entity.Entity;
 import net.minecraft.item.ItemStack;
+import net.minecraft.text.Text;
 import net.minecraft.util.math.Box;
 import net.minecraft.util.math.Vec3d;
 
@@ -78,57 +78,22 @@ public final class Aura extends Module {
     private final DoubleSetting reachMargin =
             add(new DoubleSetting("aura", "reach_margin", 0.15, 0.0, 0.5, 0.01));
 
-    /** 目标渲染总开关；关闭时让现有效果完成淡出。 */
-    private final BoolSetting espEnabled =
-            add(new BoolSetting("aura", "esp_enabled", true));
-    private final BoolSetting espThroughWalls =
-            add(new BoolSetting("aura", "esp_through_walls", true));
-    private final EspRenderer espRenderer = new EspRenderer();
-    /** 渲染风格：声纳扫描 / 光环（加新风格只动 EspMode + EspRenderer）。 */
+    private final BoolSetting espEnabled = add(new BoolSetting("aura", "esp_enabled", true));
     private final EnumSetting<EspMode> espStyle =
             add(new EnumSetting<>("aura", "esp_style", EspMode.class, EspMode.HALO));
-    /** 声纳波颜色，alpha 就是最亮那一下的透明度。 */
-    private final ColorSetting espSonarColor =
-            add(new ColorSetting("aura", "esp_sonar_color", 0xCCFF2A2A));
-    /** 光环颜色，alpha 就是最亮那一下的透明度。 */
-    private final ColorSetting espHaloColor =
-            add(new ColorSetting("aura", "esp_halo_color", 0xD9C9A0FF));
-    /** 线 / 环粗细，单位≈"4 格处的一个像素"（渲染时按到相机的距离等比放大，远处不会细成头发）。 */
-    private final DoubleSetting espThickness =
-            add(new DoubleSetting("aura", "esp_thickness", 2.5, 0.5, 6.0, 0.5));
-    /** 声纳波最大半径（格）。 */
-    private final DoubleSetting espSonarRadius =
-            add(new DoubleSetting("aura", "esp_sonar_radius", 2.0, 0.5, 4.0, 0.1));
-    /** 一次扫描周期（秒），前沿扩散后留下渐隐回波。 */
-    private final DoubleSetting espSonarPeriod =
-            add(new DoubleSetting("aura", "esp_sonar_period", 1.6, 0.8, 3.0, 0.1));
-    /** Surface grid spacing in blocks; existing config IDs remain compatible. */
-    private final DoubleSetting espSonarSpacing =
-            add(new DoubleSetting("aura", "esp_sonar_spacing", 0.3, 0.1, 1.0, 0.05));
-    /** Shader grid detail; no extra geometry is emitted for finer grids. */
-    private final DoubleSetting espSonarSpokes =
-            add(new DoubleSetting("aura", "esp_sonar_spokes", 12.0, 3.0, 24.0, 1.0));
-    /** 光环上下行程，占目标身高一半的比例（1 = 顶到头顶 / 脚底）。 */
-    private final DoubleSetting espHaloAmplitude =
-            add(new DoubleSetting("aura", "esp_halo_amplitude", 0.6, 0.0, 1.0, 0.05));
-    /** 光环拖尾层数（0 = 无拖尾）。 */
-    private final DoubleSetting espHaloTrail =
-            add(new DoubleSetting("aura", "esp_halo_trail", 5.0, 0.0, 8.0, 1.0));
-
-    /** 渲染层要画的目标：每 tick 由光环更新，关模块 / 没目标时清空。 */
+    private final BoolSetting espThroughWalls = add(new BoolSetting("aura", "esp_through_walls", true));
+    private final DoubleSetting espThickness = add(new DoubleSetting("aura", "esp_thickness", 2.5, 0.5, 6.0, 0.5));
+    private final ColorSetting espSonarColor = add(new ColorSetting("aura", "esp_sonar_color", 0xCCFF2A2A));
+    private final DoubleSetting espSonarRadius = add(new DoubleSetting("aura", "esp_sonar_radius", 2.0, 0.5, 4.0, 0.1));
+    private final DoubleSetting espSonarPeriod = add(new DoubleSetting("aura", "esp_sonar_period", 1.6, 0.8, 3.0, 0.1));
+    private final DoubleSetting espSonarSpacing = add(new DoubleSetting("aura", "esp_sonar_spacing", 0.3, 0.1, 1.0, 0.05));
+    private final DoubleSetting espSonarSpokes = add(new DoubleSetting("aura", "esp_sonar_spokes", 12.0, 3.0, 24.0, 1.0));
+    private final ColorSetting espHaloColor = add(new ColorSetting("aura", "esp_halo_color", 0xD9C9A0FF));
+    private final DoubleSetting espHaloAmplitude = add(new DoubleSetting("aura", "esp_halo_amplitude", 0.6, 0.0, 1.0, 0.05));
+    private final DoubleSetting espHaloTrail = add(new DoubleSetting("aura", "esp_halo_trail", 5.0, 0.0, 8.0, 1.0));
+    private final EspRenderer espRenderer = new EspRenderer();
     private Entity espTarget;
-    /**
-     * 世界渲染回调。
-     *
-     * <p>两个坑都在这一个字段上：
-     * <ol>
-     *   <li>必须存成字段：{@code this::renderEsp} 每次都生成新对象，用方法引用注册再用方法引用退订是退不掉的；</li>
-     *   <li>在构造里注册，而不是 {@code onEnable}：{@code ModuleRegistry#load} 恢复配置走的是
-     *       {@code setEnabled(enabled, false)}，**不会触发 onEnable**，配置里开着模块时渲染回调就永远挂不上。
-     *       回调内部本来就有 {@code enabled()} 判断，常驻注册是空转一行代码。</li>
-     * </ol>
-     */
-    private final Runnable espRenderTask = this::renderEsp;
+
     private final EnumSetting<RotationChoice> rotation = add(new EnumSetting<>(
             "aura", "rotation", RotationChoice.class, RotationChoice.FOLLOW));
     /** 0 = 跟随武器冷却；>0 = 固定间隔（毫秒）。 */
@@ -217,36 +182,23 @@ public final class Aura extends Module {
         maceSpoofHeight.visibleWhen(() -> autoSwap.get() && maceSwap.get() && maceSpoof.get());
         maceSpoofHeight.description(() -> net.minecraft.text.Text.translatable(
                 "setting.yachiyoc.aura.mace_spoof_height.description"));
-        espStyle.description(() -> net.minecraft.text.Text.translatable(
-                "setting.yachiyoc.aura.esp_style.description"));
-        espEnabled.description(() -> net.minecraft.text.Text.translatable(
-                "setting.yachiyoc.aura.esp_enabled.description"));
-        espSonarRadius.description(() -> net.minecraft.text.Text.translatable(
-                "setting.yachiyoc.aura.esp_sonar_radius.description"));
-        espHaloAmplitude.description(() -> net.minecraft.text.Text.translatable(
-                "setting.yachiyoc.aura.esp_halo_amplitude.description"));
-        espThickness.description(() -> net.minecraft.text.Text.translatable(
-                "setting.yachiyoc.aura.esp_thickness.description"));
-        espThroughWalls.description(() -> net.minecraft.text.Text.translatable("setting.yachiyoc.aura.esp_through_walls.description"));
-        espSonarPeriod.description(() -> net.minecraft.text.Text.translatable("setting.yachiyoc.aura.esp_sonar_period.description"));
-        espSonarSpacing.description(() -> net.minecraft.text.Text.translatable("setting.yachiyoc.aura.esp_sonar_spacing.description"));
-        espSonarSpokes.description(() -> net.minecraft.text.Text.translatable("setting.yachiyoc.aura.esp_sonar_spokes.description"));
-        // 总开关关掉时整组收起；各自再只在对应风格下露出来
+        for (Setting<?> setting : List.of(espEnabled, espStyle, espThroughWalls, espThickness, espSonarRadius,
+                espSonarPeriod, espSonarSpacing, espSonarSpokes, espHaloAmplitude)) {
+            setting.description(() -> Text.translatable(setting.translationKey() + ".description"));
+        }
         espStyle.visibleWhen(espEnabled::get);
         espThroughWalls.visibleWhen(espEnabled::get);
         espThickness.visibleWhen(espEnabled::get);
-        espSonarColor.visibleWhen(() -> espEnabled.get() && espStyle.get() == EspMode.SONAR);
-        espSonarRadius.visibleWhen(() -> espEnabled.get() && espStyle.get() == EspMode.SONAR);
-        espSonarPeriod.visibleWhen(() -> espEnabled.get() && espStyle.get() == EspMode.SONAR);
-        espSonarSpacing.visibleWhen(() -> espEnabled.get() && espStyle.get() == EspMode.SONAR);
-        espSonarSpokes.visibleWhen(() -> espEnabled.get() && espStyle.get() == EspMode.SONAR);
-        espHaloColor.visibleWhen(() -> espEnabled.get() && espStyle.get() == EspMode.HALO);
+        for (Setting<?> setting : List.of(espSonarColor, espSonarRadius, espSonarPeriod, espSonarSpacing, espSonarSpokes)) {
+            setting.visibleWhen(() -> espEnabled.get() && espStyle.get() == EspMode.SONAR);
+        }
+        espHaloColor.visibleWhen(() -> espEnabled.get() && espStyle.get() != EspMode.SONAR);
         espHaloAmplitude.visibleWhen(() -> espEnabled.get() && espStyle.get() == EspMode.HALO);
         espHaloTrail.visibleWhen(() -> espEnabled.get() && espStyle.get() == EspMode.HALO);
         RotationManager.initialize();
         ClientTickEvents.START_CLIENT_TICK.register(this::tick);
-        // 常驻注册（不挂在 onEnable 上，理由见 espRenderTask 的注释）
-        Render3DCallbacks.register(espRenderTask);
+        // The callback also handles fade-out and config loads that skip onEnable().
+        Render3DCallbacks.register(this::renderEsp);
     }
 
     @Override
@@ -297,40 +249,16 @@ public final class Aura extends Module {
         return box.union(box.offset(delta));
     }
 
-    /**
-     * 目标渲染：每帧一次，只画当前锁定的目标。
-     *
-     * <p>箱子必须按 {@code getLerpedPos} 插值，否则实体每 tick 跳一次、框会跟着一跳一跳；
-     * 具体画法全在 {@link EspRenderer}，这里只负责把设置拼成 {@link EspStyle}。
-     */
     private void renderEsp() {
-        Entity target = espTarget;
-        if (target == null || target.isRemoved() || !enabled() || !espEnabled.get()) {
+        if (!enabled() || !espEnabled.get() || espTarget == null) {
             espRenderer.fadeOut();
             return;
         }
-        RenderApi api = Render.api();
-        if (!api.inWorld()) {
-            return;
-        }
-        Vec3d lerped = target.getLerpedPos(api.tickDelta());
-        Box box = target.getBoundingBox().offset(lerped.subtract(target.getEntityPos()));
-        boolean previousThroughWalls = api.throughWalls();
-        api.throughWalls(espThroughWalls.get());
-        try {
-            espRenderer.render(espStyle.get(), box, new EspStyle(
-                    espSonarColor.get(),
-                    espHaloColor.get(),
-                    espThickness.get().floatValue(),
-                    espSonarRadius.get().floatValue(),
-                    espSonarPeriod.get().floatValue(),
-                    espSonarSpacing.get().floatValue(),
-                    (int) Math.round(espSonarSpokes.get()),
-                    espHaloAmplitude.get().floatValue(),
-                    (int) Math.round(espHaloTrail.get())), target.getId());
-        } finally {
-            api.throughWalls(previousThroughWalls);
-        }
+        var style = new EspStyle(espSonarColor.argb(), espHaloColor.argb(),
+                espThickness.get().floatValue(), espSonarRadius.get().floatValue(), espSonarPeriod.get().floatValue(),
+                espSonarSpacing.get().floatValue(), (int) Math.round(espSonarSpokes.get()),
+                espHaloAmplitude.get().floatValue(), (int) Math.round(espHaloTrail.get()));
+        espRenderer.renderTarget(espTarget, espStyle.get(), style, espThroughWalls.get());
     }
 
     private void tick(MinecraftClient client) {
