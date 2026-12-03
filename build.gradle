@@ -102,7 +102,18 @@ tasks.register('loadingAnimationTest', JavaExec) {
     systemProperty 'java.awt.headless', 'true'
 }
 
+tasks.register('autoSwitchTest', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'dev.yachiyoc.module.impl.tools.AutoSwitchTest'
+    systemProperty 'fabric.development', 'true'
+    systemProperty 'fabric.unitTest', 'true'
+    enableAssertions = true
+    workingDir = layout.buildDirectory.get().asFile
+}
+
 tasks.named('test', Test) {
+    exclude 'dev/yachiyoc/module/impl/tools/AutoSwitchTest.class'
     // These standalone mains have dedicated JavaExec tasks instead of framework test runners.
     exclude 'dev/yachiyoc/render/esp/SonarGeometryTest.class'
     exclude 'dev/yachiyoc/render/NameTagLayoutTest.class'
@@ -110,6 +121,7 @@ tasks.named('test', Test) {
 }
 
 tasks.named('check') {
+    dependsOn tasks.named('autoSwitchTest')
     dependsOn tasks.named('sonarGeometryTest')
     dependsOn tasks.named('nameTagLayoutTest')
     dependsOn tasks.named('loadingAnimationTest')
