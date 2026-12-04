@@ -12,6 +12,8 @@ import java.util.Set;
  * Keep this class free of Minecraft types so it stays stable across versions.
  */
 public final class ConfigData {
+    /** 配置结构版本，用于只跑一次的数据迁移。 */
+    public int configVersion;
     public String prefix = "--";
     public int openKey = 265; // GLFW_KEY_UP
     /** Normalized ClickGUI position; negative means centered. */

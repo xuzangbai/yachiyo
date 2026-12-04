@@ -103,8 +103,31 @@ public final class ConfigManager {
         if (data.hudElements == null) {
             data.hudElements = new java.util.ArrayList<>();
         }
+        migrateLineWidthDefaults();
         migrateHandRender();
         migrateTargetEsp();
+    }
+
+    /** 连线宽度默认值从 2.0 改为 0.5；只迁移旧默认值，用户后来设置的 2.0 会保留。 */
+    private void migrateLineWidthDefaults() {
+        if (data.configVersion >= 1) {
+            return;
+        }
+        data.configVersion = 1;
+        migrateLineWidth("tracers", "width");
+        migrateLineWidth("storage_esp", "line_width");
+    }
+
+    private void migrateLineWidth(String module, String key) {
+        Map<String, JsonElement> settings = data.moduleSettings.get(module);
+        if (settings == null) {
+            return;
+        }
+        JsonElement element = settings.get(key);
+        if (element instanceof JsonPrimitive primitive && primitive.isNumber()
+                && Math.abs(primitive.getAsDouble() - 2.0D) < 1.0E-6D) {
+            settings.put(key, new JsonPrimitive(0.5D));
+        }
     }
 
     private void migrateTargetEsp() {

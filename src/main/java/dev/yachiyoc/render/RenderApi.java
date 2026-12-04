@@ -54,6 +54,14 @@ public interface RenderApi {
     void ribbon(Vec3d from, Vec3d to, float width, int color);
 
     /**
+     * 画一条<b>两端宽度不同</b>的面向相机线带。
+     *
+     * <p>屏幕像素宽度模式专用：两端分别按 {@link #billboardPixelSize(Vec3d)} 换算成世界宽度，
+     * 靠近镜头的一端自然收窄，不会像等宽线带那样在镜头附近被透视拉成一个巨大的楔形。
+     */
+    void ribbon(Vec3d from, Vec3d to, float fromWidth, float toWidth, int color);
+
+    /**
      * 画一条<b>躺在指定平面内</b>的有宽度线段（贴面扫描线、方块面上的波带）。
      *
      * <p>和 {@link #ribbon} 的区别只在"宽度往哪个方向铺"：这个用的是 {@code 段方向 × 平面法线}，

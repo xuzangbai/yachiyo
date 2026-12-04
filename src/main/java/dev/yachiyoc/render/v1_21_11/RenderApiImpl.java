@@ -234,7 +234,12 @@ public final class RenderApiImpl implements RenderApi {
 
     @Override
     public void ribbon(Vec3d from, Vec3d to, float width, int color) {
-        if (!inWorld || width <= 0.0F) {
+        ribbon(from, to, width, width, color);
+    }
+
+    @Override
+    public void ribbon(Vec3d from, Vec3d to, float fromWidth, float toWidth, int color) {
+        if (!inWorld || (fromWidth <= 0.0F && toWidth <= 0.0F)) {
             return;
         }
         Vec3d forward = to.subtract(from);
@@ -251,8 +256,10 @@ public final class RenderApiImpl implements RenderApi {
         if (side.lengthSquared() < 1.0E-10D) {
             return;
         }
-        side = side.normalize().multiply(width * 0.5D);
-        strip(from, to, side, color);
+        side = side.normalize();
+        Vec3d fromSide = side.multiply(Math.max(0.0D, fromWidth) * 0.5D);
+        Vec3d toSide = side.multiply(Math.max(0.0D, toWidth) * 0.5D);
+        quad(from.add(fromSide), from.subtract(fromSide), to.subtract(toSide), to.add(toSide), color);
     }
 
     /** 以 {@code side}（半宽向量）为宽度方向，把一段线画成一个四边形。 */
