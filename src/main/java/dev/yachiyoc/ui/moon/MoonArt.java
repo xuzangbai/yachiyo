@@ -86,8 +86,7 @@ final class MoonArt {
             text = Text2D.trim(text, Math.round(maxWidth/scale));
             pixels=Text2D.width(text);
         }
-        Text2D.drawScaled(ctx, text, x-pixels*scale/2, y-Text2D.height()*scale/2,
-                scale, color, false);
+        Text2D.drawSmoothScaled(ctx, text, x-pixels*scale/2, y-Text2D.height()*scale/2, scale, color);
     }
 
     static void box(DrawContext ctx, float x, float y, float w, float h, float radius, int line, int fill) {

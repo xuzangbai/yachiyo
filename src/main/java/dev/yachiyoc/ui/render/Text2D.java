@@ -1,5 +1,6 @@
 package dev.yachiyoc.ui.render;
 
+import com.mojang.blaze3d.pipeline.RenderPipeline;
 import dev.yachiyoc.platform.FontManagerAccessor;
 import dev.yachiyoc.platform.MinecraftClientAccessor;
 import net.minecraft.client.MinecraftClient;
@@ -8,10 +9,15 @@ import net.minecraft.client.font.FontManager;
 import net.minecraft.client.font.FontStorage;
 import net.minecraft.client.font.GlyphProvider;
 import net.minecraft.client.font.TextRenderer;
+import net.minecraft.client.gl.RenderPipelines;
 import net.minecraft.client.gui.DrawContext;
+import net.minecraft.client.gui.render.state.TextGuiElementRenderState;
 import net.minecraft.text.StringVisitable;
 import net.minecraft.text.StyleSpriteSource;
 import net.minecraft.text.Text;
+import net.minecraft.util.Identifier;
+import org.joml.Matrix3x2f;
+import org.joml.Matrix3x2fc;
 
 public final class Text2D {
     private static FontChoice currentFont = FontChoice.VANILLA;
@@ -92,6 +98,44 @@ public final class Text2D {
         ctx.getMatrices().scale(scale, scale);
         draw(ctx, text, 0, 0, color, shadow);
         ctx.getMatrices().popMatrix();
+    }
+
+    /**
+     * A per-draw marker, carried through Minecraft's deferred glyph preparation.
+     * Checking currentScreen instead would also change chat, HUD and popup text.
+     */
+    public static final class SmoothPose extends Matrix3x2f {
+        // Vanilla intensity text multiplies both RGB and alpha by coverage. That
+        // darkens thin strokes once bilinear sampling produces partial coverage.
+        public static final RenderPipeline INTENSITY =
+                RenderPipeline.builder(RenderPipelines.GUI_TEXT_SNIPPET)
+                        .withLocation(Identifier.of("yachiyoc", "pipeline/moon_text"))
+                        .withVertexShader("core/rendertype_text_intensity")
+                        .withFragmentShader(Identifier.of("yachiyoc", "core/moon_text"))
+                        .withSampler("Sampler0").withSampler("Sampler2").build();
+        // Unihex (including vanilla Chinese) uses an RGBA atlas.
+        public static final RenderPipeline RGBA =
+                RenderPipeline.builder(RenderPipelines.GUI_TEXT_SNIPPET)
+                        .withLocation(Identifier.of("yachiyoc", "pipeline/moon_text_rgba"))
+                        .withVertexShader("core/rendertype_text")
+                        .withFragmentShader(Identifier.of("yachiyoc", "core/moon_text"))
+                        .withShaderDefine("MOON_RGBA")
+                        .withSampler("Sampler0").withSampler("Sampler2").build();
+
+        private SmoothPose(Matrix3x2fc pose) { super(pose); }
+    }
+
+    public static void drawSmoothScaled(DrawContext ctx, Text text, float x, float y, float scale, int color) {
+        color = Render2D.applyOpacity(color);
+        if ((color >>> 24) < 4) return;
+        SmoothPose pose = new SmoothPose(ctx.getMatrices());
+        pose.translate(x, y).scale(scale, scale);
+        if (external()) {
+            externalRenderer.drawSmooth(ctx, text, pose, color);
+            return;
+        }
+        ctx.state.addText(new TextGuiElementRenderState(renderer(), text.asOrderedText(), pose,
+                0, 0, color, 0, false, false, ctx.scissorStack.peekLast()));
     }
 
     public static Text trim(Text text, int maxWidth) {

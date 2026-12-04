@@ -2,6 +2,12 @@ package dev.yachiyoc.ui.render;
 
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.DrawContext;
+import net.minecraft.client.gl.RenderPipelines;
+import net.minecraft.client.gui.render.state.TexturedQuadGuiElementRenderState;
+import net.minecraft.client.texture.TextureSetup;
+import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.blaze3d.textures.FilterMode;
+import org.joml.Matrix3x2f;
 import net.minecraft.client.texture.NativeImage;
 import net.minecraft.client.texture.NativeImageBackedTexture;
 import net.minecraft.text.Text;
@@ -106,6 +112,27 @@ public final class ExternalFontRenderer {
                     penX, top, 0.0F, 0.0F, glyph.drawWidth(), glyph.drawHeight(),
                     glyph.width(), glyph.height(), color);
             penX += (int) Math.ceil(metrics.charWidth(cp) / (float) SUPERSAMPLE);
+        }
+    }
+
+    // Reuse the same glyph cache, selecting a linear sampler only for this draw.
+    void drawSmooth(DrawContext context, Text text, Matrix3x2f pose, int color) {
+        var textures = MinecraftClient.getInstance().getTextureManager();
+        var sampler = RenderSystem.getSamplerCache().get(FilterMode.LINEAR);
+        String value = text.getString();
+        int pen = 0;
+        for (int i = 0; i < value.length(); ) {
+            int cp = value.codePointAt(i);
+            i += Character.charCount(cp);
+            if (!Character.isWhitespace(cp)) {
+                Glyph glyph = glyph(cp);
+                var view = textures.getTexture(glyph.id()).getGlTextureView();
+                context.state.addSimpleElement(new TexturedQuadGuiElementRenderState(
+                        RenderPipelines.GUI_TEXTURED, TextureSetup.of(view, sampler), pose,
+                        pen, 0, pen + glyph.drawWidth(), glyph.drawHeight(),
+                        0, 1, 0, 1, color, context.scissorStack.peekLast()));
+            }
+            pen += (int) Math.ceil(metrics.charWidth(cp) / (float) SUPERSAMPLE);
         }
     }
 
