@@ -81,7 +81,7 @@ public final class NameTags extends Module {
     private static final long ICON_ROLL_MS = 1500L;
 
     private final DoubleSetting range =
-            add(new DoubleSetting("nametags", "range", 96.0, 8.0, 512.0, 8.0));
+            add(new DoubleSetting("nametags", "range", 512.0, 8.0, 512.0, 8.0));
     private final DoubleSetting scale =
             add(new DoubleSetting("nametags", "scale", 1.0, 0.4, 2.5, 0.05));
     private final BoolSetting constantSize =
@@ -164,6 +164,7 @@ public final class NameTags extends Module {
         healthBar.visibleWhen(health::get);
         constantSize.description(() -> Text.translatable("setting.yachiyoc.nametags.constant_size.description"));
         scale.description(() -> Text.translatable("setting.yachiyoc.nametags.scale.description"));
+        range.description(() -> Text.translatable("setting.yachiyoc.nametags.range.description"));
         // Persisted enabled state is restored without onEnable(), so the callback stays registered.
         Render3DCallbacks.register(renderTask);
     }
@@ -209,7 +210,9 @@ public final class NameTags extends Module {
         }
         RenderApi api = Render.api();
         Vec3d camera = api.cameraPos();
-        double squaredRange = range.get() * range.get();
+        // 拉到最大值 = 全量已加载；只有向下调才按实际距离过滤。
+        double squaredRange = range.get() >= range.max()
+                ? Double.POSITIVE_INFINITY : range.get() * range.get();
         visiblePlayers.clear();
         for (PlayerEntity player : client.world.getPlayers()) {
             if (player.isRemoved() || (player == client.player && !self.get())

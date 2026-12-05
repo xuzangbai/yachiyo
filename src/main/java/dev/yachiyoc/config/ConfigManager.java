@@ -104,6 +104,8 @@ public final class ConfigManager {
             data.hudElements = new java.util.ArrayList<>();
         }
         migrateLineWidthDefaults();
+        migrateTracerRangeDefault();
+        migrateNameTagRangeDefault();
         migrateHandRender();
         migrateTargetEsp();
     }
@@ -127,6 +129,42 @@ public final class ConfigManager {
         if (element instanceof JsonPrimitive primitive && primitive.isNumber()
                 && Math.abs(primitive.getAsDouble() - 2.0D) < 1.0E-6D) {
             settings.put(key, new JsonPrimitive(0.5D));
+        }
+    }
+
+    /** 实体连线的旧默认 96 / 旧上限 192 改成 512（最大值 = 全量已加载）。 */
+    private void migrateTracerRangeDefault() {
+        if (data.configVersion >= 2) {
+            return;
+        }
+        data.configVersion = 2;
+        Map<String, JsonElement> settings = data.moduleSettings.get("tracers");
+        if (settings == null) {
+            return;
+        }
+        JsonElement element = settings.get("range");
+        if (element instanceof JsonPrimitive primitive && primitive.isNumber()) {
+            double value = primitive.getAsDouble();
+            if (Math.abs(value - 96.0D) < 1.0E-6D || Math.abs(value - 192.0D) < 1.0E-6D) {
+                settings.put("range", new JsonPrimitive(512.0D));
+            }
+        }
+    }
+
+    /** 名字标签旧默认 96 改成 512（最大值 = 全量已加载）。 */
+    private void migrateNameTagRangeDefault() {
+        if (data.configVersion >= 3) {
+            return;
+        }
+        data.configVersion = 3;
+        Map<String, JsonElement> settings = data.moduleSettings.get("nametags");
+        if (settings == null) {
+            return;
+        }
+        JsonElement element = settings.get("range");
+        if (element instanceof JsonPrimitive primitive && primitive.isNumber()
+                && Math.abs(primitive.getAsDouble() - 96.0D) < 1.0E-6D) {
+            settings.put("range", new JsonPrimitive(512.0D));
         }
     }
 

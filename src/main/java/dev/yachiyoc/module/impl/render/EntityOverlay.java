@@ -15,6 +15,7 @@ import net.minecraft.entity.Entity;
 import net.minecraft.entity.LivingEntity;
 import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.registry.Registries;
+import net.minecraft.text.Text;
 import net.minecraft.util.Identifier;
 import net.minecraft.util.math.Vec3d;
 
@@ -25,7 +26,7 @@ public final class EntityOverlay extends WorldOverlay {
 
     private final Kind kind;
     private final RegistryListSetting entities = selection("entities", RegistryKind.ENTITY, "minecraft:player");
-    private final DoubleSetting range = number("range", 96, 8, 192, 1);
+    private final DoubleSetting range;
     private final ColorSetting color = color("color", 0xFF7CD8FF);
     private final DoubleSetting width;
     private final DoubleSetting worldWidth;
@@ -47,6 +48,9 @@ public final class EntityOverlay extends WorldOverlay {
     public EntityOverlay(Kind kind) {
         super(kind.name().toLowerCase(java.util.Locale.ROOT));
         this.kind = kind;
+        // 连线默认拉满 = 全量已加载；只有往下调 range 才会真正限制距离。
+        range = kind == Kind.TRACERS ? number("range", 512, 8, 512, 1)
+                : number("range", 96, 8, 192, 1);
         width = kind == Kind.TRACERS ? number("width", 0.5, 0.1, 12, 0.1)
                 : kind == Kind.SKELETON ? number("width", 0.024, 0.005, 0.1, 0.001) : null;
         worldWidth = kind == Kind.TRACERS ? number("world_width", 0.02, 0.002, 0.2, 0.002) : null;
@@ -68,6 +72,7 @@ public final class EntityOverlay extends WorldOverlay {
         style = kind == Kind.ESP ? choice("style", Style.class, Style.BOX) : null;
         shaderStyle = kind == Kind.SHADER ? choice("style", ShaderStyle.class, ShaderStyle.GLOW) : null;
         if (kind == Kind.TRACERS) {
+            range.description(() -> Text.translatable("setting.yachiyoc.tracers.range.description"));
             group("line", color, width, worldWidth, lineOrigin, lineAnchor, lineStyle, widthMode,
                     gradient, gradientColor, glow, dashLength, gapLength, flowSpeed, distanceFade);
             gradientColor.visibleWhen(gradient::get);
@@ -84,8 +89,11 @@ public final class EntityOverlay extends WorldOverlay {
     }
 
     private boolean matches(MinecraftClient client, Entity entity) {
+        if (client.player == null) return false;
+        // 连线拉到最大值时不再按距离过滤，直接吃 client.world.getEntities() 里所有已加载实体。
+        boolean unlimited = kind == Kind.TRACERS && range.get() >= range.max();
         return entity != client.getCameraEntity() && entity.isAlive()
-                && client.player != null && entity.squaredDistanceTo(client.player) <= range.get() * range.get()
+                && (unlimited || entity.squaredDistanceTo(client.player) <= range.get() * range.get())
                 && entities.contains(Registries.ENTITY_TYPE.getId(entity.getType()).toString());
     }
 
@@ -151,7 +159,7 @@ public final class EntityOverlay extends WorldOverlay {
         tracerOptions.gapLength = gapLength.get().floatValue();
         tracerOptions.flowSpeed = flowSpeed.get().floatValue();
         tracerOptions.distanceFade = distanceFade.get().floatValue() / 100.0F;
-        tracerOptions.maxDistance = range.get().floatValue();
+        tracerOptions.maxDistance = range.get() >= range.max() ? 1024.0F : range.get().floatValue();
     }
 
     private final java.util.List<ScreenBox> screenBoxes = new java.util.ArrayList<>();
