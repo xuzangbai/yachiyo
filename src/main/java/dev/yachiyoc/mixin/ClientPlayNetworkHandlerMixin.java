@@ -46,6 +46,10 @@ public abstract class ClientPlayNetworkHandlerMixin {
     @Inject(method = "onInventory", at = @At("TAIL"))
     private void yachiyoc$syncRevisionFromInventory(InventoryS2CPacket packet, CallbackInfo ci) {
         yachiyoc$applyRevision(packet.syncId(), packet.revision());
+        var modules = dev.yachiyoc.YachiyoC.modules();
+        if (modules != null && modules.byId("auto_fill") instanceof dev.yachiyoc.module.impl.tools.AutoFill fill) {
+            fill.inventory(packet);
+        }
     }
 
     private static void yachiyoc$applyRevision(int syncId, int revision) {

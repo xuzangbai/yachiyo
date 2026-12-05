@@ -119,9 +119,20 @@ tasks.register('moonLayoutTest', JavaExec) {
     enableAssertions = true
 }
 
+tasks.register('autoFillTest', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'dev.yachiyoc.module.impl.tools.AutoFillTest'
+    systemProperty 'fabric.development', 'true'
+    systemProperty 'fabric.unitTest', 'true'
+    enableAssertions = true
+    workingDir = layout.buildDirectory.get().asFile
+}
+
 tasks.named('test', Test) {
     exclude 'dev/yachiyoc/ui/moon/MoonLayoutTest.class'
     exclude 'dev/yachiyoc/module/impl/tools/AutoSwitchTest.class'
+    exclude 'dev/yachiyoc/module/impl/tools/AutoFillTest.class'
     // These standalone mains have dedicated JavaExec tasks instead of framework test runners.
     exclude 'dev/yachiyoc/render/esp/SonarGeometryTest.class'
     exclude 'dev/yachiyoc/render/NameTagLayoutTest.class'
@@ -131,6 +142,7 @@ tasks.named('test', Test) {
 tasks.named('check') {
     dependsOn tasks.named('moonLayoutTest')
     dependsOn tasks.named('autoSwitchTest')
+    dependsOn tasks.named('autoFillTest')
     dependsOn tasks.named('sonarGeometryTest')
     dependsOn tasks.named('nameTagLayoutTest')
     dependsOn tasks.named('loadingAnimationTest')

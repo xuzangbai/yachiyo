@@ -28,6 +28,7 @@ final class MoonArt {
                 """;
         for (String id : ids.strip().split("\\s+")) ICONS.put(id, ICONS.size());
         ICONS.put("auto_fence_gate", ICONS.get("borders"));
+        ICONS.put("auto_fill", ICONS.get("storage_esp"));
     }
 
     static String tr(String key) { return Text.translatable("moon.yachiyoc." + key).getString(); }
