@@ -1,6 +1,9 @@
 package dev.yachiyoc.mixin;
 
+import com.llamalad7.mixinextras.injector.v2.WrapWithCondition;
+import dev.yachiyoc.YachiyoC;
 import dev.yachiyoc.module.impl.combat.PacketMine;
+import dev.yachiyoc.module.impl.tools.AutoFill;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.network.ClientPlayNetworkHandler;
 import net.minecraft.client.network.ClientPlayerEntity;
@@ -9,6 +12,8 @@ import net.minecraft.network.packet.s2c.play.ChunkDeltaUpdateS2CPacket;
 import net.minecraft.network.packet.s2c.play.InventoryS2CPacket;
 import net.minecraft.network.packet.s2c.play.ScreenHandlerSlotUpdateS2CPacket;
 import net.minecraft.screen.ScreenHandler;
+import net.minecraft.screen.ScreenHandlerType;
+import net.minecraft.text.Text;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
@@ -43,11 +48,20 @@ public abstract class ClientPlayNetworkHandlerMixin {
         yachiyoc$applyRevision(packet.getSyncId(), packet.getRevision());
     }
 
+    // Intercept after vanilla's packet-thread check, before setScreen releases the mouse.
+    @WrapWithCondition(method = "onOpenScreen", at = @At(value = "INVOKE", target =
+            "Lnet/minecraft/client/gui/screen/ingame/HandledScreens;open(Lnet/minecraft/screen/ScreenHandlerType;Lnet/minecraft/client/MinecraftClient;ILnet/minecraft/text/Text;)V"))
+    private boolean yachiyoc$showContainer(ScreenHandlerType<?> type, MinecraftClient client, int syncId, Text title) {
+        var modules = YachiyoC.modules();
+        return modules == null || !(modules.byId("auto_fill") instanceof AutoFill fill)
+                || !fill.trySilentOpen(client, type, syncId, title);
+    }
+
     @Inject(method = "onInventory", at = @At("TAIL"))
     private void yachiyoc$syncRevisionFromInventory(InventoryS2CPacket packet, CallbackInfo ci) {
         yachiyoc$applyRevision(packet.syncId(), packet.revision());
-        var modules = dev.yachiyoc.YachiyoC.modules();
-        if (modules != null && modules.byId("auto_fill") instanceof dev.yachiyoc.module.impl.tools.AutoFill fill) {
+        var modules = YachiyoC.modules();
+        if (modules != null && modules.byId("auto_fill") instanceof AutoFill fill) {
             fill.inventory(packet);
         }
     }

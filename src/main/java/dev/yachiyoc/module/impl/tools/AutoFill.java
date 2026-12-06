@@ -1,5 +1,6 @@
 package dev.yachiyoc.module.impl.tools;
 
+import dev.yachiyoc.mixin.LocalScreenAccess;
 import dev.yachiyoc.module.Module;
 import dev.yachiyoc.module.ModuleCategory;
 import dev.yachiyoc.module.setting.*;
@@ -12,8 +13,10 @@ import net.minecraft.client.gui.screen.ingame.HandledScreen;
 import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.client.world.ClientWorld;
 import net.minecraft.item.ItemStack;
+import net.minecraft.network.packet.c2s.play.CloseHandledScreenC2SPacket;
 import net.minecraft.network.packet.s2c.play.InventoryS2CPacket;
 import net.minecraft.screen.ScreenHandler;
+import net.minecraft.screen.ScreenHandlerType;
 import net.minecraft.text.Text;
 import net.minecraft.util.ActionResult;
 import net.minecraft.util.Hand;
@@ -29,13 +32,26 @@ import java.util.*;
 public final class AutoFill extends Module {
     private static final String ID = "auto_fill";
     enum Mode { AUTO, SETUP, PROJECTION }
+    enum InitialMode { TAKE, DROP }
     private final EnumSetting<Mode> mode = add(new EnumSetting<>(ID, "mode", Mode.class, Mode.AUTO));
     private final DoubleSetting range = add(new DoubleSetting(ID, "range", 4, 1, 5, 0.1));
+    private final DoubleSetting placeDelay = add(new DoubleSetting(ID, "place_delay", 2, 1, 20, 1));
+    private final BoolSetting silent = add(new BoolSetting(ID, "silent", false));
+    private final BoolSetting processInitial = add(new BoolSetting(ID, "process_initial", false));
+    private final EnumSetting<InitialMode> initialMode =
+            add(new EnumSetting<>(ID, "initial_mode", InitialMode.class, InitialMode.TAKE));
+    private FillTransfer.Handling handling = FillTransfer.Handling.SKIP;
     private final EnumSetting<RotationChoice> rotation = add(new EnumSetting<>(
             ID, "rotation", RotationChoice.class, RotationChoice.FOLLOW));
     private final BoolSetting render = add(new BoolSetting(ID, "render", true));
     private final BoolSetting check = add(new BoolSetting(ID, "check", true));
     private final BoolSetting recheck = add(new BoolSetting(ID, "recheck", false));
+    private final Set<String> attempted = new HashSet<>();
+    private boolean repairing;
+    private final Set<String> recovered = new HashSet<>();
+    private ItemStack pickedUp = ItemStack.EMPTY;
+    private long settleAt;
+    private boolean failedPickup, returning;
     private final FillOverlay overlay = new FillOverlay();
     private final Set<String> inspected = new HashSet<>();
     private boolean inspecting;
@@ -49,14 +65,19 @@ public final class AutoFill extends Module {
     private String scope;
     private Target seed, pending;
     private ScreenHandler handler;
+    private HandledScreen<?> hidden;
     private List<ItemStack> received;
     private List<ItemStack> expected;
-    private long ticks, deadline, generation, scanAt;
+    private long ticks, deadline, generation, scanAt, lastPlacement;
     private boolean changed, interacting;
     private Text lastHint;
 
     public AutoFill() {
         super(ID, ModuleCategory.TOOLS);
+        placeDelay.description(() -> tr("delayHelp"));
+        silent.description(() -> tr("silentHelp"));
+        processInitial.description(() -> tr("initialHelp"));
+        initialMode.visibleWhen(processInitial::get).description(() -> tr("initialModeHelp"));
         render.description(() -> tr("legend"));
         check.description(() -> tr("checkHelp"));
         recheck.description(() -> tr("inspectHelp"));
@@ -110,9 +131,12 @@ public final class AutoFill extends Module {
 
     void refresh() {
         generation++;
+        lastPlacement = 0;
         retry.clear();
         verify.clear();
         inspected.clear();
+        attempted.clear();
+        recovered.clear();
         overlay.clear();
         lastHint = null;
         forget();
@@ -161,12 +185,52 @@ public final class AutoFill extends Module {
     }
 
     private void forget() {
+        releaseHidden();
         pending = null;
         handler = null;
         received = null;
         expected = null;
         changed = false;
+        repairing = false;
+        handling = FillTransfer.Handling.SKIP;
+        pickedUp = ItemStack.EMPTY;
+        settleAt = 0;
+        failedPickup = returning = false;
         scanAt = ticks + 5;
+    }
+
+    public <T extends ScreenHandler> boolean trySilentOpen(MinecraftClient mc, ScreenHandlerType<T> type,
+                                                         int syncId, Text title) {
+        if (!enabled() || !silent.get() || pending == null || pending.goal == null || hidden != null
+                || handler != null || ticks >= deadline || syncId == 0 || type != pending.type.handler()
+                || mc.player != player || mc.world != world || mc.currentScreen != null
+                || player.currentScreenHandler != player.playerScreenHandler) return false;
+        var provider = LocalScreenAccess.yachiyoc$provider(type);
+        if (provider == null) return false;
+        var inventory = player.getInventory();
+        var screen = provider.create(type.create(syncId, inventory), inventory, title);
+        if (!(screen instanceof HandledScreen<?> container)) return false;
+        // Keep the normal screen for cursor recovery, but never install or render it.
+        hidden = container;
+        player.currentScreenHandler = container.getScreenHandler();
+        return true;
+    }
+
+    private void releaseHidden() {
+        if (hidden == null) return;
+        var screen = hidden;
+        hidden = null;
+        var mc = MinecraftClient.getInstance();
+        var h = screen.getScreenHandler();
+        if (mc.world != world || mc.player != player || player.currentScreenHandler != h) return;
+        if (!h.getCursorStack().isEmpty() && player.isAlive()) {
+            mc.setScreen(screen);
+            say(tr("cursorRecovery"));
+        } else {
+            // Vanilla closeHandledScreen also closes unrelated screens (chat, inventory, etc.).
+            player.networkHandler.sendPacket(new CloseHandledScreenC2SPacket(h.syncId));
+            player.currentScreenHandler = player.playerScreenHandler;
+        }
     }
 
     // Only a full server inventory can authorize clicks or mark a record verified.
@@ -253,7 +317,7 @@ public final class AutoFill extends Module {
             String key = key(type, state, pos);
             List<ItemStack> goal;
             if (inspecting) {
-                if (inspected.contains(key)) continue;
+                if (inspected.contains(key) && !verify.contains(key)) continue;
                 var record = store.entry(key);
                 if (record == null) continue;
                 goal = record.goal();
@@ -266,6 +330,11 @@ public final class AutoFill extends Module {
                 if (empty(goal) || goal.size() != type.size()) continue;
                 projected = true;
                 var record = store.entry(key);
+                if (record != null && !FillTransfer.equal(record.goal(), goal)) {
+                    verify.remove(key);
+                    attempted.remove(key);
+                } else if (!verify.contains(key) && record != null && record.status() == FillStore.Status.MISMATCH
+                        && (!check.get() || attempted.contains(key))) continue;
                 if (!verify.contains(key) && record != null && record.status() != FillStore.Status.MISMATCH
                         && FillTransfer.equal(record.slots(), goal)) continue;
             }
@@ -314,6 +383,10 @@ public final class AutoFill extends Module {
 
     private void process(MinecraftClient mc) throws IOException, ReflectiveOperationException {
         Target t = pending;
+        if (hidden != null && (mc.currentScreen != null || player.currentScreenHandler != hidden.getScreenHandler())) {
+            forget();
+            return;
+        }
         var state = world.getBlockState(t.pos);
         if (!player.isAlive() || player.isSpectator() || !player.canInteractWithBlockAt(t.pos, 0)
                 || !t.type.equals(FillContainer.of(state)) || !t.key.equals(key(t.type, state, t.pos))) {
@@ -329,10 +402,15 @@ public final class AutoFill extends Module {
             }
             return;
         }
-        if (!(mc.currentScreen instanceof HandledScreen<?> screen) || screen.getScreenHandler() != handler
-                || handler != player.currentScreenHandler || !handler.getCursorStack().isEmpty()) {
+        var current = hidden == null ? mc.currentScreen : hidden;
+        if (!(current instanceof HandledScreen<?> screen) || screen.getScreenHandler() != handler
+                || handler != player.currentScreenHandler) {
             retry.put(t.key, ticks + 200);
             forget();
+            return;
+        }
+        if (!handler.getCursorStack().isEmpty() || settleAt != 0) {
+            settleCursor(mc);
             return;
         }
         if (t.goal == null) {
@@ -347,35 +425,55 @@ public final class AutoFill extends Module {
             finish();
             return;
         }
-        // Read-only review is independent of the active mode, supplies and current schematic.
-        if (inspecting) {
-            store.record(t.key, t.goal, received, true);
-            inspected.add(t.key);
-            if (FillTransfer.equal(t.goal, received))
-                player.sendMessage(tr("done", t.type.name(), t.pos.toShortString()), true);
-            else say(tr("different", t.type.name(), t.pos.toShortString()));
-            finish();
-            return;
-        }
-        if (active == Mode.PROJECTION && !FillTransfer.equal(t.goal,
+        if (!inspecting && active == Mode.PROJECTION && !FillTransfer.equal(t.goal,
                 t.type.projected(FillContainer.projection(), t.pos, state))) {
             finish();
             return;
         }
         if (received != null) {
             boolean verifying = verify.remove(t.key);
-            if (verifying || FillTransfer.equal(received, t.goal)) {
+            if (inspecting) inspected.add(t.key);
+            if (FillTransfer.equal(received, t.goal)) {
                 store.record(t.key, t.goal, received, true);
-                if (!FillTransfer.equal(received, t.goal)) skip(tr("rejected").getString());
-                else player.sendMessage(tr("done", t.type.name(), t.pos.toShortString()), true);
+                attempted.remove(t.key);
+                recovered.remove(t.key);
+                player.sendMessage(tr("done", t.type.name(), t.pos.toShortString()), true);
                 finish();
                 return;
+            }
+            var record = store.entry(t.key);
+            boolean knownError = record != null && record.status() == FillStore.Status.MISMATCH
+                    && FillTransfer.equal(record.goal(), t.goal);
+            if (inspecting || verifying || knownError) {
+                store.record(t.key, t.goal, received, true);
+                if ((!inspecting && !check.get()) || empty(t.goal) || attempted.contains(t.key)) {
+                    say(tr(attempted.contains(t.key) ? "repairFailed" : "different", t.type.name(), t.pos.toShortString()));
+                    finish();
+                    return;
+                }
+                repairing = true;
+                handling = FillTransfer.Handling.TAKE;
+            } else if (record == null) {
+                handling = initialHandling();
             }
             expected = received;
             received = null;
             deadline = ticks + 2400;
         }
-        if (ticks % 2 != 0) return;
+        if (repairing && !inspecting && !check.get()) {
+            finish();
+            return;
+        }
+        if (!repairing && handling != FillTransfer.Handling.SKIP && handling != initialHandling()) {
+            finish();
+            return;
+        }
+        // Only delay transfers. A completed layout can close on the next tick.
+        if (!placementDue(ticks, lastPlacement) && !FillTransfer.equal(expected, t.goal)) {
+            // Extra waiting beyond the original two-tick cadence must not exhaust the fill timeout.
+            if (ticks - lastPlacement >= 2) deadline++;
+            return;
+        }
         if (expected != null) {
             for (int i = 0; i < expected.size(); i++) {
                 if (!ItemStack.areEqual(expected.get(i), handler.getSlot(i).getStack())) {
@@ -387,7 +485,7 @@ public final class AutoFill extends Module {
         }
         FillTransfer.Move next;
         try {
-            next = FillTransfer.next(mc, handler, t.goal);
+            next = FillTransfer.next(mc, handler, t.goal, handling);
         } catch (IllegalArgumentException e) {
             skip(e.getMessage());
             finish();
@@ -401,13 +499,77 @@ public final class AutoFill extends Module {
             finish();
             return;
         }
+        if (repairing && !changed) {
+            attempted.add(t.key);
+            player.sendMessage(tr("repairing", t.type.name(), t.pos.toShortString()), true);
+        }
         changed = true;
-        if (!FillTransfer.move(mc, handler, next)) {
+        boolean moved;
+        if (next.drop()) {
+            pickedUp = ItemStack.EMPTY;
+            moved = handling == FillTransfer.Handling.DROP && FillTransfer.drop(mc, handler, next, t.goal);
+        } else {
+            boolean quick = FillTransfer.wholeReturn(handler, next, t.goal);
+            pickedUp = quick ? ItemStack.EMPTY : handler.getSlot(next.from()).getStack().copy();
+            moved = FillTransfer.move(mc, handler, next, quick);
+        }
+        if (!moved) {
+            if (!handler.getCursorStack().isEmpty()) {
+                failedPickup = true;
+                settleCursor(mc);
+                return;
+            }
             say(tr("interrupted"));
             setEnabled(false);
         } else {
+            lastPlacement = ticks;
             expected = handler.slots.subList(0, t.type.size()).stream().map(s -> s.getStack().copy()).toList();
         }
+    }
+
+    private FillTransfer.Handling initialHandling() {
+        if (!processInitial.get()) return FillTransfer.Handling.SKIP;
+        return initialMode.get() == InitialMode.DROP ? FillTransfer.Handling.DROP : FillTransfer.Handling.TAKE;
+    }
+
+    private void settleCursor(MinecraftClient mc) {
+        // Never take over a player's cursor in a visible screen. A failed synchronous
+        // pickup is ours; late server corrections are only recoverable in silent mode.
+        if (hidden == null && !failedPickup) {
+            forget();
+            return;
+        }
+        if (settleAt == 0) settleAt = ticks + 5;
+        if (ticks < settleAt) return;
+        if (handler.getCursorStack().isEmpty()) {
+            settleAt = 0;
+            if (!returning && !failedPickup) return; // Transient server update cleared itself.
+            if (!recovered.add(pending.key)) {
+                say(tr("interrupted"));
+                setEnabled(false);
+                return;
+            }
+            // Reload authoritative slots before resuming. Never cache the interrupted batch.
+            inspected.remove(pending.key);
+            attempted.remove(pending.key);
+            if (hidden == null) player.closeHandledScreen();
+            forget();
+            return;
+        }
+        if (!returning && !recovered.contains(pending.key)
+                && FillTransfer.stowCursor(mc, handler, pickedUp)) {
+            returning = true;
+            settleAt = ticks + 5;
+            return;
+        }
+        // No safe destination or rejected return: expose the original screen instead of dropping items.
+        retry.put(pending.key, ticks + 200);
+        if (hidden == null) say(tr("cursorRecovery"));
+        forget();
+    }
+
+    boolean placementDue(long now, long previous) {
+        return previous == 0 || now - previous >= placeDelay.get().intValue();
     }
 
     private void skip(String reason) {
@@ -417,7 +579,7 @@ public final class AutoFill extends Module {
 
     private void finish() {
         if (changed && check.get()) verify.add(pending.key);
-        player.closeHandledScreen();
+        if (hidden == null) player.closeHandledScreen();
         forget();
     }
 }
