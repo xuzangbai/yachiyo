@@ -11,6 +11,10 @@ base {
 }
 
 repositories {
+    exclusiveContent {
+        forRepository { flatDir { dirs 'libs' } }
+        filter { includeModule 'meteordevelopment', 'baritone-meteor' }
+    }
     mavenCentral()
     maven { url = 'https://maven.fabricmc.net/' }
 }
@@ -20,6 +24,12 @@ dependencies {
     mappings "net.fabricmc:yarn:${project.yarn_mappings}:v2"
     modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
     modImplementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_version}"
+    // Loom supplies Baritone to the IDE and runClient. The release uses a separate Fabric mod.
+    modImplementation 'meteordevelopment:baritone-meteor:1.21.11'
+    // Loom's named development classpath does not expand this second-level nested jar.
+    runtimeOnly files(zipTree('libs/baritone-meteor-1.21.11.jar').matching {
+        include 'META-INF/jars/nether-pathfinder-1.4.1.jar'
+    })
 }
 
 loom {
@@ -130,6 +140,7 @@ tasks.register('autoFillTest', JavaExec) {
 }
 
 tasks.named('test', Test) {
+    exclude 'dev/yachiyoc/module/impl/tools/elytra/ShipRouteTest.class'
     exclude 'dev/yachiyoc/ui/moon/MoonLayoutTest.class'
     exclude 'dev/yachiyoc/module/impl/tools/AutoSwitchTest.class'
     exclude 'dev/yachiyoc/module/impl/tools/AutoFillTest.class'
@@ -139,7 +150,14 @@ tasks.named('test', Test) {
     exclude 'dev/yachiyoc/ui/loading/LoadingAnimationTest.class'
 }
 
+tasks.register('shipRouteTest', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'dev.yachiyoc.module.impl.tools.elytra.ShipRouteTest'
+}
+
 tasks.named('check') {
+    dependsOn tasks.named('shipRouteTest')
     dependsOn tasks.named('moonLayoutTest')
     dependsOn tasks.named('autoSwitchTest')
     dependsOn tasks.named('autoFillTest')

@@ -4,6 +4,8 @@ import com.llamalad7.mixinextras.injector.v2.WrapWithCondition;
 import dev.yachiyoc.YachiyoC;
 import dev.yachiyoc.module.impl.combat.PacketMine;
 import dev.yachiyoc.module.impl.tools.AutoFill;
+import dev.yachiyoc.module.impl.tools.elytra.AutoElytra;
+import net.minecraft.network.packet.s2c.play.PlayerActionResponseS2CPacket;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.network.ClientPlayNetworkHandler;
 import net.minecraft.client.network.ClientPlayerEntity;
@@ -31,16 +33,31 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
  */
 @Mixin(ClientPlayNetworkHandler.class)
 public abstract class ClientPlayNetworkHandlerMixin {
+    private static AutoElytra yachiyoc$expedition() {
+        var modules = YachiyoC.modules();
+        return modules != null && modules.byId("auto_elytra") instanceof AutoElytra e && e.enabled() ? e : null;
+    }
+
+    @Inject(method = "onPlayerActionResponse", at = @At("TAIL"))
+    private void yachiyoc$ackExpedition(PlayerActionResponseS2CPacket packet, CallbackInfo ci) {
+        var e = yachiyoc$expedition();
+        if (e != null) e.acknowledged(packet.sequence());
+    }
+
     @Inject(method = "onBlockUpdate", at = @At("TAIL"))
     private void yachiyoc$onBlockUpdate(BlockUpdateS2CPacket packet, CallbackInfo ci) {
         PacketMine mine = PacketMine.active();
         if (mine != null) mine.onServerBlockUpdate(packet.getPos(), packet.getState());
+        var e = yachiyoc$expedition();
+        if (e != null) e.block(packet.getPos(),packet.getState());
     }
 
     @Inject(method = "onChunkDeltaUpdate", at = @At("TAIL"))
     private void yachiyoc$onChunkDeltaUpdate(ChunkDeltaUpdateS2CPacket packet, CallbackInfo ci) {
         PacketMine mine = PacketMine.active();
         if (mine != null) packet.visitUpdates(mine::onServerBlockUpdate);
+        var e = yachiyoc$expedition();
+        if (e != null) packet.visitUpdates(e::block);
     }
 
     @Inject(method = "onScreenHandlerSlotUpdate", at = @At("TAIL"))
@@ -60,6 +77,8 @@ public abstract class ClientPlayNetworkHandlerMixin {
     @Inject(method = "onInventory", at = @At("TAIL"))
     private void yachiyoc$syncRevisionFromInventory(InventoryS2CPacket packet, CallbackInfo ci) {
         yachiyoc$applyRevision(packet.syncId(), packet.revision());
+        var e = yachiyoc$expedition();
+        if (e != null) e.contents(packet.syncId());
         var modules = YachiyoC.modules();
         if (modules != null && modules.byId("auto_fill") instanceof AutoFill fill) {
             fill.inventory(packet);

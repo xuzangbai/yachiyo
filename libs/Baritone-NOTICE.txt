@@ -1,0 +1,7 @@
+Baritone for Minecraft 1.21.11 (MeteorDevelopment fork)
+Authors credited in the upstream module: leijurv and Brady
+License: LGPL-3.0
+Source: https://github.com/MeteorDevelopment/baritone/tree/1.21.11
+Artifact: https://maven.meteordev.org/snapshots/meteordevelopment/baritone/1.21.11-SNAPSHOT/baritone-1.21.11-20260103.131549-1.jar
+SHA-256: 3e8c7ab86b7c0148f8711ca2e7cb608712dbc2a97253de0f131ec3db41a2bd3c
+The development classpath uses the unmodified Fabric module under libs/.
