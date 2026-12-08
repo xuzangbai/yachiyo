@@ -24,6 +24,8 @@ final class ShipRoute {
             for (String line : Files.readAllLines(file)) {
                 String[] f = line.strip().split(":", -1);
                 if (f.length < 6 || !f[0].equals("waypoint")) continue;
+                // Finder exports cities and their containers alongside the physical ship.
+                if (f[1].startsWith("YC/") && !f[1].equals("YC/end_ship")) continue;
                 if (f.length > 7 && Boolean.parseBoolean(f[7])) continue;
                 if (f.length > 8 && f[8].equals("1") || f[1].equals("gui.xaero_deathpoint")) continue;
                 try {

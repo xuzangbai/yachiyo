@@ -4,6 +4,7 @@ import dev.yachiyoc.module.Module;
 import dev.yachiyoc.module.ModuleCategory;
 import dev.yachiyoc.module.setting.*;
 import dev.yachiyoc.platform.Chat;
+import dev.yachiyoc.render.Render3DCallbacks;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.block.*;
@@ -32,6 +33,8 @@ public final class AutoElytra extends Module {
     private final EnumSetting<ShipRoute.Algorithm> algorithm = add(new EnumSetting<>(ID,"algorithm",ShipRoute.Algorithm.class,ShipRoute.Algorithm.BALANCED));
     private final StringSetting source = add(new StringSetting(ID,"source",""));
     private final BoolSetting revisit = add(new BoolSetting(ID,"revisit",false));
+    private final BoolSetting showRoute = add(new BoolSetting(ID,"show_route",true));
+    private final BoolSetting showLanding = add(new BoolSetting(ID,"show_landing",true));
     private final EnumSetting<Flight> flight = add(new EnumSetting<>(ID,"flight",Flight.class,Flight.ROCKET_GLIDE));
     final DoubleSetting low = number("low",180,60,1000), high = number("high",350,100,1500);
     final DoubleSetting angle = number("angle",10,1,35), climbAngle = number("climb_angle",65,30,85);
@@ -42,6 +45,9 @@ public final class AutoElytra extends Module {
             supplyName = add(new StringSetting(ID,"supply_name","补给盒"));
     final BoolSetting heads = add(new BoolSetting(ID,"heads",false));
     private final ExpeditionLog log = new ExpeditionLog(FabricLoader.getInstance().getConfigDir());
+    private final ShipOverlay overlay = new ShipOverlay();
+    private ClientWorld previewWorld;
+    private ExpeditionLog.Trip preview;
     ExpeditionLog.Trip trip;
     private MinecraftClient mc;
     private ClientWorld world;
@@ -52,6 +58,7 @@ public final class AutoElytra extends Module {
     private BlockPos land, deck, head, bay, pickup;
     private Vec3d approachPoint;
     private int landingTimeout;
+    private boolean approachAtCurrentHeight;
     private final Set<BlockPos> completedHeads = new HashSet<>();
     private int age, groundTicks, rocketDelay, baseline, generation, repairSearch, scanTicks;
     private boolean climbing, pitchUp, approachLow, atShip, calculating;
@@ -62,11 +69,17 @@ public final class AutoElytra extends Module {
     public AutoElytra() {
         super(ID, ModuleCategory.TOOLS);
         var calculate = add(new ButtonSetting(ID,"calculate",this::calculate,() -> label("calculate")));
-        group("elytra_route",calculate,source,algorithm,revisit);
-        group("elytra_flight",flight,high,low,climbAngle,angle,landingHeight);
+        group("elytra_route",calculate,source,algorithm,revisit,showRoute);
+        group("elytra_flight",flight,high,low,climbAngle,angle,landingHeight,showLanding);
         group("elytra_stock",minRocket,minFood,minTotem,minXp,minDur,cargoName,supplyName,heads);
         angle.visibleWhen(() -> flight.get() == Flight.ROCKET_GLIDE);
         ClientTickEvents.START_CLIENT_TICK.register(this::tick);
+        Render3DCallbacks.register(() -> {
+            MinecraftClient client = MinecraftClient.getInstance();
+            if (client.player == null || client.world == null || client.world != previewWorld) return;
+            overlay.draw(client, showRoute.get() ? preview : null,
+                    showLanding.get() && phase == Phase.LAND && world == client.world ? land : null);
+        });
     }
     private DoubleSetting number(String id,int value,int min,int max) { return add(new DoubleSetting(ID,id,value,min,max,1)); }
     private static Text label(String key,Object... args) { return Text.translatable("elytra.yachiyoc."+key,args); }
@@ -115,7 +128,8 @@ public final class AutoElytra extends Module {
                 if (error != null || points.isEmpty()) { Chat.error(label("no_points",file)); return; }
                 try {
                     var t = log.trip(key);
-                    t.route = points; t.next = 0; log.save();
+                    t.route = points; t.origin = start; t.next = 0; log.save();
+                    previewWorld = currentWorld; preview = t;
                     Chat.info(label("calculated",points.size()));
                 } catch (Exception e) { Chat.error(label("io",e.getMessage())); }
             }));
@@ -164,6 +178,14 @@ public final class AutoElytra extends Module {
     }
     private void change(Phase p) { phase = p; age = groundTicks = 0; }
     private void tick(MinecraftClient client) {
+        if (previewWorld != client.world && (client.world == null || client.player != null)) {
+            previewWorld = client.world;
+            preview = null;
+            if (inEnd(client)) {
+                try { preview = log.trip(scope(client)); }
+                catch (IOException | RuntimeException ignored) { /* Enable or calculate reports unreadable route data. */ }
+            }
+        }
         if (!enabled()) return;
         if (phase == null) { if (client.player != null) onEnable(); return; }
         if (client.world != world || mc.player == null || !mc.player.isAlive()) { setEnabled(false); return; }
@@ -207,9 +229,16 @@ public final class AutoElytra extends Module {
             return;
         }
         if (needsService() && mc.player.isOnGround()) { beginService(); return; }
-        if (mc.player.isOnGround() && horizontal(target()) < 96 && scanShip()
-                && horizontal(deck) <= 12 && Math.abs(mc.player.getY()-deck.getY()) <= 5) {
-            beginLanding(deck,true); return;
+        if (mc.player.isOnGround() && horizontal(target()) < 96) {
+            if (age % 10 != 1) return;
+            if (scanShip()) {
+                if (horizontal(deck) <= 12 && Math.abs(mc.player.getY()-deck.getY()) <= 5) {
+                    beginLanding(deck,true); return;
+                }
+            } else if (horizontal(target()) <= 32) {
+                if (age >= 60 && world.getChunkManager().isChunkLoaded(target().getX()>>4,target().getZ()>>4)) advance();
+                return;
+            }
         }
         if (mc.player.isGliding()) change(Phase.CRUISE);
         else change(Phase.TAKEOFF);
@@ -286,7 +315,8 @@ public final class AutoElytra extends Module {
         land = ground; approachLow = false; atShip = ship;
         landingTimeout = 2400;
         if (atShip) {
-            double y = landingHeight.get() == 0 ? mc.player.getEyeY() : land.getY()+landingHeight.get();
+            approachAtCurrentHeight = landingHeight.get() == 0;
+            double y = approachAtCurrentHeight ? mc.player.getEyeY() : land.getY()+landingHeight.get();
             approachPoint = new Vec3d(land.getX()+0.5,Math.max(land.getY()+2,y),land.getZ()+0.5);
             // Level-pitch descent trades speed for accuracy, especially with a high cruise altitude.
             landingTimeout += (int)(Math.max(mc.player.getEyeY(),approachPoint.y)-land.getY()) * 15;
@@ -314,8 +344,8 @@ public final class AutoElytra extends Module {
         groundTicks = 0;
         double h = horizontal(land), above = mc.player.getY()-land.getY();
         if (atShip) {
-            if (h <= 8 && mc.player.getEyeY() >= land.getY()+1 && (mc.player.getEyeY() >= approachPoint.y-3
-                    || landingHeight.get() == 0)) approachLow = true;
+            if (h <= 8 && mc.player.getEyeY() >= land.getY()+1
+                    && (approachAtCurrentHeight || Math.abs(mc.player.getEyeY()-approachPoint.y) <= 3)) approachLow = true;
             if (approachLow) {
                 a.yaw(approachPoint);
                 mc.player.setPitch(0);

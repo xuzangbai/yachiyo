@@ -1,0 +1,267 @@
+package dev.yachiyoc.module.impl.tools.structure;
+
+import com.google.gson.*;
+import com.mojang.serialization.JsonOps;
+import dev.yachiyoc.YachiyoC;
+import dev.yachiyoc.module.Module;
+import dev.yachiyoc.module.ModuleCategory;
+import dev.yachiyoc.module.setting.*;
+import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
+import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.client.MinecraftClient;
+import net.minecraft.registry.*;
+import net.minecraft.text.Text;
+import net.minecraft.util.*;
+import net.minecraft.util.math.BlockPos;
+import net.minecraft.world.World;
+import net.minecraft.world.dimension.DimensionOptions;
+import java.nio.file.Path;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
+
+public final class StructureFinder extends Module {
+    public static final String ID = "structure_finder";
+    enum Mode { RANGE, REALTIME }
+    final EnumSetting<Mode> mode = add(new EnumSetting<>(ID, "mode", Mode.class, Mode.RANGE));
+    final BoolSetting loot = add(new BoolSetting(ID, "loot", false));
+    final DoubleSetting radius = add(new DoubleSetting(ID, "radius", 512, 16, 8192, 1));
+    private final StringSetting serverSeeds = add(new StringSetting(ID, "seeds", "{}"));
+    private final StringSetting selection = add(new StringSetting(ID, "structures", ""));
+    private final ScheduledThreadPoolExecutor worker = new ScheduledThreadPoolExecutor(1, r -> {
+        var thread = new Thread(r, "Yachiyo structure finder");
+        thread.setDaemon(true);
+        return thread;
+    });
+    private final AtomicInteger generation = new AtomicInteger();
+    private final Path directory = FabricLoader.getInstance().getConfigDir().resolve("yachiyoc/structures");
+    // Only the serial worker touches the prediction world or its idle timer.
+    private record Context(String world, long seed, Map<RegistryKey<DimensionOptions>, JsonElement> generators, int generation) {}
+    private Context cachedContext;
+    private PredictionServer cachedServer;
+    private ScheduledFuture<?> idleClose;
+
+    public StructureFinder() {
+        super(ID, ModuleCategory.TOOLS, true, false);
+        worker.setRemoveOnCancelPolicy(true);
+        serverSeeds.visibleWhen(() -> false);
+        selection.visibleWhen(() -> false);
+        add(new ButtonSetting(ID, "open", () -> {
+            var mc = MinecraftClient.getInstance();
+            mc.setScreen(new StructureFinderScreen(mc.currentScreen, this));
+        }, () -> tr("open")));
+        ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> cancel());
+        ClientLifecycleEvents.CLIENT_STOPPING.register(client -> {
+            cancel();
+            worker.shutdown();
+        });
+    }
+
+    static Text tr(String id, Object... args) { return Text.translatable("finder.yachiyoc." + id, args); }
+    static IllegalStateException failure(String id) { return new IllegalStateException(tr(id).getString()); }
+    public static StructureFinder instance() { return (StructureFinder)YachiyoC.modules().byId(ID); }
+    Set<String> selectedTypes() {
+        return selection.get().isEmpty() ? Set.of() : Set.copyOf(Arrays.asList(selection.get().split(",")));
+    }
+
+    void saveSelection(Set<String> types) {
+        selection.set(String.join(",", new TreeSet<>(types)));
+        YachiyoC.saveAll();
+    }
+    void cancel() {
+        int ticket = generation.incrementAndGet();
+        if (!worker.isShutdown()) worker.execute(() -> {
+            if (cachedContext != null && cachedContext.generation < ticket) releasePrediction();
+        });
+    }
+
+    private PredictionServer prediction(Context context, ApiServices services) throws Exception {
+        if (idleClose != null) idleClose.cancel(false);
+        if (!context.equals(cachedContext)) {
+            releasePrediction();
+            cachedServer = PredictionServer.open(context.seed, context.generators, services);
+            cachedContext = context;
+        }
+        return cachedServer;
+    }
+
+    private void releasePrediction() {
+        if (idleClose != null) idleClose.cancel(false);
+        idleClose = null;
+        var old = cachedServer;
+        cachedServer = null;
+        cachedContext = null;
+        if (old != null) old.close();
+    }
+
+    private record Source(String scope, String folder, boolean singleplayer) {}
+    private static Source source(MinecraftClient mc) {
+        if (mc.world == null || mc.getNetworkHandler() == null) throw failure("join");
+        if (mc.getServer() != null) {
+            Path save = mc.getServer().getSavePath(WorldSavePath.ROOT).toAbsolutePath().normalize();
+            return new Source("save/" + save, save.getFileName().toString(), true);
+        }
+        var entry = mc.getCurrentServerEntry();
+        if (entry == null) throw failure("join");
+        return new Source("server/" + entry.address, "Multiplayer_" + entry.address.replace(':','_'), false);
+    }
+
+    String seedText(MinecraftClient mc) {
+        var src = source(mc);
+        if (src.singleplayer) return Long.toString(mc.getServer().getOverworld().getSeed());
+        var seed = JsonParser.parseString(serverSeeds.get()).getAsJsonObject().get(src.scope);
+        return seed == null ? "" : seed.getAsString();
+    }
+
+    void rememberSeed(MinecraftClient mc, String input) {
+        if (mc.getServer() != null) return;
+        String value = input.strip();
+        try { Long.parseLong(value); } catch (NumberFormatException e) { throw failure("seed_needed"); }
+        if (value.equals(seedText(mc))) return;
+        cancel();
+        var seeds = JsonParser.parseString(serverSeeds.get()).getAsJsonObject();
+        seeds.addProperty(source(mc).scope, value);
+        serverSeeds.set(seeds.toString());
+        YachiyoC.saveAll();
+    }
+
+    private long seed(MinecraftClient mc) {
+        try { return Long.parseLong(seedText(mc)); } catch (NumberFormatException e) { throw failure("seed_needed"); }
+    }
+
+    /** Returns the saved hierarchy for the current world and seed, across all three dimensions. */
+    public CompletableFuture<List<StructureResult>> history() {
+        var mc = MinecraftClient.getInstance();
+        if (!mc.isOnThread()) return mc.submit(this::history).thenCompose(f -> f);
+        try {
+            var archive = new StructureArchive(directory, source(mc).scope, seed(mc));
+            return CompletableFuture.supplyAsync(() -> {
+                try { return List.copyOf(archive.load().values()); }
+                catch (Exception e) { throw new CompletionException(e); }
+            }, worker);
+        } catch (Exception e) { return CompletableFuture.failedFuture(e); }
+    }
+
+    /**
+     * Requests the next unseen structure in real-time mode. Coordinates are native to dimension.
+     * Type accepts a registry ID, an empty string for all, or end_city/with_ship and end_city/no_ship.
+     * Successful futures complete after Xaero export and atomic history commit. Requests are serialized.
+     */
+    public CompletableFuture<List<StructureResult>> requestNext(RegistryKey<World> dimension, BlockPos origin, String type) {
+        return requestNext(dimension, origin, type, 1);
+    }
+
+    public CompletableFuture<List<StructureResult>> requestNext(RegistryKey<World> dimension, BlockPos origin, String type, int count) {
+        return requestNext(dimension, origin, List.of(type), count);
+    }
+
+    public CompletableFuture<List<StructureResult>> requestNext(RegistryKey<World> dimension, BlockPos origin, Collection<String> types) {
+        return requestNext(dimension, origin, types, 1);
+    }
+
+    public CompletableFuture<List<StructureResult>> requestNext(RegistryKey<World> dimension, BlockPos origin, Collection<String> types, int count) {
+        if (count < 1) return CompletableFuture.failedFuture(new IllegalArgumentException("count < 1"));
+        try {
+            return submit(Map.of(dimension, StructureFilter.of(types)), origin.toImmutable(), count);
+        } catch (Exception e) { return CompletableFuture.failedFuture(e); }
+    }
+
+    /** Uses the user's saved selection across its native dimensions. Origin X/Z is expressed in each dimension. */
+    public CompletableFuture<List<StructureResult>> requestNext(BlockPos origin) {
+        var mc = MinecraftClient.getInstance();
+        if (!mc.isOnThread()) return mc.submit(() -> requestNext(origin.toImmutable())).thenCompose(f -> f);
+        return searchSelection(origin, 1);
+    }
+
+    CompletableFuture<List<StructureResult>> searchSelection(BlockPos origin, int count) {
+        var selected = selectedTypes();
+        var filters = new LinkedHashMap<RegistryKey<World>, StructureFilter>();
+        for (var dim : StructureFilter.DIMENSIONS) {
+            var types = StructureFilter.choices(dim).stream().filter(selected::contains).toList();
+            if (!types.isEmpty()) filters.put(dim, StructureFilter.of(types));
+        }
+        return submit(filters, origin.toImmutable(), count);
+    }
+
+    private CompletableFuture<List<StructureResult>> submit(Map<RegistryKey<World>, StructureFilter> filters, BlockPos origin, int count) {
+        var mc = MinecraftClient.getInstance();
+        if (!mc.isOnThread()) return mc.submit(() -> submit(filters, origin, count)).thenCompose(f -> f);
+        try {
+            if (filters.isEmpty()) throw failure("none_selected");
+            if ((count > 0) != (mode.get() == Mode.REALTIME)) throw failure("mode_mismatch");
+            if (Math.abs((long)origin.getX()) >= StructureSearch.WORLD_EDGE || Math.abs((long)origin.getZ()) >= StructureSearch.WORLD_EDGE)
+                throw failure("origin_invalid");
+            if (!StructureFilter.DIMENSIONS.containsAll(filters.keySet())) throw failure("dimension_invalid");
+            var src = source(mc);
+            long seed = seed(mc);
+            int ticket = generation.get(), blocks = radius.get().intValue();
+            boolean calculateLoot = loot.get();
+            var generators = new LinkedHashMap<RegistryKey<DimensionOptions>, JsonElement>();
+            var local = mc.getServer();
+            if (local != null) {
+                if (!local.getSaveProperties().getGeneratorOptions().shouldGenerateStructures())
+                    return CompletableFuture.completedFuture(List.of());
+                var registries = local.getRegistryManager();
+                for (var entry : registries.getOrThrow(RegistryKeys.DIMENSION).getEntrySet())
+                    generators.put(entry.getKey(), DimensionOptions.CODEC.encodeStart(registries.getOps(JsonOps.INSTANCE),
+                            entry.getValue()).getOrThrow());
+            }
+            var services = mc.getApiServices();
+            var minimap = mc.runDirectory.toPath().resolve("xaero/minimap");
+            Runnable check = () -> {
+                if (generation.get() != ticket) throw new CancellationException();
+            };
+            return CompletableFuture.supplyAsync(() -> {
+                check.run();
+                try {
+                    var archive = new StructureArchive(directory, src.scope, seed);
+                    var known = archive.load();
+                    var results = new ArrayList<StructureResult>();
+                    var sim = prediction(new Context(src.scope, seed, generators, ticket), services);
+                    try {
+                        check.run();
+                        var scans = new ArrayList<StructureSearch>();
+                        for (var entry : filters.entrySet()) {
+                            scans.add(new StructureSearch(sim.getWorld(entry.getKey()), origin.getX(), origin.getZ(), entry.getValue(), check));
+                        }
+                        for (var hit : StructureSearch.find(scans, blocks, count, count == 0 ? Set.of() : known.keySet())) {
+                            check.run();
+                            var world = sim.getWorld(RegistryKey.of(RegistryKeys.WORLD, Identifier.of(hit.result().dimension())));
+                            var previous = known.get(hit.result().key());
+                            var result = previous == null ? hit.result() : previous;
+                            if (calculateLoot && !result.lootComputed())
+                                result = result.withLoot(sim.trace.read(world, hit.start(), result, check));
+                            results.add(result);
+                        }
+                    } finally {
+                        if (count == 0 || ticket != generation.get() || worker.isShutdown()) releasePrediction();
+                        else idleClose = worker.schedule(this::releasePrediction, 45, TimeUnit.SECONDS);
+                    }
+                    check.run();
+                    if (!results.isEmpty()) {
+                        var exported = mc.submit(() -> {
+                            check.run();
+                            try {
+                                for (var dim : filters.keySet()) {
+                                    var group = results.stream().filter(s -> s.dimension().equals(dim.getValue().toString())).toList();
+                                    XaeroExport.write(minimap, src.folder, src.singleplayer, dim, group);
+                                }
+                            }
+                            catch (Exception e) { throw new CompletionException(e); }
+                        });
+                        while (!exported.isDone()) {
+                            check.run();
+                            try { exported.get(200, TimeUnit.MILLISECONDS); }
+                            catch (TimeoutException ignored) {}
+                        }
+                        exported.join();
+                        for (var result : results) known.put(result.key(), result);
+                        archive.save(known.values());
+                    }
+                    return List.copyOf(results);
+                } catch (Exception e) { throw new CompletionException(e); }
+            }, worker);
+        } catch (Exception e) { return CompletableFuture.failedFuture(e); }
+    }
+}

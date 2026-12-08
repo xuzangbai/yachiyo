@@ -140,6 +140,8 @@ tasks.register('autoFillTest', JavaExec) {
 }
 
 tasks.named('test', Test) {
+    exclude 'dev/yachiyoc/module/impl/tools/structure/StructureFinderTest.class'
+    exclude 'dev/yachiyoc/module/impl/tools/structure/StructureFixtures.class'
     exclude 'dev/yachiyoc/module/impl/tools/elytra/ShipRouteTest.class'
     exclude 'dev/yachiyoc/ui/moon/MoonLayoutTest.class'
     exclude 'dev/yachiyoc/module/impl/tools/AutoSwitchTest.class'
@@ -150,6 +152,18 @@ tasks.named('test', Test) {
     exclude 'dev/yachiyoc/ui/loading/LoadingAnimationTest.class'
 }
 
+tasks.register('structureFinderTest', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'dev.yachiyoc.module.impl.tools.structure.StructureFinderTest'
+    def fixtureDir = layout.buildDirectory.dir('structure-fixture').get().asFile
+    workingDir fixtureDir
+    doFirst { fixtureDir.mkdirs() }
+    systemProperty 'fabric.development', 'true'
+    systemProperty 'fabric.classPathGroups', sourceSets.main.output.files.join(File.pathSeparator)
+    maxHeapSize = '2g'
+}
+
 tasks.register('shipRouteTest', JavaExec) {
     dependsOn testClasses
     classpath = sourceSets.test.runtimeClasspath
@@ -157,6 +171,7 @@ tasks.register('shipRouteTest', JavaExec) {
 }
 
 tasks.named('check') {
+    dependsOn tasks.named('structureFinderTest')
     dependsOn tasks.named('shipRouteTest')
     dependsOn tasks.named('moonLayoutTest')
     dependsOn tasks.named('autoSwitchTest')

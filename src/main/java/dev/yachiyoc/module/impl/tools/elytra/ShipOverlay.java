@@ -1,0 +1,97 @@
+package dev.yachiyoc.module.impl.tools.elytra;
+
+import dev.yachiyoc.render.Render;
+import dev.yachiyoc.render.RenderApi;
+import dev.yachiyoc.render.ShapeMode;
+import net.minecraft.client.MinecraftClient;
+import net.minecraft.text.Text;
+import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Box;
+import net.minecraft.util.math.Vec3d;
+
+import java.util.List;
+
+final class ShipOverlay {
+    private static final int ROUTE = 0xDD52A9E8, NEXT = 0xFF55E6FF, VISITED = 0x887F94A4;
+    private static final int LOCK = 0xFFFFBF56, FLOOR = 0xFF75F099;
+    private final RenderApi render = Render.api();
+    private List<ShipRoute.Point> route;
+    private Vec3d[] vertices = {};
+    private Box[] legBounds = {};
+
+    void draw(MinecraftClient client, ExpeditionLog.Trip trip, BlockPos landing) {
+        if (trip == null && landing == null) return;
+        boolean previous = render.throughWalls();
+        render.throughWalls(true);
+        try {
+            if (trip != null && trip.route != null && !trip.route.isEmpty()) drawRoute(client,trip);
+            if (landing != null) drawLanding(client,landing);
+        } finally {
+            render.throughWalls(previous);
+        }
+    }
+
+    private void drawRoute(MinecraftClient client, ExpeditionLog.Trip trip) {
+        if (route != trip.route) {
+            route = trip.route;
+            vertices = new Vec3d[route.size()+1];
+            legBounds = new Box[route.size()];
+            vertices[0] = trip.origin != null ? center(trip.origin) : null;
+            for (int i = 0; i < route.size(); i++) {
+                vertices[i+1] = center(route.get(i));
+                if (vertices[i] != null) legBounds[i] = new Box(vertices[i],vertices[i+1]).expand(0.01);
+            }
+        }
+        Vec3d camera = render.cameraPos();
+        double range = Math.max(96,client.options.getViewDistance().getValue()*16.0);
+        Box visible = new Box(camera,camera).expand(range);
+        for (int i = 0; i < route.size(); i++) {
+            Vec3d from = vertices[i], to = vertices[i+1];
+            int color = i == trip.next ? NEXT : i < trip.next ? VISITED : ROUTE;
+            if (legBounds[i] != null && visible.intersects(legBounds[i])) {
+                drawLeg(from,to,camera,range,color,i == trip.next ? 2.5f : 1.5f);
+            }
+            if (visible.contains(to)) render.box(Box.of(to,1,1,1),(color & 0xFFFFFF) | 0x44000000,color,ShapeMode.BOTH);
+            if (i == trip.next) {
+                Vec3d offset = to.subtract(camera);
+                double distance = offset.length();
+                double labelDistance = Math.min(distance,64);
+                Vec3d anchor = distance > 64 ? camera.add(offset.multiply(64/distance)) : to;
+                render.text(Text.translatable("elytra.yachiyoc.route_marker",i+1,route.size(),Math.round(distance)),
+                        anchor.add(0,Math.max(1,labelDistance*0.025),0),Math.max(1,(float)labelDistance/16),NEXT,true,true);
+            }
+        }
+    }
+
+    private static Vec3d center(ShipRoute.Point point) {
+        return new Vec3d(point.x()+0.5,point.y()+0.5,point.z()+0.5);
+    }
+
+    private void drawLeg(Vec3d from, Vec3d to, Vec3d camera, double range, int color, float pixels) {
+        Vec3d delta = to.subtract(from);
+        double length = delta.length();
+        if (length < 0.001) return;
+        Vec3d direction = delta.multiply(1.0/length);
+        double along = camera.subtract(from).dotProduct(direction);
+        Vec3d nearest = from.add(direction.multiply(along));
+        double remaining = range*range - nearest.squaredDistanceTo(camera);
+        if (remaining <= 0) return;
+        double half = Math.sqrt(remaining);
+        double begin = Math.max(0,along-half), end = Math.min(length,along+half);
+        if (begin >= end) return;
+        Vec3d a = from.add(direction.multiply(begin)), b = from.add(direction.multiply(end));
+        render.ribbon(a,b,Math.max(0.07f,render.billboardPixelSize(a)*pixels),
+                Math.max(0.07f,render.billboardPixelSize(b)*pixels),color);
+    }
+
+    private void drawLanding(MinecraftClient client, BlockPos landing) {
+        Vec3d floor = landing.toBottomCenterPos().add(0,0.035,0);
+        double playerY = client.player.getLerpedPos(render.tickDelta()).y + client.player.getEyeHeight(client.player.getPose());
+        Vec3d lock = new Vec3d(floor.x,Math.max(floor.y,playerY),floor.z);
+        render.box(Box.of(lock,1.25,0.42,1.25),0x32FFBF56,LOCK,ShapeMode.BOTH);
+        render.line(lock,floor,LOCK,2);
+        render.box(Box.of(floor,1.8,0.07,1.8),0x7075F099,FLOOR,ShapeMode.BOTH);
+        render.line(floor.add(-1.2,0.05,0),floor.add(1.2,0.05,0),FLOOR,2);
+        render.line(floor.add(0,0.05,-1.2),floor.add(0,0.05,1.2),FLOOR,2);
+    }
+}

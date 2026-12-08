@@ -11,9 +11,9 @@ import java.util.HashMap;
 import java.util.Map;
 
 /** Artwork uses the prototype's design coordinates, independently of Minecraft's GUI scale. */
-final class MoonArt {
-    static final int WHITE = 0xFFF8F2FF, PALE = 0xFFDCD0F6, PINK = 0xFFFFC7E6;
-    static final int PANEL = 0xF62E274A, STROKE = 0xFF8774A9, LIT = 0xFFAE87EB;
+public final class MoonArt {
+    public static final int WHITE = 0xFFF8F2FF, PALE = 0xFFDCD0F6, PINK = 0xFFFFC7E6;
+    public static final int PANEL = 0xF62E274A, STROKE = 0xFF8774A9, LIT = 0xFFAE87EB;
     private static final Map<String, Identifier> TEXTURES = new HashMap<>();
     private static final Map<String, Integer> ICONS = new HashMap<>();
 
@@ -29,6 +29,7 @@ final class MoonArt {
         for (String id : ids.strip().split("\\s+")) ICONS.put(id, ICONS.size());
         ICONS.put("auto_fence_gate", ICONS.get("borders"));
         ICONS.put("auto_fill", ICONS.get("storage_esp"));
+        ICONS.put("structure_finder", ICONS.get("Globe"));
     }
 
     static String tr(String key) { return Text.translatable("moon.yachiyoc." + key).getString(); }
@@ -37,11 +38,11 @@ final class MoonArt {
         return TEXTURES.computeIfAbsent(name, n -> Identifier.of("yachiyoc", "textures/moon/" + n + ".png"));
     }
 
-    static void image(DrawContext ctx, String name, float x, float y, float w, float h) {
+    public static void image(DrawContext ctx, String name, float x, float y, float w, float h) {
         quad(ctx,texture(name),x,y,w,h,0,0,1,1,1,1,-1);
     }
 
-    static void icon(DrawContext ctx, String name, float x, float y, float size) {
+    public static void icon(DrawContext ctx, String name, float x, float y, float size) {
         int i = ICONS.getOrDefault(name, ICONS.get("Sparkle"));
         quad(ctx,texture("icons"),x,y,size,size,i%16*64,i/16*64,64,64,1024,512,-1);
     }

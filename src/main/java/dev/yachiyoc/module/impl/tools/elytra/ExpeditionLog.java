@@ -12,6 +12,7 @@ final class ExpeditionLog {
     record Placed(String kind, int x, int y, int z, String item, int before, String name) {}
     static final class Trip {
         List<ShipRoute.Point> route = List.of();
+        ShipRoute.Point origin;
         int next;
         Placed placed;
         Set<Long> visited = new LinkedHashSet<>();
