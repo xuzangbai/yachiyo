@@ -7,6 +7,7 @@ import net.minecraft.util.math.BlockPos;
 public final class ShipRouteTest {
     public static void main(String[] args) throws Exception {
         checkLanding();
+        checkRocketInterval();
         checkContainerFooting();
         Path temp = Files.createTempDirectory("xaero-route-test");
         Path file = temp.resolve("waypoints.txt");
@@ -169,6 +170,28 @@ public final class ShipRouteTest {
             if (ShipActions.supportedArea(site,floor::contains)) throw new AssertionError("Unsafe deck gap " + gap);
             floor.add(gap);
         }
+    }
+
+    private static void checkRocketInterval() {
+        var timer = new RocketBoostTimer();
+        if (!timer.ready(0, 0.5)) throw new AssertionError("The first rocket should fire immediately");
+
+        timer.launched(0, 3, 150);
+        if (timer.ready(54, 0) || !timer.ready(65, 0.5))
+            throw new AssertionError("An unobserved rocket must allow for its flight duration and latency");
+
+        for (int tick = 3; tick < 40; tick++) {
+            timer.observeActive(tick);
+            if (timer.ready(tick, 0)) throw new AssertionError("A zero interval must still finish the active boost");
+        }
+        if (!timer.ready(40, 0) || timer.ready(49, 0.5) || !timer.ready(50, 0.5)
+                || timer.ready(50, 1) || !timer.ready(60, 1))
+            throw new AssertionError("The chosen interval must start at the observed end of the boost");
+
+        // A rocket used manually during the interval starts a new wait when it ends.
+        timer.observeActive(48);
+        if (timer.ready(58, 0.5) || !timer.ready(59, 0.5))
+            throw new AssertionError("An additional boost must postpone the next rocket");
     }
 
     private static void checkLanding() {

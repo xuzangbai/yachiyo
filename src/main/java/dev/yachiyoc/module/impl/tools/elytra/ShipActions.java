@@ -6,12 +6,14 @@ import baritone.api.pathing.goals.GoalBlock;
 import baritone.api.pathing.goals.GoalComposite;
 import baritone.api.pathing.goals.GoalNear;
 import dev.yachiyoc.mixin.ClientWorldAccessor;
+import dev.yachiyoc.mixin.LocalFireworkAccess;
 import net.minecraft.block.*;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.component.DataComponentTypes;
 import net.minecraft.entity.EquipmentSlot;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.ItemEntity;
+import net.minecraft.entity.projectile.FireworkRocketEntity;
 import net.minecraft.item.*;
 import net.minecraft.screen.slot.SlotActionType;
 import net.minecraft.util.Hand;
@@ -31,6 +33,8 @@ import java.util.function.Predicate;
 
 final class ShipActions {
     final MinecraftClient mc;
+    private final RocketBoostTimer rocketTimer = new RocketBoostTimer();
+    private FireworkRocketEntity activeRocket;
     private Goal ownGoal;
     private Predicate<Entity> pickupFilter;
     private ItemEntity pickupEntity;
@@ -213,6 +217,32 @@ final class ShipActions {
     int carried(Predicate<ItemStack> test) {
         var offhand = mc.player.getOffHandStack();
         return count(test) + (test.test(offhand) ? offhand.getCount() : 0);
+    }
+
+    void updateRocketBoost() {
+        if (activeRocket == null || activeRocket.isRemoved()) {
+            activeRocket = null;
+            if (!mc.player.isGliding()) return;
+            var nearby = mc.world.getEntitiesByClass(FireworkRocketEntity.class, mc.player.getBoundingBox().expand(8),
+                    rocket -> !rocket.isRemoved() && rocket.getDataTracker().get(LocalFireworkAccess.yachiyoc$shooterEntityId())
+                            .orElse(-1) == mc.player.getId());
+            if (nearby.isEmpty()) return;
+            activeRocket = nearby.getFirst();
+        }
+        rocketTimer.observeActive(mc.player.age);
+    }
+
+    boolean boost(double intervalSeconds) {
+        // A boost already in progress or cooling down also satisfies the takeoff phase.
+        if (!rocketTimer.ready(mc.player.age, intervalSeconds)) return true;
+        Hand hand = prepare(Items.FIREWORK_ROCKET);
+        if (hand == null) return false;
+        var fireworks = mc.player.getStackInHand(hand).get(DataComponentTypes.FIREWORKS);
+        if (!mc.interactionManager.interactItem(mc.player, hand).isAccepted()) return false;
+        var entry = mc.player.networkHandler.getPlayerListEntry(mc.player.getUuid());
+        rocketTimer.launched(mc.player.age, fireworks == null ? 0 : fireworks.flightDuration(),
+                entry == null ? 0 : entry.getLatency());
+        return true;
     }
 
     Hand prepare(Item item) {
