@@ -3,12 +3,15 @@ package dev.yachiyoc.module.impl.tools.elytra;
 import baritone.api.BaritoneAPI;
 import baritone.api.pathing.goals.Goal;
 import baritone.api.pathing.goals.GoalBlock;
+import baritone.api.pathing.goals.GoalComposite;
 import baritone.api.pathing.goals.GoalNear;
 import dev.yachiyoc.mixin.ClientWorldAccessor;
 import net.minecraft.block.*;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.component.DataComponentTypes;
 import net.minecraft.entity.EquipmentSlot;
+import net.minecraft.entity.Entity;
+import net.minecraft.entity.ItemEntity;
 import net.minecraft.item.*;
 import net.minecraft.screen.slot.SlotActionType;
 import net.minecraft.util.Hand;
@@ -19,11 +22,24 @@ import net.minecraft.world.RaycastContext;
 import net.minecraft.world.chunk.ChunkStatus;
 
 import java.util.Set;
+import java.util.Map;
+import java.util.HashMap;
+import java.util.ArrayList;
+import java.util.UUID;
 import java.util.function.Predicate;
 
 final class ShipActions {
     final MinecraftClient mc;
     private Goal ownGoal;
+    private Predicate<Entity> pickupFilter;
+    private ItemEntity pickupEntity;
+    private Vec3d pickupProgress;
+    private BlockPos pickupGoalCell;
+    private int pickupStillTicks;
+    private boolean approachDrop;
+    private final Map<UUID,Integer> existingDrops = new HashMap<>();
+    private boolean hasPickupApi = true;
+    private boolean restoreBreaking, walkingInCabin;
     private int retryPath;
     private BlockPos pending;
     private int actionSequence = -1, acknowledged = -1;
@@ -32,7 +48,31 @@ final class ShipActions {
     ShipActions(MinecraftClient mc) { this.mc = mc; }
 
     void walk(BlockPos pos, int radius) {
-        Goal goal = radius == 0 ? new GoalBlock(pos) : new GoalNear(pos, radius);
+        releaseBreakSetting();
+        stopPickup();
+        setWalkGoal(pos,radius);
+    }
+
+    void walkInCabin(BlockPos pos) {
+        // The shortest unprotected path can break the block holding the treasure frame.
+        var breaking = BaritoneAPI.getSettings().allowBreak;
+        if (breaking.value) { breaking.value = false; restoreBreaking = true; }
+        walkingInCabin = true;
+        stopPickup(); setWalkGoal(pos,0);
+    }
+
+    private void releaseBreakSetting() {
+        walkingInCabin = false;
+        if (restoreBreaking) { BaritoneAPI.getSettings().allowBreak.value = true; restoreBreaking = false; }
+    }
+
+    boolean walkingInCabin() { return walkingInCabin; }
+
+    private void setWalkGoal(BlockPos pos, int radius) {
+        setWalkGoal(radius == 0 ? new GoalBlock(pos) : new GoalNear(pos, radius));
+    }
+
+    private void setWalkGoal(Goal goal) {
         var process = BaritoneAPI.getProvider().getPrimaryBaritone().getCustomGoalProcess();
         if (goal.equals(ownGoal) && (process.isActive() || retryPath-- > 0)) return;
         process.setGoalAndPath(goal);
@@ -41,11 +81,114 @@ final class ShipActions {
     }
 
     void stopWalking() {
+        releaseBreakSetting();
+        stopPickup();
         if (ownGoal == null) return;
         var bot = BaritoneAPI.getProvider().getPrimaryBaritone();
         if (ownGoal.equals(bot.getCustomGoalProcess().getGoal()))
             bot.getPathingBehavior().cancelEverything();
         ownGoal = null;
+    }
+
+    void expectDrop(BlockPos origin, Predicate<ItemStack> matches) {
+        existingDrops.clear();
+        for (var drop : mc.world.getEntitiesByClass(ItemEntity.class,new Box(origin).expand(32), e -> matches.test(e.getStack())))
+            existingDrops.put(drop.getUuid(),drop.getStack().getCount());
+    }
+
+    boolean pickUp(BlockPos origin, Predicate<ItemStack> matches) {
+        if (pickupEntity == null || !pickupEntity.isAlive() || !matches.test(pickupEntity.getStack())) {
+            stopPickup();
+            ItemEntity nearest = null;
+            double best = Double.MAX_VALUE;
+            for (ItemEntity drop : mc.world.getEntitiesByClass(ItemEntity.class,new Box(origin).expand(32),
+                    e -> e.isAlive() && e.getStack().getCount() > existingDrops.getOrDefault(e.getUuid(),0)
+                            && matches.test(e.getStack()))) {
+                double distance = drop.squaredDistanceTo(origin.toCenterPos());
+                if (distance < best) { nearest = drop; best = distance; }
+            }
+            if (nearest == null) return false;
+            stopWalking();
+            pickupEntity = nearest;
+        }
+        followDrop(pickupEntity);
+        return true;
+    }
+
+    void followDrop(ItemEntity drop) {
+        if (pickupEntity != drop) { stopWalking(); pickupEntity = drop; }
+        Vec3d here = mc.player.getEntityPos();
+        if (pickupProgress == null || here.squaredDistanceTo(pickupProgress) > 0.25) {
+            pickupProgress = here;
+            pickupStillTicks = 0;
+        }
+        if (++pickupStillTicks >= 50 || !hasPickupApi) approachDrop = true;
+        if (approachDrop) {
+            cancelFollow();
+            BlockPos cell = pickupEntity.getBlockPos();
+            if (!cell.equals(pickupGoalCell) || ownGoal == null) {
+                var goals = new ArrayList<Goal>();
+                goals.add(new GoalBlock(cell));
+                // A box can land on a railing or a slab whose exact cell is unwalkable.
+                // Include supported positions where the player's pickup volume touches this drop.
+                for (BlockPos at : BlockPos.iterate(cell.add(-1,-2,-1),cell.add(1,1,1))) {
+                    if (at.equals(cell) || !clearSpace(at)) continue;
+                    Box body = mc.player.getBoundingBox().offset(at.toBottomCenterPos().subtract(here));
+                    if (body.expand(1,0.5,1).intersects(pickupEntity.getBoundingBox())) goals.add(new GoalBlock(at));
+                }
+                pickupGoalCell = cell;
+                setWalkGoal(new GoalComposite(goals.toArray(Goal[]::new)));
+            } else setWalkGoal(ownGoal);
+            return;
+        }
+        var process = BaritoneAPI.getProvider().getPrimaryBaritone().getFollowProcess();
+        if (pickupFilter == null || process.currentFilter() != pickupFilter) {
+            ItemEntity target = pickupEntity;
+            try {
+                process.pickup(s -> target.isAlive() && target.getStack() == s);
+                pickupFilter = process.currentFilter();
+            } catch (NoSuchMethodError vanillaBaritone) {
+                // The upstream API has follow(), but only the Meteor fork exposes pickup().
+                hasPickupApi = false;
+                setWalkGoal(target.getBlockPos(),0);
+            }
+        }
+    }
+
+    private void cancelFollow() {
+        if (pickupFilter != null) {
+            var process = BaritoneAPI.getProvider().getPrimaryBaritone().getFollowProcess();
+            if (process.currentFilter() == pickupFilter) process.cancel();
+        }
+        pickupFilter = null;
+    }
+
+    private void stopPickup() {
+        cancelFollow();
+        pickupEntity = null;
+        pickupProgress = null;
+        pickupGoalCell = null;
+        pickupStillTicks = 0;
+        approachDrop = false;
+    }
+
+    boolean hull(BlockPos pos) {
+        var state = mc.world.getBlockState(pos);
+        return state.isOf(Blocks.PURPUR_BLOCK) || state.isOf(Blocks.PURPUR_PILLAR)
+                || state.isOf(Blocks.PURPUR_STAIRS) || state.isOf(Blocks.PURPUR_SLAB) || state.isOf(Blocks.END_ROD);
+    }
+
+    Vec3d visiblePoint(Entity entity) {
+        if (!mc.player.canInteractWithEntity(entity,0)) return null;
+        Box b = entity.getBoundingBox();
+        // Above the horizontal end rod, the upper corners of the frame can be visible while its center is hidden.
+        for (double y : new double[]{0.88,0.5}) for (double x : new double[]{0.5,0.12,0.88}) for (double z : new double[]{0.5,0.12,0.88}) {
+            Vec3d point = new Vec3d(MathHelper.lerp(x,b.minX,b.maxX),MathHelper.lerp(y,b.minY,b.maxY),MathHelper.lerp(z,b.minZ,b.maxZ));
+            if (point.squaredDistanceTo(mc.player.getEyePos()) > MathHelper.square(mc.player.getEntityInteractionRange())) continue;
+            if (mc.world.raycast(new RaycastContext(mc.player.getEyePos(),point,RaycastContext.ShapeType.OUTLINE,
+                    RaycastContext.FluidHandling.NONE,mc.player)).getType() == HitResult.Type.MISS) return point;
+        }
+        return null;
     }
 
     int find(Predicate<ItemStack> test) {
@@ -157,6 +300,19 @@ final class ShipActions {
             if (x*x + z*z < nearest) { nearest = x*x + z*z; best = floor; }
         }
         return best == null ? null : best.up();
+    }
+
+    BlockPos bowStand(BlockPos head,BlockPos mount,Set<BlockPos> tried) {
+        BlockPos best = null;
+        double score = Double.POSITIVE_INFINITY;
+        for (BlockPos at : BlockPos.iterate(mount.add(-2,-1,-2),mount.add(2,4,2))) {
+            if (tried.contains(at) || at.down().equals(head) || !clearSpace(at)) continue;
+            int dx = at.getX()-head.getX(), dz = at.getZ()-head.getZ();
+            // An adjacent high ledge permits a short drop onto the skull even when the mount is walled off.
+            double cost = 20*(dx*dx+dz*dz) + Math.abs(at.getY()-mount.getY()) + 0.1*at.getSquaredDistance(mount);
+            if (cost < score) { score = cost; best = at.toImmutable(); }
+        }
+        return best;
     }
 
     BlockPos landingSite() {

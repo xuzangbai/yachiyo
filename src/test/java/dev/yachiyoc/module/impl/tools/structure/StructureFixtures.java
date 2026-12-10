@@ -33,6 +33,25 @@ public final class StructureFixtures {
             var hits = finder.find(1800, 0, Set.of());
             var ship = hits.stream().filter(h -> h.result().ship() != null).findFirst().orElseThrow();
             var city = hits.stream().filter(h -> h.result().ship() == null).findFirst().orElseThrow();
+            var anchor = ship.result().ship();
+            var vessels = new StructureSearch(end, anchor.x(), anchor.z(),
+                    StructureFilter.of(List.of("minecraft:end_ship")), () -> {});
+            var vessel = vessels.find(0, 0, Set.of()).getFirst();
+            if (!vessel.result().position().equals(anchor) || !vessel.result().structure().equals("minecraft:end_ship")
+                    || ship.result().position().distanceSq(anchor.x(), anchor.z()) <= 16 * 16
+                    || !vessels.find(0, 1, Set.of()).getFirst().result().equals(vessel.result()))
+                throw new AssertionError("Ship position and nearest search");
+            var atCity = new StructureSearch(end, ship.result().position().x(), ship.result().position().z(),
+                    StructureFilter.of(List.of("end_ship")), () -> {});
+            if (!atCity.find(16, 0, Set.of()).isEmpty()) throw new AssertionError("Returned a city instead of a ship");
+            var twoShips = vessels.find(0, 2, Set.of());
+            for (var seen : List.of(ship.result().key(), vessel.result().key())) {
+                if (!vessels.find(0, 1, Set.of(seen)).getFirst().result().equals(twoShips.get(1).result()))
+                    throw new AssertionError("Repeated an archived ship");
+            }
+            var mixedEnd = new StructureSearch(end, anchor.x(), anchor.z(), StructureFilter.of(StructureFilter.END), () -> {});
+            var nearby = mixedEnd.find(160, 0, Set.of()).stream().map(StructureSearch.Hit::result).toList();
+            if (!nearby.contains(ship.result()) || !nearby.contains(vessel.result())) throw new AssertionError(nearby);
             var both = StructureFilter.of(StructureFilter.END);
             if (!both.matches(ship.result()) || !both.matches(city.result())
                     || StructureFilter.of(List.of(StructureFilter.WITH_SHIP)).matches(city.result())
@@ -56,7 +75,7 @@ public final class StructureFixtures {
             var overworld = server.getOverworld();
             var treasure = new StructureSearch(overworld, 0, 0, StructureFilter.of(List.of("buried_treasure")),
                     () -> {}).find(0, 1, Set.of()).getFirst();
-            var chests = server.trace.read(overworld, treasure.start(), treasure.result(), () -> {});
+            var chests = server.trace.read(overworld, treasure, () -> {});
             if (chests.size() != 1 || !chests.getFirst().lootTable().equals("minecraft:chests/buried_treasure")
                     || chests.getFirst().items().stream().noneMatch(i -> i.id().equals("minecraft:heart_of_the_sea")))
                 throw new AssertionError(chests);
@@ -74,15 +93,59 @@ public final class StructureFixtures {
                 throw new AssertionError("Multi-select range differs from the union");
             var fortress = new StructureSearch(nether, -500, 750, StructureFilter.of(List.of("fortress")),
                     () -> {}).find(0, 1, Set.of()).getFirst();
-            var shipChests = server.trace.read(end, ship.start(), ship.result(), () -> {});
+            var shipChests = server.trace.read(end, ship, () -> {});
             if (shipChests.stream().filter(c -> c.lootTable().equals("minecraft:chests/end_city_treasure")).count() < 2)
                 throw new AssertionError(shipChests);
+            var onBoard = server.trace.read(end, vessel, () -> {});
+            if (onBoard.size() != 2 || !shipChests.containsAll(onBoard) || onBoard.stream().anyMatch(c ->
+                    !vessel.lootBounds().contains(c.position().x(), c.position().y(), c.position().z())))
+                throw new AssertionError("Expected just the two onboard chests: " + onBoard);
             var path = Files.createTempDirectory("finder-fixture-");
             try {
                 var archive = new StructureArchive(path, "fixture", 42);
-                archive.save(List.of(ship.result(), city.result(), recorded));
-                if (!archive.load().get(recorded.key()).equals(recorded)) throw new AssertionError("Archive round trip");
-                if (!new StructureArchive(path, "fixture", 43).load().isEmpty()) throw new AssertionError("Seed isolation");
+                var state = archive.load();
+                List.of(ship.result(), city.result(), recorded).forEach(state::remember);
+                archive.save(state);
+                state = archive.load(); // A full cache uses the original v1 JSON layout.
+                if (state.cached().size() != 3 || !state.structures().get(recorded.key()).equals(recorded))
+                    throw new AssertionError("Archive round trip");
+                state.remember(treasure.result());
+                archive.save(state);
+                var snapshot = archive.exportPositions();
+                var json = com.google.gson.JsonParser.parseString(Files.readString(snapshot)).getAsJsonObject();
+                var dimensions = json.getAsJsonObject("dimensions");
+                var cities = dimensions.getAsJsonObject("minecraft:the_end");
+                var withShip = cities.getAsJsonArray("minecraft:end_city/with_ship").get(0).getAsJsonObject();
+                var withoutShip = cities.getAsJsonArray("minecraft:end_city/no_ship").get(0).getAsJsonObject();
+                if (!withShip.keySet().equals(Set.of("position", "ship"))
+                        || withShip.getAsJsonObject("ship").get("x").getAsInt() != ship.result().ship().x()
+                        || !withoutShip.keySet().equals(Set.of("position"))
+                        || !dimensions.getAsJsonObject("minecraft:overworld").getAsJsonArray("minecraft:buried_treasure")
+                            .get(0).getAsJsonObject().keySet().equals(Set.of("position")))
+                    throw new AssertionError(json);
+                var shipsOnly = new StructureArchive(path, "ships", 42);
+                var shipState = shipsOnly.load();
+                shipState.remember(vessel.result().withLoot(onBoard));
+                shipsOnly.save(shipState);
+                var shipTypes = com.google.gson.JsonParser.parseString(Files.readString(shipsOnly.exportPositions()))
+                        .getAsJsonObject().getAsJsonObject("dimensions").getAsJsonObject("minecraft:the_end");
+                var savedShip = shipTypes.getAsJsonArray("minecraft:end_ship").get(0).getAsJsonObject();
+                if (shipTypes.size() != 1 || !savedShip.keySet().equals(Set.of("position"))
+                        || !savedShip.get("position").equals(withShip.get("ship"))) throw new AssertionError(shipTypes);
+                XaeroExport.write(path, "ships", true, World.END, List.of(vessel.result()));
+                var shipPoints = Files.readAllLines(path.resolve("ships/dim%1/waypoints.txt"));
+                if (shipPoints.size() != 1 || !shipPoints.getFirst().startsWith("waypoint:YC/end_ship:E:"
+                        + anchor.x() + ":" + anchor.y() + ":" + anchor.z() + ":"))
+                    throw new AssertionError(shipPoints);
+                var other = new StructureArchive(path, "fixture", 43);
+                if (!other.load().structures().isEmpty()) throw new AssertionError("Seed isolation");
+                var otherState = other.load();
+                otherState.remember(city.result());
+                other.save(otherState);
+                if (archive.clearCache() != 3 || !archive.load().cached().isEmpty()
+                        || !archive.load().structures().get(recorded.key()).equals(recorded)
+                        || !other.load().cached().contains(city.result().key()) || !Files.exists(snapshot))
+                    throw new AssertionError("Reset scope or loot preservation");
                 var folder = path.resolve("fixture");
                 Files.createDirectories(folder.resolve("dim%0"));
                 var points = folder.resolve("dim%0/waypoints.txt");
@@ -96,6 +159,17 @@ public final class StructureFixtures {
                 if (!Files.readString(folder.resolve("dim%-1/waypoints.txt")).contains("YC/fortress")
                         || !Files.readString(folder.resolve("dim%1/waypoints.txt")).contains("YC/end_ship"))
                     throw new AssertionError("Wrong dimension");
+                var otherFile = path.resolve("other/dim%1/mw$default_1.txt");
+                XaeroExport.write(path, "other", false, World.END, List.of(city.result()));
+                if (XaeroExport.clear(path, "fixture", true, XaeroExport.Clear.CONTAINERS) < 3
+                        || Files.readString(points).contains("YC/chest")
+                        || !Files.readString(folder.resolve("dim%1/waypoints.txt")).contains("YC/end_ship"))
+                    throw new AssertionError("Container-only cleanup");
+                if (XaeroExport.clear(path, "fixture", true, XaeroExport.Clear.ALL) != 5
+                        || XaeroExport.clear(path, "fixture", true, XaeroExport.Clear.ALL) != 0
+                        || !Files.readString(points).startsWith("waypoint:Home:")
+                        || !Files.readString(otherFile).contains("YC/end_city/no_ship"))
+                    throw new AssertionError("Scoped waypoint cleanup");
             } finally {
                 try (var entries = Files.walk(path)) {
                     for (var file : entries.sorted(Comparator.reverseOrder()).toList()) Files.delete(file);

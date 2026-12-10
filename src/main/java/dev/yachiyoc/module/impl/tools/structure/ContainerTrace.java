@@ -34,10 +34,13 @@ public final class ContainerTrace {
     public static boolean begin(StructureWorldAccess region, StructureStart start) {
         var world = region.toServerWorld();
         if (!(world.getServer() instanceof PredictionServer server)) return false;
-        var type = world.getRegistryManager().getOrThrow(RegistryKeys.STRUCTURE).getId(start.getStructure());
-        var key = new Owner(world.getRegistryKey().getValue().toString(), type.toString(), start.getPos().toLong());
-        ACTIVE.set(server.trace.byStart.computeIfAbsent(key, ignored -> new Writes()));
+        ACTIVE.set(server.trace.byStart.computeIfAbsent(owner(world, start), ignored -> new Writes()));
         return true;
+    }
+
+    private static Owner owner(ServerWorld world, StructureStart start) {
+        var type = world.getRegistryManager().getOrThrow(RegistryKeys.STRUCTURE).getId(start.getStructure());
+        return new Owner(world.getRegistryKey().getValue().toString(), type.toString(), start.getPos().toLong());
     }
 
     public static void end() { ACTIVE.remove(); }
@@ -56,11 +59,14 @@ public final class ContainerTrace {
         }
     }
 
-    List<StructureResult.Container> read(ServerWorld world, StructureStart start, StructureResult result, Runnable check) {
+    List<StructureResult.Container> read(ServerWorld world, StructureSearch.Hit hit, Runnable check) {
+        var start = hit.start();
+        var bounds = hit.lootBounds();
         // Generating each intersecting chunk makes vanilla place every piece with its real decoration RNG.
         Set<Long> chunks = new LinkedHashSet<>();
         for (var piece : start.getChildren()) {
             BlockBox box = piece.getBoundingBox();
+            if (bounds != null && !bounds.equals(box)) continue;
             for (int x = box.getMinX() >> 4; x <= box.getMaxX() >> 4; x++)
                 for (int z = box.getMinZ() >> 4; z <= box.getMaxZ() >> 4; z++) chunks.add(ChunkPos.toLong(x, z));
         }
@@ -69,11 +75,12 @@ public final class ContainerTrace {
             world.getChunk(ChunkPos.getPackedX(chunk), ChunkPos.getPackedZ(chunk), ChunkStatus.FEATURES);
             world.getChunkManager().tick(() -> true, false);
         }
-        var owner = new Owner(result.dimension(), result.structure(), start.getPos().toLong());
+        var owner = owner(world, start);
         var writes = byStart.get(owner);
         if (writes == null) throw new IllegalStateException("Missing structure placement: " + owner);
         var out = new ArrayList<StructureResult.Container>();
         for (BlockPos pos : writes.blocks) {
+            if (bounds != null && !bounds.contains(pos)) continue;
             check.run();
             var chunk = world.getChunk(pos.getX() >> 4, pos.getZ() >> 4, ChunkStatus.FEATURES);
             var nbt = chunk.getPackedBlockEntityNbt(pos, world.getRegistryManager());
@@ -93,6 +100,7 @@ public final class ContainerTrace {
             out.add(new StructureResult.Container(StructureResult.Position.of(pos), type, table, seed, items));
         }
         for (var cart : writes.carts) {
+            if (bounds != null && !bounds.contains(cart.pos)) continue;
             out.add(new StructureResult.Container(StructureResult.Position.of(cart.pos), cart.type, cart.table, cart.seed,
                     roll(world, cart.pos, cart.table, cart.seed, 27)));
         }

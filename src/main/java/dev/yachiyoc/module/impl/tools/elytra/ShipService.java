@@ -31,6 +31,7 @@ final class ShipService {
     private BlockPos siteOrigin, walkingTo;
     private final Set<BlockPos> triedSites = new HashSet<>();
     private int groundedTicks;
+    private boolean returnToContainer;
     Item item;
     int before, age, synced = -1, sourceSlot, sourceCount, destinationCount, repairAge;
     boolean checkTransfer, repairing, recovery;
@@ -56,12 +57,20 @@ final class ShipService {
             change(Step.PICKUP);
         }
     }
-    void change(Step s) { step = s; age = 0; groundedTicks = 0; }
+    void change(Step s) {
+        step = s; age = 0; groundedTicks = 0;
+        if (s == Step.BREAK) a.expectDrop(pos,this::matchesDroppedBox);
+    }
     void stop(String key) { owner.fail(key); }
     void close() {
         if (synced >= 0 && mc.player.currentScreenHandler.syncId == synced)
             mc.player.closeHandledScreen();
         synced = -1;
+    }
+    void interruptedByLift() {
+        close();
+        if (step == Step.INVENTORY || step == Step.OPEN || step == Step.REOPEN) change(Step.REOPEN);
+        returnToContainer = step == Step.REOPEN || step == Step.PLACE || step == Step.BREAK;
     }
     boolean box(ItemStack s) { return s.getItem() instanceof BlockItem b && b.getBlock() instanceof ShulkerBoxBlock; }
     boolean cargo(ItemStack s) {
@@ -102,6 +111,12 @@ final class ShipService {
     boolean tick() {
         age++;
         if (age > 600 && step != Step.PLAN) { stop("operation_timeout"); return false; }
+        if (returnToContainer) {
+            if (!mc.player.canInteractWithBlockAt(pos,0) || isContainer(mc.world.getBlockState(pos)) && a.hit(pos) == null) {
+                a.walk(pos,1); return false;
+            }
+            a.stopWalking(); returnToContainer = false;
+        }
         switch (step) {
             case PLAN -> {
                 if (!mc.player.isOnGround() || mc.player.getVelocity().horizontalLength() > 0.05) {
@@ -199,7 +214,8 @@ final class ShipService {
                     a.stopWalking(); owner.trip.placed = null; owner.persist(); recovery = false;
                     if (problem != null) stop(problem);
                     else change(Step.PLAN);
-                } else a.walk(pos,0);
+                } else if (!a.pickUp(pos,this::matchesDroppedBox) && age > 15 && a.hit(pos) == null
+                        && !mc.player.getBlockPos().isWithinDistance(pos,3)) a.walk(pos,1);
             }
         }
         return false;
@@ -211,6 +227,11 @@ final class ShipService {
     boolean isContainer(BlockState state) { return state.getBlock().asItem() == item; }
     private boolean matchesBox(ItemStack s) {
         return s.isOf(item) && (placedName == null || placedName.equals(s.getName().getString()));
+    }
+    private boolean matchesDroppedBox(ItemStack s) {
+        // Equipment sent for a ground item can omit the container or name. Its inventory receipt is checked in full.
+        return s.isOf(item) && (placedName == null || !s.contains(DataComponentTypes.CUSTOM_NAME)
+                || placedName.equals(s.getName().getString()));
     }
     private boolean matchesContents(ItemStack s) {
         if (!matchesBox(s)) return false;

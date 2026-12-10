@@ -4,9 +4,18 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonPrimitive;
 
 public final class BoolSetting extends Setting<Boolean> {
+    private final Runnable onChange;
+
     public BoolSetting(String owner, String id, boolean defaultValue) {
-        super(owner, id, defaultValue);
+        this(owner, id, defaultValue, () -> {});
     }
+
+    public BoolSetting(String owner, String id, boolean defaultValue, Runnable onChange) {
+        super(owner, id, defaultValue);
+        this.onChange = onChange;
+    }
+
+    @Override protected void onChanged() { onChange.run(); }
 
     public void toggle() {
         set(!get());

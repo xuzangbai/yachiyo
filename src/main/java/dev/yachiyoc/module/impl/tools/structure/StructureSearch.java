@@ -13,7 +13,10 @@ import java.util.function.Consumer;
 
 final class StructureSearch {
     static final int WORLD_EDGE = 29_999_984;
-    record Hit(StructureStart start, StructureResult result) {}
+    // Vanilla end cities recurse at most eight levels. A level's horizontal pieces plus
+    // the final bridge-to-ship offset fit conservatively within 128 blocks per level.
+    private static final int SHIP_SEARCH_MARGIN = 8 * 128;
+    record Hit(StructureStart start, StructureResult result, BlockBox lootBounds) {}
 
     private final ServerWorld world;
     private final StructurePlacementCalculator calculator;
@@ -51,9 +54,17 @@ final class StructureSearch {
         int limit = count == 0 ? range : dimensions.stream().mapToInt(StructureSearch::maxRadius).max().orElse(0);
         int previous = -1;
         for (int radius = Math.min(count == 0 ? range : 128, limit); ; radius = Math.min(radius * 2, limit)) {
-            // Complete the same disk in each dimension before selecting the globally nearest unseen anchors.
-            for (var scan : dimensions) scan.collect(previous, radius, excluded, hits);
-            if (radius >= limit || count > 0 && hits.size() >= count) break;
+            for (var scan : dimensions) {
+                int margin = scan.filter.ships() ? SHIP_SEARCH_MARGIN : 0;
+                scan.collect(previous < 0 ? -1 : previous + margin, radius + margin, excluded, hits);
+            }
+            long radiusSq = (long)radius * radius;
+            // Starts in the margin can own a nearer ship, or a ship outside this disk.
+            if (radius >= limit || hits.stream().filter(h -> h.result.position().distanceSq(origin.x, origin.z) <= radiusSq)
+                    .limit(count).count() >= count) {
+                hits.removeIf(h -> h.result.position().distanceSq(origin.x, origin.z) > radiusSq);
+                break;
+            }
             previous = radius;
         }
         hits.sort(Comparator.comparingLong((Hit h) -> h.result.position().distanceSq(origin.x, origin.z)).thenComparing(h -> h.result.key()));
@@ -83,8 +94,7 @@ final class StructureSearch {
                         calculator, world.getStructureAccessor(), proto, world.getStructureTemplateManager(), world.getRegistryKey());
                 for (var start : proto.getStructureStarts().values()) {
                     if (!start.hasChildren()) continue;
-                    var result = describe(start);
-                    if (filter.matches(result) && !excluded.contains(result.key())) hits.add(new Hit(start, result));
+                    addTargets(start, excluded, hits);
                 }
             });
         }
@@ -115,22 +125,33 @@ final class StructureSearch {
         }
     }
 
-    private StructureResult describe(StructureStart start) {
+    private void addTargets(StructureStart start, Set<String> excluded, List<Hit> hits) {
         var registry = world.getRegistryManager().getOrThrow(RegistryKeys.STRUCTURE);
         String id = registry.getId(start.getStructure()).toString();
-        StructureResult.Position ship = null;
+        if (!filter.includes(id)) return;
+        BlockBox shipBox = null;
         if (id.equals("minecraft:end_city")) {
             for (var piece : start.getChildren()) {
                 String template = piece.toNbt(StructureContext.from(world)).getString("Template", "");
                 if (template.equals("ship") || template.endsWith("/ship")) {
-                    ship = StructureResult.Position.of(piece.getBoundingBox().getCenter());
+                    shipBox = piece.getBoundingBox();
                     break;
                 }
             }
         }
         var chunk = start.getPos();
         var pos = chunk.getCenterAtY(start.getChildren().getFirst().getBoundingBox().getCenter().getY());
-        return new StructureResult(world.getRegistryKey().getValue().toString(), id, chunk.x, chunk.z,
+        String dimension = world.getRegistryKey().getValue().toString();
+        var ship = shipBox == null ? null : StructureResult.Position.of(shipBox.getCenter());
+        var parent = new StructureResult(dimension, id, chunk.x, chunk.z,
                 StructureResult.Position.of(pos), ship, false, List.of());
+        // Saved city entries already include their ship waypoint, including archives from older versions.
+        if (excluded.contains(parent.key())) return;
+        if (filter.matches(parent)) hits.add(new Hit(start, parent, null));
+        if (filter.ships() && shipBox != null) {
+            var vessel = new StructureResult(dimension, StructureFilter.SHIP_ID, chunk.x, chunk.z,
+                    ship, null, false, List.of());
+            if (!excluded.contains(vessel.key())) hits.add(new Hit(start, vessel, shipBox));
+        }
     }
 }

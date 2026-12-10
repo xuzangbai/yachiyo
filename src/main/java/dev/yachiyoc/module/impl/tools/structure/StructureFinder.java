@@ -8,6 +8,7 @@ import dev.yachiyoc.module.ModuleCategory;
 import dev.yachiyoc.module.setting.*;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.registry.*;
@@ -17,6 +18,7 @@ import net.minecraft.util.math.BlockPos;
 import net.minecraft.world.World;
 import net.minecraft.world.dimension.DimensionOptions;
 import java.nio.file.Path;
+import java.io.IOException;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -25,7 +27,7 @@ public final class StructureFinder extends Module {
     public static final String ID = "structure_finder";
     enum Mode { RANGE, REALTIME }
     final EnumSetting<Mode> mode = add(new EnumSetting<>(ID, "mode", Mode.class, Mode.RANGE));
-    final BoolSetting loot = add(new BoolSetting(ID, "loot", false));
+    final BoolSetting loot = add(new BoolSetting(ID, "loot", false, this::lootChanged));
     final DoubleSetting radius = add(new DoubleSetting(ID, "radius", 512, 16, 8192, 1));
     private final StringSetting serverSeeds = add(new StringSetting(ID, "seeds", "{}"));
     private final StringSetting selection = add(new StringSetting(ID, "structures", ""));
@@ -41,6 +43,8 @@ public final class StructureFinder extends Module {
     private Context cachedContext;
     private PredictionServer cachedServer;
     private ScheduledFuture<?> idleClose;
+    private boolean cleanLootPoints = true;
+    private int retryCleanupTicks;
 
     public StructureFinder() {
         super(ID, ModuleCategory.TOOLS, true, false);
@@ -51,7 +55,12 @@ public final class StructureFinder extends Module {
             var mc = MinecraftClient.getInstance();
             mc.setScreen(new StructureFinderScreen(mc.currentScreen, this));
         }, () -> tr("open")));
-        ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> cancel());
+        ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> {
+            cleanLootPoints = true;
+            retryCleanupTicks = 0;
+            cancel();
+        });
+        ClientTickEvents.END_CLIENT_TICK.register(this::cleanOldLootPoints);
         ClientLifecycleEvents.CLIENT_STOPPING.register(client -> {
             cancel();
             worker.shutdown();
@@ -59,6 +68,37 @@ public final class StructureFinder extends Module {
     }
 
     static Text tr(String id, Object... args) { return Text.translatable("finder.yachiyoc." + id, args); }
+    private void lootChanged() {
+        if (!loot.get()) {
+            cancel();
+            cleanLootPoints = true;
+            retryCleanupTicks = 0;
+        }
+    }
+
+    private void cleanOldLootPoints(MinecraftClient mc) {
+        if (!cleanLootPoints || loot.get() || mc.world == null || mc.player == null) return;
+        if (retryCleanupTicks > 0) { retryCleanupTicks--; return; }
+        try {
+            clearPoints(mc, XaeroExport.Clear.CONTAINERS);
+            cleanLootPoints = false;
+        } catch (Exception e) {
+            // Xaero initializes its session after the connection opens.
+            retryCleanupTicks = 200;
+            org.slf4j.LoggerFactory.getLogger(StructureFinder.class).debug("Waiting to clear container waypoints", e);
+        }
+    }
+
+    private int clearPoints(MinecraftClient mc, XaeroExport.Clear kind) throws Exception {
+        var src = source(mc);
+        return XaeroExport.clear(mc.runDirectory.toPath().resolve("xaero/minimap"), src.folder, src.singleplayer, kind);
+    }
+
+    int clearWaypoints() throws Exception {
+        var mc = MinecraftClient.getInstance();
+        cancel();
+        return clearPoints(mc, XaeroExport.Clear.ALL);
+    }
     static IllegalStateException failure(String id) { return new IllegalStateException(tr(id).getString()); }
     public static StructureFinder instance() { return (StructureFinder)YachiyoC.modules().byId(ID); }
     Set<String> selectedTypes() {
@@ -132,12 +172,27 @@ public final class StructureFinder extends Module {
 
     /** Returns the saved hierarchy for the current world and seed, across all three dimensions. */
     public CompletableFuture<List<StructureResult>> history() {
+        return archiveTask(archive -> List.copyOf(archive.load().structures().values()));
+    }
+
+    /** Writes a snapshot grouped by dimension and structure type, with structure and ship positions only. */
+    public CompletableFuture<Path> exportPositions() { return archiveTask(StructureArchive::exportPositions); }
+
+    CompletableFuture<Integer> clearCache() {
+        cancel();
+        return archiveTask(StructureArchive::clearCache);
+    }
+
+    @FunctionalInterface
+    private interface ArchiveAction<T> { T run(StructureArchive archive) throws IOException; }
+
+    private <T> CompletableFuture<T> archiveTask(ArchiveAction<T> action) {
         var mc = MinecraftClient.getInstance();
-        if (!mc.isOnThread()) return mc.submit(this::history).thenCompose(f -> f);
+        if (!mc.isOnThread()) return mc.submit(() -> archiveTask(action)).thenCompose(f -> f);
         try {
             var archive = new StructureArchive(directory, source(mc).scope, seed(mc));
             return CompletableFuture.supplyAsync(() -> {
-                try { return List.copyOf(archive.load().values()); }
+                try { return action.run(archive); }
                 catch (Exception e) { throw new CompletionException(e); }
             }, worker);
         } catch (Exception e) { return CompletableFuture.failedFuture(e); }
@@ -145,7 +200,8 @@ public final class StructureFinder extends Module {
 
     /**
      * Requests the next unseen structure in real-time mode. Coordinates are native to dimension.
-     * Type accepts a registry ID, an empty string for all, or end_city/with_ship and end_city/no_ship.
+     * Type accepts a registry ID, an empty string for all vanilla structures, end_city/with_ship,
+     * end_city/no_ship, or end_ship for the ship itself.
      * Successful futures complete after Xaero export and atomic history commit. Requests are serialized.
      */
     public CompletableFuture<List<StructureResult>> requestNext(RegistryKey<World> dimension, BlockPos origin, String type) {
@@ -225,13 +281,17 @@ public final class StructureFinder extends Module {
                         for (var entry : filters.entrySet()) {
                             scans.add(new StructureSearch(sim.getWorld(entry.getKey()), origin.getX(), origin.getZ(), entry.getValue(), check));
                         }
-                        for (var hit : StructureSearch.find(scans, blocks, count, count == 0 ? Set.of() : known.keySet())) {
+                        for (var hit : StructureSearch.find(scans, blocks, count, count == 0 ? Set.of() : known.cached())) {
                             check.run();
-                            var world = sim.getWorld(RegistryKey.of(RegistryKeys.WORLD, Identifier.of(hit.result().dimension())));
-                            var previous = known.get(hit.result().key());
-                            var result = previous == null ? hit.result() : previous;
-                            if (calculateLoot && !result.lootComputed())
-                                result = result.withLoot(sim.trace.read(world, hit.start(), result, check));
+                            var result = hit.result();
+                            if (calculateLoot) {
+                                var previous = known.structures().get(result.key());
+                                if (previous != null && previous.lootComputed()) result = previous;
+                                else {
+                                    var world = sim.getWorld(RegistryKey.of(RegistryKeys.WORLD, Identifier.of(result.dimension())));
+                                    result = result.withLoot(sim.trace.read(world, hit, check));
+                                }
+                            }
                             results.add(result);
                         }
                     } finally {
@@ -256,8 +316,8 @@ public final class StructureFinder extends Module {
                             catch (TimeoutException ignored) {}
                         }
                         exported.join();
-                        for (var result : results) known.put(result.key(), result);
-                        archive.save(known.values());
+                        for (var result : results) known.remember(result);
+                        archive.save(known);
                     }
                     return List.copyOf(results);
                 } catch (Exception e) { throw new CompletionException(e); }
