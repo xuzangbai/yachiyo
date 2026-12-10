@@ -35,6 +35,12 @@ public final class ShipPathfinderTest {
         var target = new Vec3d(6.5,8+skull.maxY,skull.getCenter().z-.22);
         var mount = new BlockPos(6,8,1);
         var deck = new Vec3d(6.5,11,7.5);
+        var hull = blocks.entrySet().stream()
+                .flatMap(entry -> entry.getValue().stream().map(box -> box.offset(entry.getKey()))).toList();
+        var shipTakeoff = new ShipTakeoff(deck.y, area -> hull.stream().noneMatch(area::intersects));
+        var deckBody = new Box(6.2,11,7.2,6.8,12.8,7.8);
+        assert shipTakeoff.choose(deckBody, Vec3d.ZERO, 180, -65, true) != null : "No departure from the vanilla deck";
+        checkTakeoff();
         var path = search(blocks).path(deck,target,mount,Set.of());
         System.out.println("Vanilla ship route " + path);
         assert !path.isEmpty() && path.getLast().equals(target);
@@ -70,6 +76,44 @@ public final class ShipPathfinderTest {
         assert search(blocks).path(a,b,null,Set.of()).isEmpty();
         for (int x=0;x<=3;x++) blocks.put(new BlockPos(x,0,1),solid);
         assert search(blocks).path(a,b,null,Set.of()).get(1).z==1.5;
+    }
+
+    private static void checkTakeoff() {
+        var obstacles = new ArrayList<Box>();
+        var takeoff = new ShipTakeoff(70, area -> obstacles.stream().noneMatch(area::intersects));
+        var body = new Box(.2,70,.2,.8,71.8,.8);
+        var direct = new ShipTakeoff.Course(0, -65);
+        assert direct.equals(takeoff.choose(body, Vec3d.ZERO, 0, -65, true));
+        assert !takeoff.canJoinCruise(body.offset(0, 11, 0), Vec3d.ZERO, 0, -65);
+
+        // A wall on the route must change the launch heading and delay the turn back.
+        obstacles.add(new Box(-4, 70, 2, 4, 94, 3));
+        var detour = takeoff.choose(body, Vec3d.ZERO, 0, -65, true);
+        assert detour != null && detour.yaw() != 0;
+        assert detour.equals(takeoff.choose(body, Vec3d.ZERO, 5, -65, false));
+        assert !takeoff.canJoinCruise(body.offset(0, 12, 0), Vec3d.ZERO, 0, -65);
+        assert takeoff.canJoinCruise(body.offset(0, 25, 0), Vec3d.ZERO, 0, -65);
+
+        // The player's side clips this thin wall even though the center line misses it.
+        obstacles.clear();
+        obstacles.add(new Box(.77, 81, 4, .9, 110, 5));
+        assert !takeoff.canJoinCruise(body.offset(0, 12, 0), Vec3d.ZERO, 0, -65);
+        obstacles.clear();
+        obstacles.add(new Box(1.1, 81, 2, 2, 94, 4));
+        assert takeoff.canJoinCruise(body.offset(0, 12, 0), Vec3d.ZERO, 0, -65);
+        assert !takeoff.canJoinCruise(body.offset(0, 12, 0), new Vec3d(1.5, 0, 0), 0, -65);
+
+        // A standing player fits below this ceiling but there is no room for the launch jump.
+        obstacles.clear();
+        obstacles.add(new Box(-2, 72.5, -2, 2, 73, 2));
+        assert takeoff.choose(body, Vec3d.ZERO, 0, -65, true) == null;
+
+        var shaft = new ShipTakeoff(70, area -> area.minY >= 90
+                || area.minX >= 0 && area.maxX <= 1 && area.minZ >= 0 && area.maxZ <= 1);
+        var vertical = shaft.choose(body, Vec3d.ZERO, 0, -65, true);
+        assert vertical != null && vertical.pitch() == -90;
+        assert !shaft.canJoinCruise(body.offset(0, 12, 0), Vec3d.ZERO, 0, -65);
+        assert shaft.canJoinCruise(body.offset(0, 21, 0), Vec3d.ZERO, 0, -65);
     }
 
     private static void checkDescent() {

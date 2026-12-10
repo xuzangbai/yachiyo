@@ -232,17 +232,15 @@ final class ShipActions {
         rocketTimer.observeActive(mc.player.age);
     }
 
-    boolean boost(double intervalSeconds) {
-        // A boost already in progress or cooling down also satisfies the takeoff phase.
-        if (!rocketTimer.ready(mc.player.age, intervalSeconds)) return true;
+    void boost(double intervalSeconds) {
+        if (!rocketTimer.ready(mc.player.age, intervalSeconds)) return;
         Hand hand = prepare(Items.FIREWORK_ROCKET);
-        if (hand == null) return false;
+        if (hand == null) return;
         var fireworks = mc.player.getStackInHand(hand).get(DataComponentTypes.FIREWORKS);
-        if (!mc.interactionManager.interactItem(mc.player, hand).isAccepted()) return false;
+        if (!mc.interactionManager.interactItem(mc.player, hand).isAccepted()) return;
         var entry = mc.player.networkHandler.getPlayerListEntry(mc.player.getUuid());
         rocketTimer.launched(mc.player.age, fireworks == null ? 0 : fireworks.flightDuration(),
                 entry == null ? 0 : entry.getLatency());
-        return true;
     }
 
     Hand prepare(Item item) {

@@ -74,6 +74,7 @@ public final class AutoElytra extends Module {
     private int age, groundTicks, baseline, generation, repairSearch, scanTicks;
     private boolean climbing, pitchUp, approachLow, atShip, calculating;
     private ShipWalker walker;
+    private ShipTakeoff departure;
     private boolean takeoffJump;
     private Block supportBlock;
     private BlockPos cutColumn, cutting, liftAnchor, bowApproach, climbStep;
@@ -289,6 +290,7 @@ public final class AutoElytra extends Module {
     }
     private void change(Phase p) {
         phase = p; age = groundTicks = 0;
+        departure = null;
         if (guard != null && p != Phase.FRAME && p != Phase.COLLECT) guard.reset();
     }
     private void tick(MinecraftClient client) {
@@ -421,25 +423,45 @@ public final class AutoElytra extends Module {
             }
             a.stopWalking(); returnToLaunch = false;
         }
-        if (landingAtBow && mc.player.isGliding()) {
+        boolean grounded = mc.player.isOnGround();
+        boolean gliding = mc.player.isGliding();
+        if (!landingAtBow && grounded && needsService()) { releaseJump(); beginService(); return; }
+        if (landingAtBow && gliding && mc.player.getY() >= bowApproach.getY()+12) {
+            releaseJump(); beginLanding(bowApproach,true); return;
+        }
+
+        if (departure == null) departure = new ShipTakeoff(mc.player.getY(), this::takeoffSpaceClear);
+        Vec3d toward = landingAtBow ? deck.toCenterPos().subtract(head.toCenterPos())
+                : target().toCenterPos().subtract(mc.player.getEntityPos());
+        float targetYaw = toward.horizontalLengthSquared() < 1e-6 ? mc.player.getYaw()
+                : (float)Math.toDegrees(Math.atan2(-toward.x, toward.z));
+        float climbPitch = landingAtBow ? -70 : -climbAngle.get().floatValue();
+        var body = mc.player.getBoundingBox();
+        var velocity = mc.player.getVelocity();
+        float cruisePitch = mc.player.getY() >= high.get() && flight.get() == Flight.ROCKET_GLIDE
+                ? angle.get().floatValue() : climbPitch;
+        if (gliding && !landingAtBow && departure.canJoinCruise(body, velocity, targetYaw, cruisePitch)) {
+            mc.player.setYaw(targetYaw);
+            mc.player.setPitch(cruisePitch);
+            releaseJump(); climbing = true; change(Phase.CRUISE); return;
+        }
+        var course = departure.choose(body, velocity, targetYaw, climbPitch, grounded);
+        if (course == null) { fail("takeoff_blocked"); return; }
+        mc.player.setYaw(course.yaw());
+        mc.player.setPitch(course.pitch());
+        if (gliding) {
             releaseJump();
-            if (mc.player.getY() >= bowApproach.getY()+12) { beginLanding(bowApproach,true); return; }
-            a.yaw(deck.toCenterPos().multiply(2).subtract(head.toCenterPos()));
-            mc.player.setPitch(-70);
             a.boost(rocketInterval.get());
             return;
         }
-        if (mc.player.isGliding()) {
-            releaseJump();
-            a.yaw(target().toCenterPos());
-            mc.player.setPitch(-climbAngle.get().floatValue());
-            if (a.boost(rocketInterval.get())) { climbing = true; change(Phase.CRUISE); }
-            return;
-        }
-        if (!landingAtBow && mc.player.isOnGround() && needsService()) { releaseJump(); beginService(); return; }
         // Let the vanilla input handler perform both the jump and the airborne second press.
         takeoffJump = true;
         mc.options.jumpKey.setPressed((age - 1) % 6 < 2);
+    }
+    private boolean takeoffSpaceClear(Box box) {
+        return world.isRegionLoaded(MathHelper.floor(box.minX), MathHelper.floor(box.minZ),
+                        MathHelper.floor(box.maxX), MathHelper.floor(box.maxZ))
+                && !world.getBlockCollisions(mc.player, box).iterator().hasNext();
     }
     private void releaseJump() {
         if (takeoffJump) mc.options.jumpKey.setPressed(false);
@@ -721,7 +743,7 @@ public final class AutoElytra extends Module {
     }
     private void beginService() { a.stopWalking(); service = new ShipService(this,a); change(Phase.SERVICE); }
     private void afterService() {
-        if (!atShip) { change(Phase.START); return; }
+        if (!atShip) { change(mc.player.isGliding() ? Phase.TAKEOFF : Phase.START); return; }
         finishShip();
     }
     private void finishShip() {
@@ -875,6 +897,7 @@ public final class AutoElytra extends Module {
     }
     private void advance() {
         landingAtBow = false;
+        Phase airborne = phase == Phase.EXIT ? Phase.TAKEOFF : Phase.CRUISE;
         // Catch ships loaded during landing, service or departure before consuming the waypoint.
         discoverNearby();
         scanTicks = 0; atShip = false; deck = head = bay = null; frame = null;
@@ -882,14 +905,14 @@ public final class AutoElytra extends Module {
             trip.selectHead(point(mc.player.getBlockPos()));
             persist();
             announceShip();
-            change(mc.player.isGliding() ? Phase.CRUISE : Phase.START);
+            change(mc.player.isGliding() ? airborne : Phase.START);
             return;
         }
         persist();
         if (trip.next == trip.route.size()) { Chat.info(label("complete")); setEnabled(false); }
         else {
             Chat.info(label("next",trip.next+1,trip.route.size()));
-            change(mc.player.isGliding() ? Phase.CRUISE : Phase.TAKEOFF);
+            change(mc.player.isGliding() ? airborne : Phase.TAKEOFF);
         }
     }
 
