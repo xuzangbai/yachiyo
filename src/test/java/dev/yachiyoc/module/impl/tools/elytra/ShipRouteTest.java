@@ -2,9 +2,12 @@ package dev.yachiyoc.module.impl.tools.elytra;
 
 import java.nio.file.*;
 import java.util.*;
+import net.minecraft.util.math.BlockPos;
 
 public final class ShipRouteTest {
     public static void main(String[] args) throws Exception {
+        checkLanding();
+        checkContainerFooting();
         Path temp = Files.createTempDirectory("xaero-route-test");
         Path file = temp.resolve("waypoints.txt");
         Path journal = temp.resolve("yachiyoc-elytra.json");
@@ -40,6 +43,33 @@ public final class ShipRouteTest {
             if (new ExpeditionLog(temp).trip("world").visited.size() != 1)
                 throw new AssertionError("replanning lost completed stops");
         } finally { Files.deleteIfExists(journal); Files.deleteIfExists(file); Files.deleteIfExists(temp); }
+    }
+
+    private static void checkContainerFooting() {
+        BlockPos site = new BlockPos(15,137,-16);
+        Set<BlockPos> floor = new HashSet<>();
+        for (int x=-1; x<=1; x++) for (int z=-1; z<=1; z++) floor.add(site.add(x,-1,z));
+        if (!ShipActions.supportedArea(site,floor::contains)) throw new AssertionError("Safe deck rejected");
+        for (BlockPos gap : Set.copyOf(floor)) {
+            floor.remove(gap);
+            if (ShipActions.supportedArea(site,floor::contains)) throw new AssertionError("Unsafe deck gap " + gap);
+            floor.add(gap);
+        }
+    }
+
+    private static void checkLanding() {
+        BlockPos site = new BlockPos(-12,80,9);
+        var lock = ShipLanding.lock(site,20,180);
+        if (lock.x != -11.5 || lock.z != 9.5 || lock.y != 100
+                || !lock.equals(ShipLanding.lock(site,20,115)) || ShipLanding.lock(site,0,95).y != 95)
+            throw new AssertionError("Landing lock must stay centered and follow the selected altitude");
+        for (int dy : new int[]{-1,0,1,50,100,101}) {
+            BlockPos block = site.up(dy);
+            if (ShipLanding.blocked(site,p -> !p.equals(block)) != (dy >= 0 && dy <= 100))
+                throw new AssertionError("Landing obstruction at " + dy);
+        }
+        if (ShipLanding.blocked(site,p -> !p.equals(site.east().up(20))))
+            throw new AssertionError("Adjacent columns must not block landing");
     }
 
     private static double longest(ShipRoute.Point start, List<ShipRoute.Point> route) {

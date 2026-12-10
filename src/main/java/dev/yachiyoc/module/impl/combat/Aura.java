@@ -30,6 +30,8 @@ import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.component.DataComponentTypes;
 import net.minecraft.entity.Entity;
+import net.minecraft.entity.mob.ShulkerEntity;
+import net.minecraft.util.math.BlockPos;
 import net.minecraft.item.ItemStack;
 import net.minecraft.text.Text;
 import net.minecraft.util.math.Box;
@@ -93,6 +95,13 @@ public final class Aura extends Module {
     private final DoubleSetting espHaloTrail = add(new DoubleSetting("aura", "esp_halo_trail", 5.0, 0.0, 8.0, 1.0));
     private final EspRenderer espRenderer = new EspRenderer();
     private Entity espTarget;
+    private ShulkerEntity cabinGuard;
+    private BlockPos guardPosition;
+
+    public void cabinGuard(ShulkerEntity guard) {
+        cabinGuard = guard;
+        guardPosition = guard == null ? null : guard.getBlockPos();
+    }
 
     private final EnumSetting<RotationChoice> rotation = add(new EnumSetting<>(
             "aura", "rotation", RotationChoice.class, RotationChoice.FOLLOW));
@@ -284,10 +293,17 @@ public final class Aura extends Module {
             logGate("paused (eating)");
             return;
         }
-        Entity target = TargetSelector.findBest(client, player,
-                new TargetSelector.Filter(range.get(), Set.copyOf(targets.selected()),
-                        throughWalls.get(), false, grimEyeHeight.get(),
-                        targetPriority.get()));
+        Entity target;
+        if (cabinGuard != null) {
+            var filter = new TargetSelector.Filter(range.get(),Set.of("minecraft:shulker"),false,true,
+                    grimEyeHeight.get(),targetPriority.get());
+            target = cabinGuard.getBlockPos().equals(guardPosition) && TargetSelector.valid(player,cabinGuard,filter)
+                    ? cabinGuard : null;
+        } else {
+            target = TargetSelector.findBest(client, player,
+                    new TargetSelector.Filter(range.get(), Set.copyOf(targets.selected()),
+                            throughWalls.get(), false, grimEyeHeight.get(), targetPriority.get()));
+        }
         if (target == null) {
             RotationManager.clearAim();
             espTarget = null;

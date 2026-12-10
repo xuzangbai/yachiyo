@@ -166,7 +166,7 @@ final class ShipService {
                 if ((mc.player.getBlockPos().equals(walkingTo) && mc.player.isOnGround()) || age > 140) {
                     a.stopWalking();
                     change(Step.PLAN);
-                } else a.walk(walkingTo, 0);
+                } else a.walkInCabin(walkingTo);
             }
             case PLACE -> {
                 if (a.confirmed(this::isContainer)) {
@@ -176,9 +176,11 @@ final class ShipService {
                     break;
                 }
                 if (age % 20 == 1 && mc.world.isAir(pos) && mc.player.getMainHandStack().isOf(item)) {
-                    if (mc.player.getBoundingBox().expand(0.25,0,0.25).intersects(new net.minecraft.util.math.Box(pos))
-                            && a.canRetryPlacement() && a.count(this::matchesBox) >= before) {
-                        owner.trip.placed = null; owner.persist(); change(Step.PLAN); break;
+                    if (!a.safeContainerSite(pos) || mc.player.getBoundingBox().expand(0.25,0,0.25).intersects(new net.minecraft.util.math.Box(pos))) {
+                        if (a.canRetryPlacement() && a.count(this::matchesBox) >= before) {
+                            owner.trip.placed = null; owner.persist(); change(Step.PLAN);
+                        }
+                        break;
                     }
                     var hit = a.placementHit(pos);
                     if (hit != null && a.click(hit)) a.sent();

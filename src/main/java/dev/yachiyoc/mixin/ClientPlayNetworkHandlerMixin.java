@@ -11,6 +11,8 @@ import net.minecraft.client.network.ClientPlayNetworkHandler;
 import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.network.packet.s2c.play.BlockUpdateS2CPacket;
 import net.minecraft.network.packet.s2c.play.ChunkDeltaUpdateS2CPacket;
+import net.minecraft.network.packet.s2c.play.EntityDamageS2CPacket;
+import net.minecraft.entity.mob.ShulkerEntity;
 import net.minecraft.network.packet.s2c.play.InventoryS2CPacket;
 import net.minecraft.network.packet.s2c.play.ScreenHandlerSlotUpdateS2CPacket;
 import net.minecraft.screen.ScreenHandler;
@@ -36,6 +38,15 @@ public abstract class ClientPlayNetworkHandlerMixin {
     private static AutoElytra yachiyoc$expedition() {
         var modules = YachiyoC.modules();
         return modules != null && modules.byId("auto_elytra") instanceof AutoElytra e && e.enabled() ? e : null;
+    }
+
+    @Inject(method = "onEntityDamage", at = @At("TAIL"))
+    private void yachiyoc$expeditionDamage(EntityDamageS2CPacket packet, CallbackInfo ci) {
+        var client = MinecraftClient.getInstance();
+        if (client.player == null || client.world == null || packet.entityId() != client.player.getId()) return;
+        var expedition = yachiyoc$expedition();
+        if (expedition != null && packet.createDamageSource(client.world).getAttacker() instanceof ShulkerEntity guard)
+            expedition.attackedBy(guard);
     }
 
     @Inject(method = "onPlayerActionResponse", at = @At("TAIL"))

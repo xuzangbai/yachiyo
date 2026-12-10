@@ -19,13 +19,13 @@ final class ShipOverlay {
     private Vec3d[] vertices = {};
     private Box[] legBounds = {};
 
-    void draw(MinecraftClient client, ExpeditionLog.Trip trip, BlockPos landing) {
+    void draw(MinecraftClient client, ExpeditionLog.Trip trip, BlockPos landing, Vec3d lock) {
         if (trip == null && landing == null) return;
         boolean previous = render.throughWalls();
         render.throughWalls(true);
         try {
             if (trip != null && trip.route != null && !trip.route.isEmpty()) drawRoute(client,trip);
-            if (landing != null) drawLanding(client,landing);
+            if (landing != null) drawLanding(landing,lock);
         } finally {
             render.throughWalls(previous);
         }
@@ -84,10 +84,8 @@ final class ShipOverlay {
                 Math.max(0.07f,render.billboardPixelSize(b)*pixels),color);
     }
 
-    private void drawLanding(MinecraftClient client, BlockPos landing) {
+    private void drawLanding(BlockPos landing, Vec3d lock) {
         Vec3d floor = landing.toBottomCenterPos().add(0,0.035,0);
-        double playerY = client.player.getLerpedPos(render.tickDelta()).y + client.player.getEyeHeight(client.player.getPose());
-        Vec3d lock = new Vec3d(floor.x,Math.max(floor.y,playerY),floor.z);
         render.box(Box.of(lock,1.25,0.42,1.25),0x32FFBF56,LOCK,ShapeMode.BOTH);
         render.line(lock,floor,LOCK,2);
         render.box(Box.of(floor,1.8,0.07,1.8),0x7075F099,FLOOR,ShapeMode.BOTH);

@@ -39,7 +39,7 @@ final class ShipActions {
     private boolean approachDrop;
     private final Map<UUID,Integer> existingDrops = new HashMap<>();
     private boolean hasPickupApi = true;
-    private boolean restoreBreaking, walkingInCabin;
+    private boolean restoreBreaking, restorePlacing;
     private int retryPath;
     private BlockPos pending;
     private int actionSequence = -1, acknowledged = -1;
@@ -48,7 +48,7 @@ final class ShipActions {
     ShipActions(MinecraftClient mc) { this.mc = mc; }
 
     void walk(BlockPos pos, int radius) {
-        releaseBreakSetting();
+        restorePathSettings();
         stopPickup();
         setWalkGoal(pos,radius);
     }
@@ -57,16 +57,15 @@ final class ShipActions {
         // The shortest unprotected path can break the block holding the treasure frame.
         var breaking = BaritoneAPI.getSettings().allowBreak;
         if (breaking.value) { breaking.value = false; restoreBreaking = true; }
-        walkingInCabin = true;
+        var placing = BaritoneAPI.getSettings().allowPlace;
+        if (placing.value) { placing.value = false; restorePlacing = true; }
         stopPickup(); setWalkGoal(pos,0);
     }
 
-    private void releaseBreakSetting() {
-        walkingInCabin = false;
+    private void restorePathSettings() {
+        if (restorePlacing) { BaritoneAPI.getSettings().allowPlace.value = true; restorePlacing = false; }
         if (restoreBreaking) { BaritoneAPI.getSettings().allowBreak.value = true; restoreBreaking = false; }
     }
-
-    boolean walkingInCabin() { return walkingInCabin; }
 
     private void setWalkGoal(BlockPos pos, int radius) {
         setWalkGoal(radius == 0 ? new GoalBlock(pos) : new GoalNear(pos, radius));
@@ -81,7 +80,7 @@ final class ShipActions {
     }
 
     void stopWalking() {
-        releaseBreakSetting();
+        restorePathSettings();
         stopPickup();
         if (ownGoal == null) return;
         var bot = BaritoneAPI.getProvider().getPrimaryBaritone();
@@ -291,15 +290,35 @@ final class ShipActions {
     }
 
     BlockPos shipDeck(BlockPos head, BlockPos bay) {
-        // Land on a walkable roof close to the treasure room, away from the overhanging bow or mast.
+        if (!mc.world.getChunkManager().isChunkLoaded(bay.getX() >> 4,bay.getZ() >> 4)) return null;
+        // The vanilla roof ridge is five blocks above the frame. A heightmap would
+        // mistake an obstruction for the roof or silently select a different column.
+        BlockPos ridge = bay.up(5);
+        var roof = mc.world.getBlockState(ridge);
+        if (!head.equals(bay) && (roof.isOf(Blocks.PURPUR_PILLAR) || roof.isOf(Blocks.PURPUR_BLOCK)))
+            return ridge.up();
+        // For altered ships, locate the nearest deck before testing overhead clearance.
         BlockPos best = null;
         int nearest = Integer.MAX_VALUE;
         for (int x = -3; x <= 3; x++) for (int z = -3; z <= 3; z++) {
-            BlockPos floor = surface(bay.getX()+x, bay.getZ()+z);
-            if (floor == null || Math.abs(floor.getY()-head.getY()) > 5 || !clearSpace(floor.up())) continue;
-            if (x*x + z*z < nearest) { nearest = x*x + z*z; best = floor; }
+            int distance = x*x + z*z;
+            if (distance >= nearest || (head.equals(bay) && distance == 0)) continue;
+            int px = bay.getX()+x, pz = bay.getZ()+z;
+            if (!mc.world.getChunkManager().isChunkLoaded(px >> 4,pz >> 4)) continue;
+            for (int y = head.getY()+5; y >= head.getY()-5; y--) {
+                BlockPos floor = new BlockPos(px,y,pz);
+                var state = mc.world.getBlockState(floor);
+                if (!state.isSideSolidFullSquare(mc.world,floor,Direction.UP)) continue;
+                nearest = distance;
+                best = floor;
+                break;
+            }
         }
         return best == null ? null : best.up();
+    }
+
+    boolean blockedAbove(BlockPos landing) {
+        return ShipLanding.blocked(landing, mc.world::isAir);
     }
 
     BlockPos bowStand(BlockPos head,BlockPos mount,Set<BlockPos> tried) {
@@ -351,7 +370,7 @@ final class ShipActions {
             if (Math.max(Math.abs(x),Math.abs(z)) != r) continue;
             BlockPos at = p.add(x, dy, z);
             if (mc.player.getBoundingBox().expand(0.45,0,0.45).intersects(new Box(at))) continue;
-            if (clearSpace(at)
+            if (safeContainerSite(at)
                 && mc.world.getOtherEntities(null, new Box(at), e -> !e.isSpectator() && e.isCollidable(mc.player)).isEmpty()
                 && placementHit(at) != null) return at;
         }
@@ -364,6 +383,41 @@ final class ShipActions {
                 && mc.world.getBlockState(floor).isSideSolidFullSquare(mc.world, floor, Direction.UP);
     }
 
+    // A broken container can bounce diagonally. Require a full ring of supporting
+    // blocks, including the corners, so neither an edge nor an open shaft is adjacent.
+    boolean safeContainerSite(BlockPos at) {
+        return mc.world.isAir(at) && mc.world.isAir(at.up()) && supportedArea(at, floor ->
+                mc.world.getChunkManager().isChunkLoaded(floor.getX() >> 4,floor.getZ() >> 4)
+                && mc.world.getBlockState(floor).isSideSolidFullSquare(mc.world,floor,Direction.UP));
+    }
+
+    static boolean supportedArea(BlockPos at, Predicate<BlockPos> supported) {
+        for (int dx = -1; dx <= 1; dx++) for (int dz = -1; dz <= 1; dz++) {
+            if (!supported.test(at.add(dx,-1,dz))) return false;
+        }
+        return true;
+    }
+
+    BlockPos besideOpening(BlockPos roof) {
+        for (Direction side : Direction.Type.HORIZONTAL) {
+            BlockPos at = roof.up().offset(side);
+            if (clearSpace(at)) return at;
+        }
+        return null;
+    }
+
+    BlockPos cabinEntrance(BlockPos cabin, Direction aft) {
+        // Either side of the cabin guard opens directly onto the treasure room.
+        // Keep the backing of the item frame and the two chests intact.
+        for (Direction side : new Direction[]{aft.rotateYClockwise(),aft.rotateYCounterclockwise()}) {
+            BlockPos feet = cabin.offset(side), roof = feet.up(3);
+            if (clearSpace(feet) && mc.world.isAir(feet.up(2))
+                    && (mc.world.isAir(roof) || hull(roof))
+                    && mc.world.isAir(roof.up()) && mc.world.isAir(roof.up(2))) return roof;
+        }
+        return null;
+    }
+
     BlockPos servicePosition(BlockPos origin, Set<BlockPos> tried) {
         BlockPos feet = mc.player.getBlockPos(), best = null;
         double bestDistance = Double.MAX_VALUE;
@@ -372,7 +426,7 @@ final class ShipActions {
             if (distance < 1 || distance >= bestDistance || tried.contains(at)
                     || !mc.world.getChunkManager().isChunkLoaded(at.getX()>>4,at.getZ()>>4) || !clearSpace(at)) continue;
             for (Direction side : Direction.Type.HORIZONTAL) {
-                if (clearSpace(at.offset(side))) {
+                if (safeContainerSite(at.offset(side))) {
                     best = at.toImmutable();
                     bestDistance = distance;
                     break;
@@ -405,6 +459,10 @@ final class ShipActions {
 
     boolean click(BlockHitResult hit) {
         if (!aimed(hit.getPos())) return false;
+        return interact(hit);
+    }
+
+    boolean interact(BlockHitResult hit) {
         if (!mc.interactionManager.interactBlock(mc.player, Hand.MAIN_HAND, hit).isAccepted()) return false;
         mc.player.swingHand(Hand.MAIN_HAND);
         return true;

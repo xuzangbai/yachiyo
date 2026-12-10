@@ -213,7 +213,7 @@ public final class TargetSelector {
         return Math.sqrt(entity.getBoundingBox().squaredMagnitude(eye));
     }
 
-    private static boolean valid(ClientPlayerEntity player, Entity entity, Filter filter) {
+    public static boolean valid(ClientPlayerEntity player, Entity entity, Filter filter) {
         if (entity == player || entity.isRemoved()) {
             return false;
         }
