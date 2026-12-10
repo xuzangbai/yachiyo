@@ -105,6 +105,8 @@
   "setting.yachiyoc.auto_elytra.revisit": "Include previous stops and dragon heads when planning",
   "setting.yachiyoc.auto_elytra.show_route": "Show route in world",
   "setting.yachiyoc.auto_elytra.show_landing": "Show landing lock and touchdown point",
+  "setting.yachiyoc.auto_elytra.show_flight_paths": "Show predicted flight and avoidance paths",
+  "elytra.yachiyoc.flight_path_colors": "White shows the predicted flight path, green shows the chosen detour, and a red box marks a predicted obstruction.",
   "elytra.yachiyoc.route_marker": "Waypoint %s/%s · %s blocks",
   "elytra.yachiyoc.hull_access": "No safe opening above the treasure room. Collection paused.",
   "elytra.yachiyoc.pillar_failed": "Could not build up after several jumps. Check blocks, headroom and placement permissions.",

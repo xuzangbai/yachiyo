@@ -232,6 +232,13 @@ final class ShipActions {
         rocketTimer.observeActive(mc.player.age);
     }
 
+    boolean rocketActive() { return !rocketTimer.ready(mc.player.age, 0); }
+
+    boolean rocketAvailable(double intervalSeconds) {
+        return rocketTimer.ready(mc.player.age, intervalSeconds) && (mc.player.getOffHandStack().isOf(Items.FIREWORK_ROCKET)
+                || find(stack -> stack.isOf(Items.FIREWORK_ROCKET)) >= 0);
+    }
+
     void boost(double intervalSeconds) {
         if (!rocketTimer.ready(mc.player.age, intervalSeconds)) return;
         Hand hand = prepare(Items.FIREWORK_ROCKET);

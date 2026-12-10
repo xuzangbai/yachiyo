@@ -105,6 +105,8 @@
   "setting.yachiyoc.auto_elytra.revisit": "计算时包括已处理的航点和龙头",
   "setting.yachiyoc.auto_elytra.show_route": "在世界中显示路线",
   "setting.yachiyoc.auto_elytra.show_landing": "显示降落锁定点和落点",
+  "setting.yachiyoc.auto_elytra.show_flight_paths": "显示飞行预测与避障路径",
+  "elytra.yachiyoc.flight_path_colors": "白线为原航向的预测轨迹，绿线为选中的避障轨迹，红框标记预测受阻的位置。",
   "elytra.yachiyoc.route_marker": "航点 %s/%s · %s 格",
   "elytra.yachiyoc.hull_access": "船舱两侧没有安全的入口，已暂停取翅。",
   "elytra.yachiyoc.pillar_failed": "多次垫脚仍未成功，已暂停。请检查方块库存、上方空间和放置权限。",

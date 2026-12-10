@@ -41,6 +41,7 @@ public final class ShipPathfinderTest {
         var deckBody = new Box(6.2,11,7.2,6.8,12.8,7.8);
         assert shipTakeoff.choose(deckBody, Vec3d.ZERO, 180, -65, true) != null : "No departure from the vanilla deck";
         checkTakeoff();
+        checkCruiseAvoidance();
         var path = search(blocks).path(deck,target,mount,Set.of());
         System.out.println("Vanilla ship route " + path);
         assert !path.isEmpty() && path.getLast().equals(target);
@@ -83,14 +84,19 @@ public final class ShipPathfinderTest {
         var takeoff = new ShipTakeoff(70, area -> obstacles.stream().noneMatch(area::intersects));
         var body = new Box(.2,70,.2,.8,71.8,.8);
         var direct = new ShipTakeoff.Course(0, -65);
-        assert direct.equals(takeoff.choose(body, Vec3d.ZERO, 0, -65, true));
+        var preview = new FlightPreview();
+        assert direct.equals(takeoff.choose(body, Vec3d.ZERO, 0, -65, true, preview));
+        assert preview.forward.points.size() == 19 && preview.forward.points.getFirst().equals(body.getCenter());
+        assert !preview.forward.blocked && preview.detour.points.isEmpty();
         assert !takeoff.canJoinCruise(body.offset(0, 11, 0), Vec3d.ZERO, 0, -65);
 
         // A wall on the route must change the launch heading and delay the turn back.
         obstacles.add(new Box(-4, 70, 2, 4, 94, 3));
-        var detour = takeoff.choose(body, Vec3d.ZERO, 0, -65, true);
+        var detour = takeoff.choose(body, Vec3d.ZERO, 0, -65, true, preview);
         assert detour != null && detour.yaw() != 0;
-        assert detour.equals(takeoff.choose(body, Vec3d.ZERO, 5, -65, false));
+        assert preview.forward.blocked && !preview.detour.blocked && preview.detour.points.size() == 19;
+        assert detour.equals(takeoff.choose(body, Vec3d.ZERO, 5, -65, false, preview));
+        assert preview.forward.blocked && !preview.detour.points.isEmpty();
         assert !takeoff.canJoinCruise(body.offset(0, 12, 0), Vec3d.ZERO, 0, -65);
         assert takeoff.canJoinCruise(body.offset(0, 25, 0), Vec3d.ZERO, 0, -65);
 
@@ -114,6 +120,60 @@ public final class ShipPathfinderTest {
         assert vertical != null && vertical.pitch() == -90;
         assert !shaft.canJoinCruise(body.offset(0, 12, 0), Vec3d.ZERO, 0, -65);
         assert shaft.canJoinCruise(body.offset(0, 21, 0), Vec3d.ZERO, 0, -65);
+    }
+
+    private static void checkCruiseAvoidance() {
+        flyPastTower(false);
+        flyPastTower(true);
+
+        var body = new Box(-.3, 102, -.3, .3, 102.6, .3);
+        var motion = new FlightAvoidance.Motion(body, new Vec3d(0, -.45, 1.2), .08, false, false);
+        var direct = new FlightAvoidance.Course(0, 20, false);
+        var approach = new FlightAvoidance(area -> area.minY >= 100);
+        // The landing surface is a valid destination. Seeing the same floor en route requires a turn.
+        var landing = new FlightAvoidance.Landing(new Vec3d(0, 100, 6), new Vec3d(0, 100, 6));
+        var preview = new FlightPreview();
+        assert approach.steer(motion, direct, landing, preview).equals(direct) : "Avoided the intended touchdown";
+        assert !preview.forward.blocked && preview.forward.points.size() < 29 && preview.detour.points.isEmpty();
+        approach.reset();
+        assert !approach.steer(motion, direct, null).equals(direct) : "Ignored terrain below a descending glide";
+
+        var blind = new FlightAvoidance(area -> false);
+        assert !blind.steer(motion, new FlightAvoidance.Course(0, -65, true), null).boost()
+                : "Fired a rocket without a clear escape";
+    }
+
+    private static void flyPastTower(boolean powered) {
+        var towers = List.of(new Box(-6, 0, 24, 6, 175, 37), new Box(-17, 0, 51, -1, 175, 62));
+        var planner = new FlightAvoidance(area -> towers.stream().noneMatch(area::intersects));
+        var withoutPreview = new FlightAvoidance(area -> towers.stream().noneMatch(area::intersects));
+        var preview = new FlightPreview();
+        Box body = new Box(-.3, 100, -.3, .3, 100.6, .3);
+        Vec3d velocity = new Vec3d(0, 0, 1.8);
+        Vec3d target = new Vec3d(0, 100, 95);
+        boolean avoided = false, rejoined = false;
+        for (int tick = 0; tick < 180 && body.getCenter().z < 90; tick++) {
+            Vec3d to = target.subtract(body.getCenter());
+            float yaw = (float)Math.toDegrees(Math.atan2(-to.x, to.z));
+            var direct = new FlightAvoidance.Course(yaw, 0, powered);
+            var motion = new FlightAvoidance.Motion(body, velocity, .08, powered, false);
+            var course = planner.steer(motion, direct, null, preview);
+            assert course.equals(withoutPreview.steer(motion, direct, null)) : "Rendering changed the selected course";
+            assert preview.forward.points.getFirst().equals(body.getCenter());
+            assert preview.detour.points.isEmpty() == course.equals(direct);
+            var selected = course.equals(direct) ? preview.forward : preview.detour;
+            if (!course.equals(direct)) avoided = true;
+            if (body.minZ > towers.getLast().maxZ && course.equals(direct)) rejoined = true;
+            Vec3d look = Vec3d.fromPolar(course.pitch(), course.yaw());
+            velocity = FlightAvoidance.glide(velocity, Vec3d.fromPolar(0, course.yaw()), .08,
+                    look.horizontalLengthSquared(), Math.max(0, look.y));
+            Box next = body.offset(velocity);
+            assert selected.points.get(1).squaredDistanceTo(next.getCenter()) < 1e-12 : "Preview and selected motion differ";
+            assert towers.stream().noneMatch(body.union(next)::intersects) : "Collided with a tower on tick " + tick;
+            body = next;
+            if (powered) velocity = velocity.lerp(look.multiply(1.7), .5);
+        }
+        assert avoided && rejoined && body.getCenter().z >= 90 : "Did not return to the waypoint after the tower";
     }
 
     private static void checkDescent() {

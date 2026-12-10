@@ -14,18 +14,24 @@ import java.util.List;
 final class ShipOverlay {
     private static final int ROUTE = 0xDD52A9E8, NEXT = 0xFF55E6FF, VISITED = 0x887F94A4;
     private static final int LOCK = 0xFFFFBF56, FLOOR = 0xFF75F099;
+    private static final int PREDICTED = 0xE6F5F5F5, DETOUR = 0xFF39E89F, BLOCKED = 0xFFFF5852;
     private final RenderApi render = Render.api();
     private List<ShipRoute.Point> route;
     private Vec3d[] vertices = {};
     private Box[] legBounds = {};
 
-    void draw(MinecraftClient client, ExpeditionLog.Trip trip, BlockPos landing, Vec3d lock, List<Vec3d> walk) {
-        if (trip == null && landing == null && walk.isEmpty()) return;
+    void draw(MinecraftClient client, ExpeditionLog.Trip trip, BlockPos landing, Vec3d lock, List<Vec3d> walk,
+              FlightPreview flight) {
+        if (trip == null && landing == null && walk.isEmpty() && (flight == null || flight.forward.points.isEmpty())) return;
         boolean previous = render.throughWalls();
         render.throughWalls(true);
         try {
             if (trip != null && trip.route != null && !trip.route.isEmpty()) drawRoute(client,trip);
             if (landing != null) drawLanding(landing,lock);
+            if (flight != null) {
+                drawFlightPath(flight.forward, PREDICTED, 2);
+                drawFlightPath(flight.detour, DETOUR, 3);
+            }
             if (!walk.isEmpty() && client.player != null) {
                 Vec3d from = client.player.getEntityPos().add(0,.08,0);
                 for (Vec3d point : walk) {
@@ -38,6 +44,21 @@ final class ShipOverlay {
         } finally {
             render.throughWalls(previous);
         }
+    }
+
+    private void drawFlightPath(FlightPreview.Trace path, int color, float pixels) {
+        if (path.points.size() < 2) return;
+        Vec3d from = path.points.getFirst();
+        float width = render.billboardPixelSize(from) * pixels;
+        for (int i = 1; i < path.points.size(); i++) {
+            Vec3d to = path.points.get(i);
+            float nextWidth = render.billboardPixelSize(to) * pixels;
+            render.ribbon(from, to, width, nextWidth, color);
+            from = to;
+            width = nextWidth;
+        }
+        if (path.blocked) render.box(Box.of(from, .45, .45, .45), 0x55FF5852, BLOCKED, ShapeMode.BOTH);
+        else render.box(Box.of(from, .16, .16, .16), 0, color, ShapeMode.LINES);
     }
 
     private void drawRoute(MinecraftClient client, ExpeditionLog.Trip trip) {

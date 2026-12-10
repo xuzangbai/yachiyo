@@ -44,6 +44,7 @@ public final class AutoElytra extends Module {
     private final BoolSetting revisit = add(new BoolSetting(ID,"revisit",false));
     private final BoolSetting showRoute = add(new BoolSetting(ID,"show_route",true));
     private final BoolSetting showLanding = add(new BoolSetting(ID,"show_landing",true));
+    private final BoolSetting showFlightPaths = add(new BoolSetting(ID,"show_flight_paths",true));
     private final EnumSetting<Flight> flight = add(new EnumSetting<>(ID,"flight",Flight.class,Flight.ROCKET_GLIDE));
     final DoubleSetting low = number("low",180,60,1000), high = number("high",350,100,1500);
     final DoubleSetting angle = number("angle",10,1,35), climbAngle = number("climb_angle",65,30,85);
@@ -57,6 +58,7 @@ public final class AutoElytra extends Module {
     final BoolSetting heads = add(new BoolSetting(ID,"heads",false));
     private final ExpeditionLog log = new ExpeditionLog(FabricLoader.getInstance().getConfigDir());
     private final ShipOverlay overlay = new ShipOverlay();
+    private final FlightPreview flightPreview = new FlightPreview();
     private ClientWorld previewWorld;
     private ExpeditionLog.Trip preview;
     ExpeditionLog.Trip trip;
@@ -73,8 +75,10 @@ public final class AutoElytra extends Module {
     private double approachOffset;
     private int age, groundTicks, baseline, generation, repairSearch, scanTicks;
     private boolean climbing, pitchUp, approachLow, atShip, calculating;
+    private float plannedCruisePitch;
     private ShipWalker walker;
     private ShipTakeoff departure;
+    private final FlightAvoidance flightAvoidance = new FlightAvoidance(this::flightSpaceClear);
     private boolean takeoffJump;
     private Block supportBlock;
     private BlockPos cutColumn, cutting, liftAnchor, bowApproach, climbStep;
@@ -94,7 +98,8 @@ public final class AutoElytra extends Module {
         super(ID, ModuleCategory.TOOLS);
         var calculate = add(new ButtonSetting(ID,"calculate",this::calculate,() -> label("calculate")));
         group("elytra_route",calculate,source,algorithm,revisit,showRoute);
-        group("elytra_flight",flight,high,low,climbAngle,rocketInterval,angle,shipLandingHeight,supplyLandingHeight,showLanding);
+        group("elytra_flight",flight,high,low,climbAngle,rocketInterval,angle,shipLandingHeight,supplyLandingHeight,showLanding,showFlightPaths);
+        showFlightPaths.description(() -> label("flight_path_colors"));
         group("elytra_stock",minRocket,minFood,minTotem,minXp,minDur,cargoName,supplyName,heads);
         group("elytra_data",
                 add(new ButtonSetting(ID,"open_data",this::openData,() -> label("open"))),
@@ -111,7 +116,8 @@ public final class AutoElytra extends Module {
             if (client.player == null || client.world == null || client.world != previewWorld) return;
             overlay.draw(client, showRoute.get() ? preview : null,
                     showLanding.get() && phase == Phase.LAND && world == client.world ? land : null, approachPoint,
-                    showRoute.get() && walker != null ? walker.remaining() : List.of());
+                    showRoute.get() && walker != null ? walker.remaining() : List.of(),
+                    enabled() && showFlightPaths.get() && world == client.world ? flightPreview : null);
         });
     }
     private DoubleSetting number(String id,int value,int min,int max) { return add(new DoubleSetting(ID,id,value,min,max,1)); }
@@ -265,6 +271,7 @@ public final class AutoElytra extends Module {
         Chat.info(label("started",trip.next+1,trip.route.size()));
     }
     @Override public void onDisable() {
+        flightPreview.clear();
         if (a != null) {
             if (guard != null) guard.release();
             releaseJump();
@@ -291,6 +298,9 @@ public final class AutoElytra extends Module {
     private void change(Phase p) {
         phase = p; age = groundTicks = 0;
         departure = null;
+        flightAvoidance.reset();
+        flightPreview.clear();
+        if (p == Phase.CRUISE) plannedCruisePitch = mc.player.getPitch();
         if (guard != null && p != Phase.FRAME && p != Phase.COLLECT) guard.reset();
     }
     private void tick(MinecraftClient client) {
@@ -306,6 +316,7 @@ public final class AutoElytra extends Module {
         if (phase == null) { if (client.player != null) onEnable(); return; }
         if (client.world != world || mc.player == null || !mc.player.isAlive()) { setEnabled(false); return; }
         try {
+            flightPreview.clear();
             a.updateRocketBoost();
             if (recoverFromLift()) return;
             age++;
@@ -430,7 +441,7 @@ public final class AutoElytra extends Module {
             releaseJump(); beginLanding(bowApproach,true); return;
         }
 
-        if (departure == null) departure = new ShipTakeoff(mc.player.getY(), this::takeoffSpaceClear);
+        if (departure == null) departure = new ShipTakeoff(mc.player.getY(), this::flightSpaceClear);
         Vec3d toward = landingAtBow ? deck.toCenterPos().subtract(head.toCenterPos())
                 : target().toCenterPos().subtract(mc.player.getEntityPos());
         float targetYaw = toward.horizontalLengthSquared() < 1e-6 ? mc.player.getYaw()
@@ -445,7 +456,7 @@ public final class AutoElytra extends Module {
             mc.player.setPitch(cruisePitch);
             releaseJump(); climbing = true; change(Phase.CRUISE); return;
         }
-        var course = departure.choose(body, velocity, targetYaw, climbPitch, grounded);
+        var course = departure.choose(body, velocity, targetYaw, climbPitch, grounded, showFlightPaths.get() ? flightPreview : null);
         if (course == null) { fail("takeoff_blocked"); return; }
         mc.player.setYaw(course.yaw());
         mc.player.setPitch(course.pitch());
@@ -458,7 +469,7 @@ public final class AutoElytra extends Module {
         takeoffJump = true;
         mc.options.jumpKey.setPressed((age - 1) % 6 < 2);
     }
-    private boolean takeoffSpaceClear(Box box) {
+    private boolean flightSpaceClear(Box box) {
         return world.isRegionLoaded(MathHelper.floor(box.minX), MathHelper.floor(box.minZ),
                         MathHelper.floor(box.maxX), MathHelper.floor(box.maxZ))
                 && !world.getBlockCollisions(mc.player, box).iterator().hasNext();
@@ -482,27 +493,41 @@ public final class AutoElytra extends Module {
             if (scanning && tryShipLanding()) return;
             if (horizontal(p) <= 32 && world.getChunkManager().isChunkLoaded(p.getX()>>4,p.getZ()>>4)) {
                 if (scanning && retryScan(p)) return;
-                a.yaw(p.toCenterPos()); mc.player.setPitch(0); return;
+                a.yaw(p.toCenterPos()); mc.player.setPitch(0); steerFlight(false); return;
             }
         }
         a.yaw(p.toCenterPos());
+        boolean boost;
         if (flight.get() == Flight.ROCKET_GLIDE) {
             if (mc.player.getY() <= low.get()) climbing = true;
             if (mc.player.getY() >= high.get()) climbing = false;
             mc.player.setPitch(climbing ? -climbAngle.get().floatValue() : angle.get().floatValue());
-            if (climbing) a.boost(rocketInterval.get());
+            boost = climbing;
+        } else if (climbing && mc.player.getY() < high.get()) {
+            mc.player.setPitch(-climbAngle.get().floatValue());
+            boost = true;
         } else {
-            if (climbing && mc.player.getY() < high.get()) {
-                mc.player.setPitch(-climbAngle.get().floatValue());
-                a.boost(rocketInterval.get());
-                return;
-            }
             climbing = false;
-            float pitch = mc.player.getPitch();
+            float pitch = plannedCruisePitch;
             if (mc.player.getY() <= low.get() && pitch >= 32) pitchUp = true;
             if (pitch <= -54 || mc.player.getY() >= high.get()) pitchUp = false;
             mc.player.setPitch(pitchUp ? Math.max(-55,pitch-5.5f) : Math.min(38,pitch+0.9f));
+            boost = false;
         }
+        steerFlight(boost);
+    }
+
+    private void steerFlight(boolean boost) {
+        var player = mc.player;
+        if (phase == Phase.CRUISE) plannedCruisePitch = player.getPitch();
+        var direct = new FlightAvoidance.Course(player.getYaw(), player.getPitch(), boost);
+        var motion = new FlightAvoidance.Motion(player.getBoundingBox(), player.getVelocity(), player.getFinalGravity(),
+                a.rocketActive(), a.rocketAvailable(rocketInterval.get()));
+        var landing = phase == Phase.LAND ? new FlightAvoidance.Landing(approachPoint, land.toBottomCenterPos()) : null;
+        var course = flightAvoidance.steer(motion, direct, landing, showFlightPaths.get() ? flightPreview : null);
+        player.setYaw(course.yaw());
+        player.setPitch(course.pitch());
+        if (course.boost()) a.boost(rocketInterval.get());
     }
 
     private boolean tryShipLanding() {
@@ -619,7 +644,7 @@ public final class AutoElytra extends Module {
         // Once over the site, lower the lock with the player to avoid climbing back to the approach height.
         approachPoint = ShipLanding.lock(land,approachLow ? 0 : approachOffset,mc.player.getEyeY());
         a.face(approachPoint);
-        if (!approachLow && mc.player.isGliding() && mc.player.getEyeY() < approachPoint.y-3 && age % 60 == 1) a.boost(rocketInterval.get());
+        if (mc.player.isGliding()) steerFlight(!approachLow && mc.player.getEyeY() < approachPoint.y-3 && age % 60 == 1);
     }
 
     private void visitFrame() {
