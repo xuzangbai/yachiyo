@@ -140,6 +140,7 @@ tasks.register('autoFillTest', JavaExec) {
 }
 
 tasks.named('test', Test) {
+    exclude 'dev/yachiyoc/module/impl/tools/elytra/ShipPathfinderTest.class'
     exclude 'dev/yachiyoc/module/impl/tools/structure/StructureFinderTest.class'
     exclude 'dev/yachiyoc/module/impl/tools/structure/StructureFixtures.class'
     exclude 'dev/yachiyoc/module/impl/tools/elytra/ShipRouteTest.class'
@@ -170,7 +171,18 @@ tasks.register('shipRouteTest', JavaExec) {
     mainClass = 'dev.yachiyoc.module.impl.tools.elytra.ShipRouteTest'
 }
 
+tasks.register('shipPathfinderTest', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'dev.yachiyoc.module.impl.tools.elytra.ShipPathfinderTest'
+    systemProperty 'fabric.development', 'true'
+    systemProperty 'fabric.unitTest', 'true'
+    enableAssertions = true
+    workingDir = layout.buildDirectory.get().asFile
+}
+
 tasks.named('check') {
+    dependsOn tasks.named('shipPathfinderTest')
     dependsOn tasks.named('structureFinderTest')
     dependsOn tasks.named('shipRouteTest')
     dependsOn tasks.named('moonLayoutTest')

@@ -11,6 +11,8 @@ import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.block.*;
 import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.gui.screen.ConfirmScreen;
+import net.minecraft.client.gui.screen.NoticeScreen;
 import net.minecraft.client.world.ClientWorld;
 import net.minecraft.entity.EquipmentSlot;
 import net.minecraft.entity.effect.StatusEffects;
@@ -21,6 +23,7 @@ import net.minecraft.item.*;
 import net.minecraft.registry.tag.ItemTags;
 import net.minecraft.text.Text;
 import net.minecraft.util.Hand;
+import net.minecraft.util.Util;
 import net.minecraft.util.WorldSavePath;
 import net.minecraft.util.hit.BlockHitResult;
 import net.minecraft.util.hit.EntityHitResult;
@@ -62,14 +65,13 @@ public final class AutoElytra extends Module {
     private ShipService service;
     private ItemFrameEntity frame;
     private ItemEntity wingDrop;
-    private BlockPos land, deck, head, bay, pickup;
+    private BlockPos land, deck, head, bay;
     private Vec3d approachPoint;
     private int landingTimeout;
     private double approachOffset;
-    private final Set<BlockPos> completedHeads = new HashSet<>();
     private int age, groundTicks, rocketDelay, baseline, generation, repairSearch, scanTicks;
     private boolean climbing, pitchUp, approachLow, atShip, calculating;
-    private boolean edgingToHead;
+    private ShipWalker walker;
     private boolean takeoffJump;
     private Block supportBlock;
     private BlockPos cutColumn, cutting, liftAnchor, bowApproach, climbStep;
@@ -81,9 +83,7 @@ public final class AutoElytra extends Module {
     private boolean sawWing, shaftOpen;
     private int climbAttempts;
     private Block climbBlock;
-    private final Set<BlockPos> failedApproaches = new HashSet<>();
-    private int liftTicks, approachTicks;
-    private double bestApproachDistance;
+    private int liftTicks;
     private boolean recoveringLift, movingToLedge, returningToDeck, landingAtBow, returnToLaunch;
     private int bowFlights;
 
@@ -93,6 +93,12 @@ public final class AutoElytra extends Module {
         group("elytra_route",calculate,source,algorithm,revisit,showRoute);
         group("elytra_flight",flight,high,low,climbAngle,angle,landingHeight,showLanding);
         group("elytra_stock",minRocket,minFood,minTotem,minXp,minDur,cargoName,supplyName,heads);
+        group("elytra_data",
+                add(new ButtonSetting(ID,"open_data",this::openData,() -> label("open"))),
+                add(new ButtonSetting(ID,"data_summary",this::showData,() -> label("view"))),
+                clearButton(ExpeditionLog.Clear.QUEUE),clearButton(ExpeditionLog.Clear.ROUTE),
+                clearButton(ExpeditionLog.Clear.STOPS),clearButton(ExpeditionLog.Clear.HEADS),
+                clearButton(ExpeditionLog.Clear.ALL));
         angle.visibleWhen(() -> flight.get() == Flight.ROCKET_GLIDE);
         ClientTickEvents.START_CLIENT_TICK.register(this::tick);
         ClientPlayConnectionEvents.DISCONNECT.register((handler,client) -> { if (enabled()) setEnabled(false); });
@@ -101,11 +107,82 @@ public final class AutoElytra extends Module {
             MinecraftClient client = MinecraftClient.getInstance();
             if (client.player == null || client.world == null || client.world != previewWorld) return;
             overlay.draw(client, showRoute.get() ? preview : null,
-                    showLanding.get() && phase == Phase.LAND && world == client.world ? land : null, approachPoint);
+                    showLanding.get() && phase == Phase.LAND && world == client.world ? land : null, approachPoint,
+                    showRoute.get() && walker != null ? walker.remaining() : List.of());
         });
     }
     private DoubleSetting number(String id,int value,int min,int max) { return add(new DoubleSetting(ID,id,value,min,max,1)); }
     private static Text label(String key,Object... args) { return Text.translatable("elytra.yachiyoc."+key,args); }
+
+    private ButtonSetting clearButton(ExpeditionLog.Clear what) {
+        String id = "clear_"+what.name().toLowerCase(Locale.ROOT);
+        var button = add(new ButtonSetting(ID,id,() -> confirmClear(what,id),() -> label("clear")));
+        button.description(() -> label(id+"_detail"));
+        return button;
+    }
+
+    private void openData() {
+        try {
+            Path file = log.file().toAbsolutePath();
+            Util.getOperatingSystem().open(Files.createDirectories(file.getParent()));
+            Chat.info(label("data_file",file.toString()));
+        } catch (IOException | RuntimeException e) { Chat.error(label("io",e.getMessage())); }
+    }
+
+    private boolean dataAvailable(MinecraftClient c, boolean editing) {
+        if (c.world == null || c.getCurrentServerEntry() == null && c.getServer() == null) {
+            Chat.error(label("data_world")); return false;
+        }
+        if (editing && (enabled() || calculating)) {
+            Chat.error(label("data_busy")); return false;
+        }
+        return true;
+    }
+
+    private void showData() {
+        var c = MinecraftClient.getInstance();
+        if (!dataAvailable(c,false)) return;
+        try {
+            String key = scope(c);
+            var t = log.trip(key);
+            var body = Text.literal(key).append("\n").append(label("data_counts",t.next,
+                    t.route == null ? 0 : t.route.size(),t.pendingHeads.size(),t.visited.size(),t.completedHeads.size()));
+            var head = t.activeHead;
+            if (head != null) body.append("\n").append(label("data_target",head.x(),head.y(),head.z()));
+            var box = t.placed;
+            if (box != null) body.append("\n").append(label("data_box",box.x(),box.y(),box.z()));
+            body.append("\n").append(label("data_file",log.file().toAbsolutePath().toString()));
+            var parent = c.currentScreen;
+            c.setScreen(new NoticeScreen(() -> c.setScreen(parent),Text.translatable("ui.yachiyoc.group.elytra_data"),body));
+        } catch (IOException | RuntimeException e) { Chat.error(label("io",e.getMessage())); }
+    }
+
+    private void confirmClear(ExpeditionLog.Clear what,String id) {
+        var c = MinecraftClient.getInstance();
+        if (!dataAvailable(c,true)) return;
+        var parent = c.currentScreen;
+        var currentWorld = c.world;
+        try {
+            String key = scope(c);
+            var box = log.trip(key).placed;
+            var action = Text.translatable("setting.yachiyoc."+ID+"."+id);
+            var body = Text.literal(key).append("\n").append(label(id+"_detail"));
+            if (box != null && what == ExpeditionLog.Clear.ALL)
+                body.append("\n").append(label("forget_box",box.x(),box.y(),box.z()).copy().formatted(net.minecraft.util.Formatting.RED));
+            c.setScreen(new ConfirmScreen(ok -> {
+                if (c.world != currentWorld) return;
+                c.setScreen(parent);
+                if (!ok || !dataAvailable(c,true) || !key.equals(scope(c))) return;
+                try {
+                    var updated = log.clear(key,what);
+                    trip = null;
+                    previewWorld = currentWorld;
+                    preview = inEnd(c) ? updated : null;
+                    Chat.info(label("data_cleared",action));
+                } catch (IOException | RuntimeException e) { Chat.error(label("io",e.getMessage())); }
+            },label("confirm_clear",action),body));
+        } catch (IOException | RuntimeException e) { Chat.error(label("io",e.getMessage())); }
+    }
     private String scope(MinecraftClient c) {
         var server = c.getCurrentServerEntry();
         return server != null ? "server/"+server.address : "save/"+c.getServer().getSavePath(WorldSavePath.ROOT).toAbsolutePath().normalize();
@@ -131,7 +208,8 @@ public final class AutoElytra extends Module {
         try {
             String key = scope(c);
             Path file = sourcePath(c);
-            Set<Long> visited = revisit.get() ? Set.of() : Set.copyOf(log.trip(key).visited);
+            boolean includeCompleted = revisit.get();
+            Set<Long> visited = includeCompleted ? Set.of() : Set.copyOf(log.trip(key).visited);
             var start = point(c.player.getBlockPos());
             var method = algorithm.get();
             var currentWorld = c.world;
@@ -151,7 +229,7 @@ public final class AutoElytra extends Module {
                 if (error != null || points.isEmpty()) { Chat.error(label("no_points",file)); return; }
                 try {
                     var t = log.trip(key);
-                    t.route = points; t.origin = start; t.next = 0; log.save();
+                    t.plan(points,start,includeCompleted); log.save();
                     previewWorld = currentWorld; preview = t;
                     Chat.info(label("calculated",points.size()));
                 } catch (Exception e) { Chat.error(label("io",e.getMessage())); }
@@ -169,15 +247,17 @@ public final class AutoElytra extends Module {
         if (!FabricLoader.getInstance().isModLoaded("baritone-meteor") && !FabricLoader.getInstance().isModLoaded("baritone")) { fail("baritone"); return; }
         if (high.get() <= low.get()+20) { fail("heights"); return; }
         if (cargoName.get().isBlank() || supplyName.get().isBlank() || cargoName.get().equals(supplyName.get())) { fail("names"); return; }
-        world = mc.world; a = new ShipActions(mc); service = new ShipService(this,a);
+        world = mc.world; a = new ShipActions(mc); walker = new ShipWalker(a); service = new ShipService(this,a);
         climbing = true; pitchUp = false; atShip = false;
-        head = land = deck = bay = pickup = null; frame = null;
-        completedHeads.clear();
+        head = land = deck = bay = null; frame = null;
         recoveringLift = returningToDeck = landingAtBow = returnToLaunch = false;
         cutColumn = cutting = bowApproach = climbStep = null;
         guard = new ShipGuard(mc);
-        failedApproaches.clear();
         repairSearch = rocketDelay = scanTicks = 0;
+        if (trip.activeHead == null && !trip.pendingHeads.isEmpty()) {
+            trip.selectHead(point(mc.player.getBlockPos()));
+            try { log.save(); } catch (IOException e) { fail("io",e.getMessage()); return; }
+        }
         change(trip.placed != null ? Phase.SERVICE : Phase.START);
         Chat.info(label("started",trip.next+1,trip.route.size()));
     }
@@ -185,7 +265,7 @@ public final class AutoElytra extends Module {
         if (a != null) {
             if (guard != null) guard.release();
             releaseJump();
-            releaseHeadMovement();
+            walker.stop();
             releaseLedge();
             a.stopWalking();
             if (mc.player != null && mc.world == world) {
@@ -194,7 +274,7 @@ public final class AutoElytra extends Module {
                     mc.interactionManager.cancelBlockBreaking();
             }
         }
-        a = null; world = null; phase = null; service = null;
+        walker = null; a = null; world = null; phase = null; service = null;
     }
     void persist() { try { log.save(); } catch (IOException e) { throw new UncheckedIOException(e); } }
     void fail(String key,Object... args) {
@@ -224,6 +304,7 @@ public final class AutoElytra extends Module {
         try {
             if (recoverFromLift()) return;
             age++; if (rocketDelay > 0) rocketDelay--;
+            if ((atShip || trip.activeHead != null) && mc.player.age % 60 == 0 && discoverNearby()) persist();
             if (age > 1800 && phase != Phase.CRUISE && phase != Phase.SERVICE && phase != Phase.LAND) {
                 if (phase == Phase.HEAD || landingAtBow) { skipHead(); return; }
                 fail("timeout",phase.name()); return;
@@ -261,7 +342,7 @@ public final class AutoElytra extends Module {
                 liftAnchor = horizontal(cutColumn) < 1 ? cutColumn : mc.player.getBlockPos();
             if (phase == Phase.SERVICE && service.pos != null && liftAnchor.getSquaredDistance(service.pos) > 36)
                 liftAnchor = service.pos;
-            a.stopWalking(); releaseJump(); releaseHeadMovement(); releaseLedge();
+            a.stopWalking(); releaseJump(); walker.stop(); releaseLedge();
             mc.interactionManager.cancelBlockBreaking();
             if (phase == Phase.SERVICE) service.interruptedByLift();
         }
@@ -269,7 +350,7 @@ public final class AutoElytra extends Module {
             releaseJump(); releaseLedge(); recoveringLift = false; groundTicks = 0;
             if (phase == Phase.SUPPORT || phase == Phase.BREAK_HEAD) {
                 if (phase == Phase.BREAK_HEAD && a.confirmed(BlockState::isAir)) {
-                    pickup = head; change(Phase.PICK_HEAD);
+                    walker.stop(); change(Phase.PICK_HEAD);
                 } else if (ShipActions.isDragonHead(world.getBlockState(head))) {
                     bowApproach = null; change(Phase.HEAD);
                 }
@@ -295,8 +376,18 @@ public final class AutoElytra extends Module {
         return true;
     }
     private BlockPos target() {
-        var p = trip.route.get(trip.next);
+        var p = trip.activeHead != null ? trip.activeHead : trip.route.get(trip.next);
         return new BlockPos(p.x(),p.y(),p.z());
+    }
+
+    private boolean discoverNearby() {
+        int radius = (mc.options.getViewDistance().getValue()+1)*16;
+        return trip.enqueue(a.shipHeads(mc.player.getBlockPos(),radius,true));
+    }
+
+    private void announceShip() {
+        var p = trip.activeHead;
+        Chat.info(label("queued_ship",p.x(),p.y(),p.z(),trip.pendingHeads.size()-1));
     }
     private double horizontal(BlockPos pos) { return Math.hypot(pos.getX()+0.5-mc.player.getX(),pos.getZ()+0.5-mc.player.getZ()); }
     private boolean needsService() { return a.durability() < minDur.get() || service.shortage(false) != null
@@ -313,7 +404,7 @@ public final class AutoElytra extends Module {
             if (age % 10 != 1) return;
             if (tryShipLanding()) return;
             if (horizontal(target()) <= 32) {
-                if (age >= 60 && world.getChunkManager().isChunkLoaded(target().getX()>>4,target().getZ()>>4)) advance();
+                retryScan(target());
                 return;
             }
         }
@@ -364,9 +455,10 @@ public final class AutoElytra extends Module {
                 if (ground != null) { beginLanding(ground,false); return; }
             }
         } else if (horizontal(p) <= (mc.options.getViewDistance().getValue()+1)*16 + 84) {
-            if (age % 10 == 1 && tryShipLanding()) return;
+            boolean scanning = age % 10 == 1;
+            if (scanning && tryShipLanding()) return;
             if (horizontal(p) <= 32 && world.getChunkManager().isChunkLoaded(p.getX()>>4,p.getZ()>>4)) {
-                if (++scanTicks >= 60) { advance(); return; }
+                if (scanning && retryScan(p)) return;
                 a.yaw(p.toCenterPos()); mc.player.setPitch(0); return;
             }
         }
@@ -387,12 +479,22 @@ public final class AutoElytra extends Module {
     }
 
     private boolean tryShipLanding() {
-        BlockPos found = a.shipHead(target(), completedHeads);
-        if (found == null) return false;
+        if (trip.activeHead == null) {
+            // Preserve the original waypoint priority, then collect other visible ships without retargeting.
+            trip.enqueue(a.shipHeads(target(),84,false));
+            if (trip.selectHead(trip.route.get(trip.next)) == null) return false;
+            discoverNearby();
+            scanTicks = 0;
+            persist();
+            announceShip();
+        }
+        BlockPos found = target();
+        if (!world.getChunkManager().isChunkLoaded(found.getX()>>4,found.getZ()>>4)) return false;
         var state = world.getBlockState(found);
+        if (!ShipActions.isDragonHead(state)) return false;
         // In the vanilla ship template the treasure frame sits seven blocks aft and three below the bow.
-        BlockPos room = state.isOf(Blocks.DRAGON_WALL_HEAD)
-                ? found.offset(state.get(WallSkullBlock.FACING).getOpposite(),7).down(3) : found;
+        BlockPos room = ShipActions.treasureRoom(found,state);
+        if (!world.getChunkManager().isChunkLoaded(room.getX()>>4,room.getZ()>>4)) return false;
         deck = a.shipDeck(found, room);
         if (deck == null) return false;
         if (a.blockedAbove(deck)) {
@@ -408,16 +510,33 @@ public final class AutoElytra extends Module {
         sawWing = shaftOpen = false; wingDrop = null;
         missingTicks = frameHits = 0; lastFrameHit = -100;
         wingBaseline = a.carried(s -> s.isOf(Items.ELYTRA));
-        failedApproaches.clear();
         beginLanding(deck,true);
         return true;
     }
 
     private void skipBlockedShip(BlockPos found) {
         Chat.info(label("blocked_ship",deck.getX(),deck.getY(),deck.getZ()));
-        completedHeads.add(found);
+        trip.recordHead(point(found));
         a.stopWalking();
         advance();
+    }
+
+    private boolean retryScan(BlockPos pos) {
+        // Only discard a stale candidate after approaching its loaded chunk and retrying the deck scan.
+        if (!pos.equals(target()) || !world.getChunkManager().isChunkLoaded(pos.getX()>>4,pos.getZ()>>4)) return false;
+        var state = world.getBlockState(pos);
+        if (trip.activeHead != null && ShipActions.isDragonHead(state)) {
+            var room = ShipActions.treasureRoom(pos,state);
+            if (!world.getChunkManager().isChunkLoaded(room.getX()>>4,room.getZ()>>4)) return false;
+        }
+        if (++scanTicks < 7) return false;
+        if (trip.activeHead != null) {
+            var p = trip.activeHead;
+            Chat.info(label("missing_ship",p.x(),p.y(),p.z()));
+            trip.recordHead(p);
+        }
+        advance();
+        return true;
     }
 
     private void beginLanding(BlockPos ground, boolean ship) {
@@ -434,7 +553,16 @@ public final class AutoElytra extends Module {
             skipBlockedShip(head);
             return;
         }
-        if (age > landingTimeout) { if (landingAtBow) skipHead(); else fail("timeout","LAND"); return; }
+        if (age > landingTimeout) {
+            if (landingAtBow) skipHead();
+            else if (atShip) {
+                Chat.info(label("timeout","LAND"));
+                trip.recordHead(point(head));
+                a.stopWalking();
+                advance();
+            } else fail("timeout","LAND");
+            return;
+        }
         if (mc.player.isOnGround()) {
             if (landingAtBow) {
                 if (++groundTicks >= 5) {
@@ -575,11 +703,16 @@ public final class AutoElytra extends Module {
 
     private void collectHead() {
         if (a.count(s -> s.isOf(Items.DRAGON_HEAD)) > baseline) {
-            a.stopWalking();
-            change(Phase.EXIT);
+            finishHead(); return;
+        }
+        if (age > 120) { skipHead(); return; }
+        if (age < 12) return;
+        var drop = a.newDrop(head,s -> s.isOf(Items.DRAGON_HEAD));
+        if (drop == null || !drop.isOnGround() || drop.getY() < head.getY()-1) {
+            walker.stop();
             return;
         }
-        if (!a.pickUp(pickup,s -> s.isOf(Items.DRAGON_HEAD)) && age > 20 && horizontal(pickup) > 3) a.walk(pickup,1);
+        if (walker.tick(drop.getEntityPos(),null) == ShipWalker.Result.FAILED) skipHead();
     }
     private void beginService() { a.stopWalking(); service = new ShipService(this,a); change(Phase.SERVICE); }
     private void afterService() {
@@ -587,17 +720,26 @@ public final class AutoElytra extends Module {
         finishShip();
     }
     private void finishShip() {
-        bowFlights = 0; failedApproaches.clear(); bowApproach = null; landingAtBow = false;
-        change(heads.get() && ShipActions.isDragonHead(world.getBlockState(head)) ? Phase.HEAD : Phase.EXIT);
+        a.stopWalking(); walker.stop(); bowFlights = 0; bowApproach = null; landingAtBow = false;
+        if (heads.get() && ShipActions.isDragonHead(world.getBlockState(head))) change(Phase.HEAD);
+        else finishHead();
+    }
+
+    private void finishHead() {
+        walker.stop();
+        trip.recordHead(point(head));
+        persist();
+        change(Phase.EXIT);
     }
 
     private void skipHead() {
-        Chat.info(label("head_unreachable")); releaseJump(); releaseHeadMovement();
-        a.stopWalking(); landingAtBow = false; change(Phase.EXIT);
+        Chat.info(label(phase == Phase.PICK_HEAD ? "head_not_collected" : "head_unreachable"));
+        releaseJump();
+        a.stopWalking(); landingAtBow = false; finishHead();
     }
     private void reachHead() {
         var state = world.getBlockState(head);
-        if (!ShipActions.isDragonHead(state)) { releaseHeadMovement(); change(Phase.EXIT); return; }
+        if (!ShipActions.isDragonHead(state)) { finishHead(); return; }
         var shape = state.getCollisionShape(world,head);
         if (shape.isEmpty()) { fail("no_site"); return; }
         var bounds = shape.getBoundingBox().offset(head);
@@ -606,50 +748,25 @@ public final class AutoElytra extends Module {
             // Clear the player's 0.3-block half-width from the higher deck behind the skull.
             center = center.add(Vec3d.of(state.get(WallSkullBlock.FACING).getVector()).multiply(0.22));
         }
-        double distance = Math.hypot(center.x-mc.player.getX(),center.z-mc.player.getZ());
-        if (distance < 0.30 && mc.player.isOnGround() && Math.abs(mc.player.getY()-bounds.maxY) < 0.12) {
-            releaseHeadMovement(); a.stopWalking();
+        Vec3d target = new Vec3d(center.x,bounds.maxY,center.z);
+        double distance = Math.hypot(target.x-mc.player.getX(),target.z-mc.player.getZ());
+        if (distance < .20 && mc.player.isOnGround() && Math.abs(mc.player.getY()-bounds.maxY) < .12
+                && mc.player.getVelocity().horizontalLength() < .045) {
+            walker.stop(); a.stopWalking();
             a.watch(head.down()); supportBlock = null; change(Phase.SUPPORT); return;
         }
         BlockPos mount = state.isOf(Blocks.DRAGON_WALL_HEAD)
-                ? head.offset(state.get(WallSkullBlock.FACING).getOpposite()).up() : head.up();
-        if (!edgingToHead) {
-            if (bowApproach == null) {
-                bowApproach = a.bowStand(head,mount,failedApproaches);
-                if (bowApproach == null || failedApproaches.size() >= 3) {
-                    if (bowFlights++ >= 2) { skipHead(); return; }
-                    failedApproaches.clear();
-                    // Fly onto the skull itself when none of the supported deck approaches works.
-                    bowApproach = head.up();
-                    a.stopWalking(); landingAtBow = returnToLaunch = true; change(Phase.TAKEOFF); return;
-                }
-                approachTicks = 0; bestApproachDistance = Double.MAX_VALUE;
-            }
-            if (horizontal(bowApproach) > 0.71 || Math.abs(mc.player.getY()-bowApproach.getY()) > 0.65) {
-                double gap = mc.player.getEntityPos().distanceTo(bowApproach.toBottomCenterPos());
-                if (gap < bestApproachDistance-0.25) { bestApproachDistance = gap; approachTicks = 0; }
-                if (++approachTicks > 65) { a.stopWalking(); failedApproaches.add(bowApproach); bowApproach = null; }
-                else a.walk(bowApproach,0);
-                return;
-            }
-            approachTicks = 0; bestApproachDistance = Double.MAX_VALUE;
-        }
-        if (distance < bestApproachDistance-0.05) { bestApproachDistance = distance; approachTicks = 0; }
-        if (++approachTicks > 40) {
-            releaseHeadMovement(); failedApproaches.add(bowApproach); bowApproach = null; return;
-        }
-        a.stopWalking(); edgingToHead = true;
-        a.yaw(center);
-        boolean dropFromLedge = bowApproach != null && bowApproach.getY() > bounds.maxY + 1
-                && Math.abs(bowApproach.getX()-head.getX()) + Math.abs(bowApproach.getZ()-head.getZ()) == 1;
-        mc.options.sneakKey.setPressed(!dropFromLedge || distance < 0.25);
-        mc.options.forwardKey.setPressed(distance >= 0.07);
-    }
-    private void releaseHeadMovement() {
-        if (!edgingToHead) return;
-        mc.options.forwardKey.setPressed(false);
-        mc.options.sneakKey.setPressed(false);
-        edgingToHead = false;
+                ? head.offset(state.get(WallSkullBlock.FACING).getOpposite()) : head;
+        // If knocked below the skull, start gliding immediately instead of trying to walk back in midair.
+        boolean falling = !mc.player.isOnGround() && mc.player.getY() < head.getY()-1
+                && mc.player.getVelocity().y < 0;
+        if (!falling && walker.tick(target,mount) != ShipWalker.Result.FAILED) return;
+        walker.stop(); a.stopWalking();
+        if (bowFlights++ >= 2) { skipHead(); return; }
+        bowApproach = head.up();
+        landingAtBow = true;
+        returnToLaunch = !falling;
+        change(Phase.TAKEOFF);
     }
     private void support() {
         BlockPos below = head.down();
@@ -733,7 +850,7 @@ public final class AutoElytra extends Module {
     }
 
     private void breakHead() {
-        if (a.confirmed(BlockState::isAir)) { pickup = head; change(Phase.PICK_HEAD); return; }
+        if (a.confirmed(BlockState::isAir)) { walker.stop(); change(Phase.PICK_HEAD); return; }
         if (ShipActions.isDragonHead(world.getBlockState(head)) && world.getBlockState(head.down()).isSideSolidFullSquare(world,head.down(),Direction.UP)) a.mine(head);
     }
     private void leave() {
@@ -753,9 +870,17 @@ public final class AutoElytra extends Module {
     }
     private void advance() {
         landingAtBow = false;
-        trip.visited.add(trip.route.get(trip.next).column());
-        if (atShip && head != null) completedHeads.add(head);
-        trip.next++; persist(); scanTicks = 0; atShip = false; deck = head = bay = null; frame = null;
+        // Catch ships loaded during landing, service or departure before consuming the waypoint.
+        discoverNearby();
+        scanTicks = 0; atShip = false; deck = head = bay = null; frame = null;
+        if (!trip.advanceIfEmpty()) {
+            trip.selectHead(point(mc.player.getBlockPos()));
+            persist();
+            announceShip();
+            change(mc.player.isGliding() ? Phase.CRUISE : Phase.START);
+            return;
+        }
+        persist();
         if (trip.next == trip.route.size()) { Chat.info(label("complete")); setEnabled(false); }
         else {
             Chat.info(label("next",trip.next+1,trip.route.size()));

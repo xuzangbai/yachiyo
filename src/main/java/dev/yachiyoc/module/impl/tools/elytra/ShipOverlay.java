@@ -19,13 +19,22 @@ final class ShipOverlay {
     private Vec3d[] vertices = {};
     private Box[] legBounds = {};
 
-    void draw(MinecraftClient client, ExpeditionLog.Trip trip, BlockPos landing, Vec3d lock) {
-        if (trip == null && landing == null) return;
+    void draw(MinecraftClient client, ExpeditionLog.Trip trip, BlockPos landing, Vec3d lock, List<Vec3d> walk) {
+        if (trip == null && landing == null && walk.isEmpty()) return;
         boolean previous = render.throughWalls();
         render.throughWalls(true);
         try {
             if (trip != null && trip.route != null && !trip.route.isEmpty()) drawRoute(client,trip);
             if (landing != null) drawLanding(landing,lock);
+            if (!walk.isEmpty() && client.player != null) {
+                Vec3d from = client.player.getEntityPos().add(0,.08,0);
+                for (Vec3d point : walk) {
+                    Vec3d to = point.add(0,.08,0);
+                    if (from.squaredDistanceTo(to) > .0001) render.line(from,to,FLOOR,2);
+                    render.box(Box.of(to,.16,.10,.16),0x8855E6FF,NEXT,ShapeMode.BOTH);
+                    from = to;
+                }
+            }
         } finally {
             render.throughWalls(previous);
         }

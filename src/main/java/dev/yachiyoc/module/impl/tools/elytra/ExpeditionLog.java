@@ -10,17 +10,69 @@ import java.util.*;
 final class ExpeditionLog {
     private static final Gson JSON = new Gson();
     record Placed(String kind, int x, int y, int z, String item, int before, String name) {}
+    enum Clear { ROUTE, QUEUE, STOPS, HEADS, ALL }
     static final class Trip {
         List<ShipRoute.Point> route = List.of();
         ShipRoute.Point origin;
         int next;
         Placed placed;
-        Set<Long> visited = new LinkedHashSet<>();
+        // Null identifies legacy journals that only stored the route cursor.
+        Set<Long> visited;
+        Set<ShipRoute.Point> completedHeads = new LinkedHashSet<>();
+        // Only a deliberately replanned revisit has its own deduplication set.
+        Set<ShipRoute.Point> revisitHeads;
+        Set<ShipRoute.Point> pendingHeads = new LinkedHashSet<>();
+        ShipRoute.Point activeHead;
+
+        void plan(List<ShipRoute.Point> points, ShipRoute.Point start, boolean revisit) {
+            route = points;
+            origin = start;
+            next = 0;
+            pendingHeads.clear();
+            activeHead = null;
+            revisitHeads = revisit ? new LinkedHashSet<>() : null;
+        }
+
+        Set<ShipRoute.Point> excludedHeads() {
+            return revisitHeads == null ? completedHeads : revisitHeads;
+        }
+
+        void recordHead(ShipRoute.Point head) {
+            pendingHeads.remove(head);
+            if (head.equals(activeHead)) activeHead = null;
+            completedHeads.add(head);
+            if (revisitHeads != null) revisitHeads.add(head);
+        }
+
+        boolean enqueue(Collection<ShipRoute.Point> found) {
+            boolean changed = false;
+            for (var p : found) if (!excludedHeads().contains(p)) changed |= pendingHeads.add(p);
+            return changed;
+        }
+
+        ShipRoute.Point selectHead(ShipRoute.Point origin) {
+            if (activeHead == null) {
+                activeHead = pendingHeads.stream().min(Comparator.comparingDouble(p -> {
+                    double dx = (double)p.x()-origin.x(), dy = (double)p.y()-origin.y(), dz = (double)p.z()-origin.z();
+                    return dx*dx + dy*dy + dz*dz;
+                })).orElse(null);
+            }
+            return activeHead;
+        }
+
+        boolean advanceIfEmpty() {
+            if (!pendingHeads.isEmpty() || activeHead != null) return false;
+            visited.add(route.get(next).column());
+            next++;
+            return true;
+        }
     }
     private final Path file;
     private Map<String, Trip> worlds;
 
     ExpeditionLog(Path config) { file = config.resolve("yachiyoc-elytra.json"); }
+
+    Path file() { return file; }
 
     Trip trip(String world) throws IOException {
         if (worlds == null) {
@@ -33,11 +85,45 @@ final class ExpeditionLog {
             }
         }
         var trip = worlds.computeIfAbsent(world, ignored -> new Trip());
-        if (trip.visited == null) trip.visited = new LinkedHashSet<>();
-        // Older route files stored only the cursor. Preserve their completed prefix.
-        if (trip.route != null) for (int i = 0; i < Math.min(trip.next,trip.route.size()); i++)
-            trip.visited.add(trip.route.get(i).column());
+        if (trip.visited == null) {
+            trip.visited = new LinkedHashSet<>();
+            if (trip.route != null) for (int i = 0; i < Math.min(trip.next,trip.route.size()); i++)
+                trip.visited.add(trip.route.get(i).column());
+        }
+        if (trip.completedHeads == null) trip.completedHeads = new LinkedHashSet<>();
+        if (trip.pendingHeads == null) trip.pendingHeads = new LinkedHashSet<>();
+        if (trip.activeHead != null) trip.pendingHeads.add(trip.activeHead);
+        trip.pendingHeads.removeAll(trip.excludedHeads());
+        if (!trip.pendingHeads.contains(trip.activeHead)) trip.activeHead = null;
         return trip;
+    }
+
+    Trip clear(String world, Clear what) throws IOException {
+        Trip previous = trip(world);
+        // Keep the live preview and cached journal intact if the atomic save fails.
+        if (what == Clear.ALL) worlds.remove(world);
+        else {
+            Trip updated = JSON.fromJson(JSON.toJsonTree(previous),Trip.class);
+            switch (what) {
+                case ROUTE -> updated.plan(List.of(),null,false);
+                case QUEUE -> {
+                    updated.pendingHeads.clear();
+                    updated.activeHead = null;
+                }
+                case STOPS -> updated.visited.clear();
+                case HEADS -> {
+                    updated.completedHeads.clear();
+                    if (updated.revisitHeads != null) updated.revisitHeads.clear();
+                }
+            }
+            worlds.put(world,updated);
+        }
+        try { save(); }
+        catch (IOException | RuntimeException e) {
+            worlds.put(world,previous);
+            throw e;
+        }
+        return trip(world);
     }
 
     void save() throws IOException {

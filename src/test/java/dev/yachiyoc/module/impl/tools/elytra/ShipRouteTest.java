@@ -38,11 +38,125 @@ public final class ShipRouteTest {
             var trip = log.trip("world");
             if (!trip.visited.contains(new ShipRoute.Point(10,81,0).column()) || !log.trip("other").visited.isEmpty())
                 throw new AssertionError("completed stops must survive migration and be world-specific");
-            trip.route = balanced; trip.next = 0;
+            if (!trip.excludedHeads().isEmpty()) throw new AssertionError("legacy stops are not head coordinates");
+            var first = new ShipRoute.Point(-123456,82,345678);
+            var second = new ShipRoute.Point(first.x(),83,first.z());
+            trip.recordHead(first);
+            trip.recordHead(first);
+            trip.plan(balanced,start,false);
             log.save();
-            if (new ExpeditionLog(temp).trip("world").visited.size() != 1)
-                throw new AssertionError("replanning lost completed stops");
+            log = new ExpeditionLog(temp);
+            trip = log.trip("world");
+            if (trip.visited.size() != 1 || !trip.excludedHeads().equals(Set.of(first)))
+                throw new AssertionError("restart or replanning lost completed stops or heads");
+            if (!log.trip("other").excludedHeads().isEmpty())
+                throw new AssertionError("head history leaked across worlds");
+            trip.plan(balanced,start,true);
+            if (!trip.excludedHeads().isEmpty()) throw new AssertionError("explicit revisit should allow old heads");
+            trip.recordHead(second);
+            log.save();
+            log = new ExpeditionLog(temp);
+            trip = log.trip("world");
+            if (!trip.excludedHeads().equals(Set.of(second)))
+                throw new AssertionError("restart lost current revisit progress");
+            trip.plan(balanced,start,false);
+            log.save();
+            if (!new ExpeditionLog(temp).trip("world").excludedHeads().equals(Set.of(first,second)))
+                throw new AssertionError("revisit erased history or merged different heights");
+            System.out.println("Dragon head history migration, restart, isolation and revisit passed");
+            checkShipQueue(temp);
+            checkDataManagement(temp);
         } finally { Files.deleteIfExists(journal); Files.deleteIfExists(file); Files.deleteIfExists(temp); }
+    }
+
+    private static void checkDataManagement(Path temp) throws Exception {
+        var log = new ExpeditionLog(temp);
+        var trip = log.trip("manage");
+        var first = new ShipRoute.Point(1,80,2);
+        var second = new ShipRoute.Point(30,90,40);
+        var box = new ExpeditionLog.Placed("CARGO",3,80,4,"minecraft:shulker_box",1,"cargo");
+        trip.plan(List.of(first,second),first,true);
+        trip.advanceIfEmpty();
+        trip.recordHead(first);
+        trip.enqueue(List.of(second));
+        trip.selectHead(first);
+        trip.placed = box;
+        log.trip("neighbor").recordHead(second);
+        log.save();
+
+        log.clear("manage",ExpeditionLog.Clear.STOPS);
+        log = new ExpeditionLog(temp);
+        trip = log.trip("manage");
+        if (!trip.visited.isEmpty() || trip.next!=1 || !trip.completedHeads.contains(first))
+            throw new AssertionError("legacy migration restored cleared history or changed progress");
+        trip = log.clear("manage",ExpeditionLog.Clear.HEADS);
+        if (!trip.completedHeads.isEmpty() || !trip.excludedHeads().isEmpty() || !second.equals(trip.activeHead))
+            throw new AssertionError("head reset must clear both histories and keep the queue");
+        trip = log.clear("manage",ExpeditionLog.Clear.QUEUE);
+        if (!trip.pendingHeads.isEmpty() || trip.activeHead!=null || trip.next!=1)
+            throw new AssertionError("queue reset changed progress or kept the lock");
+        trip.recordHead(first);
+        trip.enqueue(List.of(second));
+        trip.selectHead(first);
+        log.clear("manage",ExpeditionLog.Clear.ROUTE);
+        log = new ExpeditionLog(temp);
+        trip = log.trip("manage");
+        if (!trip.route.isEmpty() || trip.next!=0 || trip.origin!=null || trip.activeHead!=null
+                || !trip.pendingHeads.isEmpty() || !trip.completedHeads.contains(first) || !box.equals(trip.placed))
+            throw new AssertionError("route reset must keep history and container recovery");
+        log.clear("manage",ExpeditionLog.Clear.ALL);
+        log = new ExpeditionLog(temp);
+        trip = log.trip("manage");
+        if (trip.placed!=null || !trip.completedHeads.isEmpty() || !log.trip("neighbor").completedHeads.contains(second))
+            throw new AssertionError("full reset must only remove the selected world");
+        var unavailable = new ExpeditionLog(temp.resolve("missing-directory"));
+        unavailable.trip("manage").recordHead(first);
+        try {
+            unavailable.clear("manage",ExpeditionLog.Clear.HEADS);
+            throw new AssertionError("save in missing directory unexpectedly succeeded");
+        } catch (java.io.IOException expected) {
+            if (!unavailable.trip("manage").completedHeads.contains(first))
+                throw new AssertionError("failed save changed cached history");
+        }
+        System.out.println("Scoped data clearing, recovery preservation and reload passed");
+    }
+
+    private static void checkShipQueue(Path temp) throws Exception {
+        var log = new ExpeditionLog(temp);
+        var trip = log.trip("queue");
+        var stop = new ShipRoute.Point(0,80,0);
+        var first = new ShipRoute.Point(5,80,0);
+        var far = new ShipRoute.Point(-60,80,0);
+        var near = new ShipRoute.Point(12,80,0);
+        trip.plan(List.of(stop),stop,false);
+        trip.enqueue(List.of(far,first,first));
+        if (!first.equals(trip.selectHead(stop))) throw new AssertionError("first ship should follow waypoint");
+        trip.enqueue(List.of(near));
+        if (!first.equals(trip.selectHead(near)) || trip.pendingHeads.size()!=3)
+            throw new AssertionError("new discovery switched target or duplicated a ship");
+        log.save();
+        log = new ExpeditionLog(temp);
+        trip = log.trip("queue");
+        if (!first.equals(trip.activeHead) || trip.pendingHeads.size()!=3 || !log.trip("other").pendingHeads.isEmpty())
+            throw new AssertionError("queue or lock did not survive restart in the correct world");
+        trip.recordHead(first);
+        if (trip.enqueue(List.of(first,near)) || trip.advanceIfEmpty() || !near.equals(trip.selectHead(first)))
+            throw new AssertionError("skipping one ship must preserve the waypoint and choose the nearest remaining ship");
+        trip.recordHead(near);
+        log.save();
+        trip = new ExpeditionLog(temp).trip("queue");
+        if (!far.equals(trip.selectHead(near)) || trip.next!=0 || !trip.visited.isEmpty())
+            throw new AssertionError("lost remaining ship or advanced waypoint early");
+        trip.recordHead(far);
+        if (!trip.advanceIfEmpty() || trip.next!=1 || !trip.visited.contains(stop.column()))
+            throw new AssertionError("last ship must finish the waypoint");
+        trip.plan(List.of(stop),stop,true);
+        trip.enqueue(List.of(first,far));
+        trip.selectHead(stop);
+        trip.plan(List.of(stop),stop,false);
+        if (trip.activeHead!=null || !trip.pendingHeads.isEmpty() || trip.enqueue(List.of(first,far)))
+            throw new AssertionError("new route inherited stale queue or lost history");
+        System.out.println("Ship queue ordering, locking, restart, deduplication and waypoint completion passed");
     }
 
     private static void checkContainerFooting() {

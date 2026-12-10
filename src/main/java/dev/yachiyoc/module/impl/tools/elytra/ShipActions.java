@@ -25,6 +25,7 @@ import java.util.Set;
 import java.util.Map;
 import java.util.HashMap;
 import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
 import java.util.function.Predicate;
 
@@ -95,17 +96,22 @@ final class ShipActions {
             existingDrops.put(drop.getUuid(),drop.getStack().getCount());
     }
 
+    ItemEntity newDrop(BlockPos origin, Predicate<ItemStack> matches) {
+        ItemEntity nearest = null;
+        double best = Double.MAX_VALUE;
+        for (ItemEntity drop : mc.world.getEntitiesByClass(ItemEntity.class,new Box(origin).expand(32),
+                e -> e.isAlive() && e.getStack().getCount() > existingDrops.getOrDefault(e.getUuid(),0)
+                        && matches.test(e.getStack()))) {
+            double distance = drop.squaredDistanceTo(origin.toCenterPos());
+            if (distance < best) { nearest = drop; best = distance; }
+        }
+        return nearest;
+    }
+
     boolean pickUp(BlockPos origin, Predicate<ItemStack> matches) {
         if (pickupEntity == null || !pickupEntity.isAlive() || !matches.test(pickupEntity.getStack())) {
             stopPickup();
-            ItemEntity nearest = null;
-            double best = Double.MAX_VALUE;
-            for (ItemEntity drop : mc.world.getEntitiesByClass(ItemEntity.class,new Box(origin).expand(32),
-                    e -> e.isAlive() && e.getStack().getCount() > existingDrops.getOrDefault(e.getUuid(),0)
-                            && matches.test(e.getStack()))) {
-                double distance = drop.squaredDistanceTo(origin.toCenterPos());
-                if (distance < best) { nearest = drop; best = distance; }
-            }
+            ItemEntity nearest = newDrop(origin,matches);
             if (nearest == null) return false;
             stopWalking();
             pickupEntity = nearest;
@@ -259,10 +265,21 @@ final class ShipActions {
         return y < mc.world.getBottomY() ? null : new BlockPos(x, y, z);
     }
 
-    BlockPos shipHead(BlockPos waypoint, Set<BlockPos> visited) {
-        int radius = 84;
-        double nearest = Double.POSITIVE_INFINITY;
-        BlockPos best = null;
+    static BlockPos treasureRoom(BlockPos head, BlockState state) {
+        return state.isOf(Blocks.DRAGON_WALL_HEAD)
+                ? head.offset(state.get(WallSkullBlock.FACING).getOpposite(),7).down(3) : head;
+    }
+
+    // Outside the waypoint search, avoid diverting to decorative heads unrelated to a ship.
+    private boolean shipStructure(BlockPos head, BlockState state) {
+        if (!state.isOf(Blocks.DRAGON_WALL_HEAD)) return hull(head.down());
+        var mount = head.offset(state.get(WallSkullBlock.FACING).getOpposite());
+        var ridge = treasureRoom(head,state).up(5);
+        return hull(mount) || hull(ridge);
+    }
+
+    List<ShipRoute.Point> shipHeads(BlockPos waypoint, int radius, boolean requireShip) {
+        var found = new ArrayList<ShipRoute.Point>();
         for (int cx = (waypoint.getX()-radius)>>4; cx <= (waypoint.getX()+radius)>>4; cx++) {
             for (int cz = (waypoint.getZ()-radius)>>4; cz <= (waypoint.getZ()+radius)>>4; cz++) {
                 var chunk = mc.world.getChunkManager().getChunk(cx, cz, ChunkStatus.FULL, false);
@@ -273,16 +290,17 @@ final class ShipActions {
                     if (data.isEmpty() || !data.hasAny(ShipActions::isDragonHead)) continue;
                     int bottom = (section + mc.world.getBottomSectionCoord()) << 4;
                     for (int y = 0; y < 16; y++) for (int z = 0; z < 16; z++) for (int x = 0; x < 16; x++) {
-                        if (!isDragonHead(data.getBlockState(x,y,z))) continue;
+                        var state = data.getBlockState(x,y,z);
+                        if (!isDragonHead(state)) continue;
                         BlockPos pos = new BlockPos((cx<<4)+x, bottom+y, (cz<<4)+z);
                         if (Math.abs(pos.getX()-waypoint.getX()) > radius || Math.abs(pos.getZ()-waypoint.getZ()) > radius) continue;
-                        double distance = pos.getSquaredDistance(waypoint);
-                        if (distance < nearest && !visited.contains(pos)) { nearest = distance; best = pos; }
+                        if (!requireShip || shipStructure(pos,state))
+                            found.add(new ShipRoute.Point(pos.getX(),pos.getY(),pos.getZ()));
                     }
                 }
             }
         }
-        return best;
+        return found;
     }
 
     static boolean isDragonHead(BlockState state) {
@@ -319,19 +337,6 @@ final class ShipActions {
 
     boolean blockedAbove(BlockPos landing) {
         return ShipLanding.blocked(landing, mc.world::isAir);
-    }
-
-    BlockPos bowStand(BlockPos head,BlockPos mount,Set<BlockPos> tried) {
-        BlockPos best = null;
-        double score = Double.POSITIVE_INFINITY;
-        for (BlockPos at : BlockPos.iterate(mount.add(-2,-1,-2),mount.add(2,4,2))) {
-            if (tried.contains(at) || at.down().equals(head) || !clearSpace(at)) continue;
-            int dx = at.getX()-head.getX(), dz = at.getZ()-head.getZ();
-            // An adjacent high ledge permits a short drop onto the skull even when the mount is walled off.
-            double cost = 20*(dx*dx+dz*dz) + Math.abs(at.getY()-mount.getY()) + 0.1*at.getSquaredDistance(mount);
-            if (cost < score) { score = cost; best = at.toImmutable(); }
-        }
-        return best;
     }
 
     BlockPos landingSite() {
