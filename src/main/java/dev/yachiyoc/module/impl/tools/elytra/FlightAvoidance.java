@@ -19,12 +19,20 @@ final class FlightAvoidance {
     private final Predicate<Box> clear;
     private Course detour;
     private int clearTicks;
+    private final FlightRoute route;
+    private final FlightPreview.Trace trial = new FlightPreview.Trace();
 
-    FlightAvoidance(Predicate<Box> clear) { this.clear = clear; }
+    FlightAvoidance(Predicate<Box> clear) { this(clear,p -> true); }
+
+    FlightAvoidance(Predicate<Box> clear, Predicate<Vec3d> loaded) {
+        this.clear = clear;
+        route = new FlightRoute(clear,loaded);
+    }
 
     void reset() {
         detour = null;
         clearTicks = 0;
+        route.reset();
     }
 
     Course steer(Motion motion, Course direct, Landing landing) {
@@ -32,10 +40,29 @@ final class FlightAvoidance {
     }
 
     Course steer(Motion motion, Course direct, Landing landing, FlightPreview preview) {
+        return steer(motion,direct,landing,preview,null);
+    }
+
+    Course steer(Motion motion, Course direct, Landing landing, FlightPreview preview, Vec3d destination) {
         if (preview != null) preview.clear();
-        boolean directClear = clearance(motion, direct, landing, true, preview == null ? null : preview.forward) == LOOKAHEAD;
-        if (directClear && (detour == null || landing != null)) {
-            reset();
+        int available = clearance(motion,direct,landing,null,preview == null ? null : preview.forward);
+        boolean directClear = available == LOOKAHEAD;
+        if (landing != null) {
+            detour = null;
+            if (directClear) {
+                if (route.active()) route.reset();
+                return direct;
+            }
+            return correctLanding(motion,direct,landing,available,preview);
+        }
+        if (destination != null && (!directClear || route.active())) {
+            Vec3d waypoint = route.update(motion.body,destination,directClear,preview);
+            if (waypoint != null) {
+                Course guided = guide(motion,direct,waypoint,preview,true);
+                if (guided != null) { detour = null; return guided; }
+            }
+        }
+        if (directClear && detour == null) {
             return direct;
         }
         clearTicks = directClear ? clearTicks + 1 : 0;
@@ -43,7 +70,7 @@ final class FlightAvoidance {
             detour = null;
             return direct;
         }
-        if (detour != null && clearance(motion, detour, landing, false, preview == null ? null : preview.candidate) == LOOKAHEAD) {
+        if (detour != null && clearance(motion, detour, null, null, preview == null ? null : preview.candidate) == LOOKAHEAD) {
             if (preview != null) preview.selectCandidate(!detour.equals(direct));
             return detour;
         }
@@ -61,7 +88,7 @@ final class FlightAvoidance {
         // In a tight passage keep steering along the longest visible exit and recheck next tick.
         int bestTicks = -1;
         for (Course option : options) {
-            int ticks = clearance(motion, option, landing, false, preview == null ? null : preview.candidate);
+            int ticks = clearance(motion, option, null, null, preview == null ? null : preview.candidate);
             if (ticks == LOOKAHEAD || !option.boost && ticks > bestTicks) {
                 if (preview != null) preview.selectCandidate(!option.equals(direct));
                 bestTicks = ticks;
@@ -72,16 +99,88 @@ final class FlightAvoidance {
         return detour;
     }
 
-    private int clearance(Motion motion, Course course, Landing landing, boolean followLock, FlightPreview.Trace path) {
+    private record Correction(float yaw, float pitch, int duration, int delay) {
+        Course apply(Course lock) {
+            return new Course(lock.yaw+yaw,Math.max(-90,Math.min(90,lock.pitch+pitch)),lock.boost);
+        }
+    }
+
+    private Course correctLanding(Motion m, Course direct, Landing landing, int available, FlightPreview preview) {
+        // Score a short correction AND the subsequent return to the moving eye-height lock.
+        // If every option collides, keep the lock unless a turn actually buys time.
+        Correction best = null;
+        int longest = available;
+        double cost = Double.POSITIVE_INFINITY;
+        for (int angle : new int[]{1,2,3,5,8,12,18,25,35,50,75,105,150,180}) {
+            for (int duration : new int[]{1,3,5}) {
+                if (duration > available+1 && duration != 1) break;
+                for (int axis=0;axis<(angle<=50 ? 4 : 2);axis++) {
+                    int signed = axis%2==0 ? angle : -angle;
+                    Correction c = new Correction(axis<2 ? signed : 0,axis>=2 ? signed : 0,duration,0);
+                    int ticks = clearance(m,direct,landing,c,trial);
+                    if (ticks < longest || ticks == available) continue;
+                    double farthest = 0, end = 0;
+                    for (Vec3d p : trial.points) {
+                        end = Math.hypot(p.x-landing.floor.x,p.z-landing.floor.z);
+                        farthest = Math.max(farthest,end);
+                    }
+                    double score = angle*(1+.18*(duration-1)) + 2*farthest + end;
+                    if (ticks>longest || score<cost) { best=c; longest=ticks; cost=score; }
+                }
+            }
+            if (longest==LOOKAHEAD) break;
+        }
+        if (longest<LOOKAHEAD) {
+            // Only leave the lock for a larger obstacle when short corrections cannot clear it.
+            Vec3d goal=landing.floor.add(0,landing.low || landing.offset==0 ? 2 : landing.offset,0);
+            Vec3d waypoint=route.update(m.body,goal,false,preview,true);
+            if (waypoint!=null) {
+                Course guided=guide(m,direct,waypoint,preview,!landing.low);
+                if (guided!=null) return guided;
+            }
+        } else if (route.active()) route.reset();
+        if (best==null) return direct;
+        // Only postpone a distant correction if simulation confirms we can still turn next tick.
+        if (available>=15 && longest==LOOKAHEAD && clearance(m,direct,landing,
+                new Correction(best.yaw,best.pitch,best.duration,1),null)==LOOKAHEAD) return direct;
+        if (preview!=null) clearance(m,direct,landing,best,preview.detour);
+        return best.apply(direct);
+    }
+
+    private Course guide(Motion m, Course direct, Vec3d waypoint, FlightPreview preview, boolean allowBoost) {
+        Vec3d delta = waypoint.subtract(m.body.getCenter());
+        float yaw = (float)Math.toDegrees(Math.atan2(-delta.x,delta.z));
+        float pitch = (float)-Math.toDegrees(Math.atan2(delta.y,delta.horizontalLength()));
+        Course best = null;
+        double score = Double.POSITIVE_INFINITY;
+        for (int turn : new int[]{0,25,-25,55,-55,90,-90}) {
+            for (float tilt : new float[]{pitch,direct.pitch,0,-35}) {
+                for (int power=0;power<=(allowBoost && m.rocketAvailable ? 1 : 0);power++) {
+                    Course c = new Course(yaw+turn,tilt,power==1);
+                    if (clearance(m,c,null,null,trial)!=LOOKAHEAD) continue;
+                    double nearest = Double.POSITIVE_INFINITY;
+                    for (Vec3d p : trial.points) nearest = Math.min(nearest,p.distanceTo(waypoint));
+                    double value = nearest + .2*trial.points.get(10).distanceTo(waypoint)
+                            + .01*Math.abs(turn) + (c.boost && !direct.boost ? .5 : 0);
+                    if (value<score) { score=value; best=c; }
+                }
+            }
+        }
+        if (best!=null && preview!=null && !best.equals(direct)) clearance(m,best,null,null,preview.detour);
+        return best;
+    }
+
+    private int clearance(Motion motion, Course course, Landing landing, Correction correction, FlightPreview.Trace path) {
         boolean powered = motion.rocketActive || course.boost && motion.rocketAvailable;
         // A rocket can expire or arrive late. Check the immediate unpowered turn as well.
         int coastTicks = powered ? 6 : LOOKAHEAD;
-        int coast = trace(motion, course, landing, followLock, coastTicks, false, path);
+        int coast = trace(motion, course, landing, correction, coastTicks, false, path);
         if (!powered || coast < coastTicks) return coast;
-        return trace(motion, course, landing, followLock, LOOKAHEAD, true, path);
+        return trace(motion, course, landing, correction, LOOKAHEAD, true, path);
     }
 
-    private int trace(Motion motion, Course course, Landing landing, boolean followLock, int ticks, boolean powered, FlightPreview.Trace path) {
+    private int trace(Motion motion, Course course, Landing landing, Correction correction, int ticks, boolean powered, FlightPreview.Trace path) {
+        if (correction!=null && correction.delay==0) course = correction.apply(course);
         Vec3d look = Vec3d.fromPolar(course.pitch, course.yaw);
         Vec3d forward = Vec3d.fromPolar(0, course.yaw);
         Vec3d boosted = look.multiply(1.7);
@@ -92,8 +191,8 @@ final class FlightAvoidance {
         if (path != null) path.start(body.getCenter());
         for (int tick = 0; tick < ticks; tick++) {
             // Tick zero already has the real controller's angles. Replay descend()/face()
-            // from the simulated eyes thereafter. Detours deliberately hold their own heading.
-            if (tick > 0 && followLock && landing != null) {
+            // from the simulated eyes thereafter, including the return after a short correction.
+            if (tick > 0 && landing != null) {
                 Vec3d center = body.getCenter();
                 double eyeY = body.minY + landing.eyeHeight;
                 double dx = landing.floor.x-center.x, dz = landing.floor.z-center.z;
@@ -102,6 +201,10 @@ final class FlightAvoidance {
                 double dy = low || landing.offset == 0 ? 0 : landing.floor.y+landing.offset-eyeY;
                 float yaw = (float)Math.toDegrees(Math.atan2(-dx,dz));
                 float pitch = (float)-Math.toDegrees(Math.atan2(dy,Math.sqrt(dx*dx+dz*dz)));
+                if (correction!=null && tick>=correction.delay && tick<correction.delay+correction.duration) {
+                    yaw += correction.yaw;
+                    pitch = Math.max(-90,Math.min(90,pitch+correction.pitch));
+                }
                 look = Vec3d.fromPolar(pitch,yaw);
                 forward = Vec3d.fromPolar(0,yaw);
                 lift = look.horizontalLengthSquared();
@@ -125,6 +228,18 @@ final class FlightAvoidance {
                 swept = swept.withMinY(Math.max(landing.floor.y, swept.minY));
             }
             boolean open = clear.test(swept);
+            if (!open && landing!=null && low) {
+                // The cruise margin and a diagonal union can both clip a nearby corner even
+                // when the actual gliding body passes it. Check shorter sweeps before turning.
+                Vec3d step=next.getCenter().subtract(body.getCenter()).multiply(.25);
+                Box previous=body;
+                open=true;
+                for (int i=1;i<=4;i++) {
+                    Box part=i==4 ? next : body.offset(step.multiply(i));
+                    if (!clear.test(previous.union(part))) { open=false; break; }
+                    previous=part;
+                }
+            }
             if (path != null) path.step(next.getCenter(), open);
             if (!open) return tick;
             if (touchdown) return ticks;

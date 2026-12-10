@@ -23,10 +23,12 @@ final class FlightPreview {
     }
 
     final Trace forward = new Trace();
+    final List<Vec3d> route = new ArrayList<>();
     Trace detour = new Trace();
     Trace candidate = new Trace();
 
     void clear() {
+        route.clear();
         forward.points.clear();
         detour.points.clear();
     }

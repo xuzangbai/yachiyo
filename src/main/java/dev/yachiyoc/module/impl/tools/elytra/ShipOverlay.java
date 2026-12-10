@@ -29,6 +29,8 @@ final class ShipOverlay {
             if (trip != null && trip.route != null && !trip.route.isEmpty()) drawRoute(client,trip);
             if (landing != null) drawLanding(landing,lock);
             if (flight != null) {
+                for (int i=1;i<flight.route.size();i++)
+                    render.line(flight.route.get(i-1),flight.route.get(i),0xFFCA90FF,2);
                 drawFlightPath(flight.forward, PREDICTED, 2);
                 drawFlightPath(flight.detour, DETOUR, 3);
             }

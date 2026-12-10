@@ -78,7 +78,10 @@ public final class AutoElytra extends Module {
     private float plannedCruisePitch;
     private ShipWalker walker;
     private ShipTakeoff departure;
-    private final FlightAvoidance flightAvoidance = new FlightAvoidance(this::flightSpaceClear);
+    private final Map<Long,List<Box>> flightTiles = new HashMap<>();
+    private int flightQueries;
+    private final FlightAvoidance flightAvoidance = new FlightAvoidance(this::predictedSpaceClear,
+            p -> world.getChunkManager().isChunkLoaded(MathHelper.floor(p.x)>>4,MathHelper.floor(p.z)>>4));
     private boolean takeoffJump;
     private Block supportBlock;
     private BlockPos cutColumn, cutting, liftAnchor, bowApproach, climbStep;
@@ -474,6 +477,39 @@ public final class AutoElytra extends Module {
                         MathHelper.floor(box.maxX), MathHelper.floor(box.maxZ))
                 && !world.getBlockCollisions(mc.player, box).iterator().hasNext();
     }
+
+    private boolean ignoreLandingShape(Box bounds) {
+        if (phase!=Phase.LAND || !approachLow || !atShip || landingAtBow || aft==null
+                || !land.equals(deck) || !deck.equals(head.offset(aft,7).up(3))) return false;
+        BlockPos p=BlockPos.ofFloored(bounds.getCenter());
+        return ShipLanding.mast(deck,aft,p,world.getBlockState(p));
+    }
+
+    private boolean predictedSpaceClear(Box box) {
+        if (!world.isRegionLoaded(MathHelper.floor(box.minX),MathHelper.floor(box.minZ),
+                MathHelper.floor(box.maxX),MathHelper.floor(box.maxZ))) return false;
+        // Straight flight usually needs just one trace. Cache nearby shapes only for repeated
+        // candidate checks, and never carry geometry or the mast exception across ticks.
+        if (++flightQueries<=36) {
+            for (var shape:world.getBlockCollisions(mc.player,box))
+                if (!ignoreLandingShape(shape.getBoundingBox())) return false;
+            return true;
+        }
+        for (int x=MathHelper.floor(box.minX)&~3;x<box.maxX;x+=4)
+            for (int y=MathHelper.floor(box.minY)&~3;y<box.maxY;y+=4)
+                for (int z=MathHelper.floor(box.minZ)&~3;z<box.maxZ;z+=4) {
+                    long key=BlockPos.asLong(x,y,z);
+                    List<Box> shapes=flightTiles.get(key);
+                    if (shapes==null) {
+                        shapes=new ArrayList<>();
+                        for (var shape:world.getBlockCollisions(mc.player,new Box(x,y,z,x+4,y+4,z+4)))
+                            if (!ignoreLandingShape(shape.getBoundingBox())) shapes.addAll(shape.getBoundingBoxes());
+                        flightTiles.put(key,shapes);
+                    }
+                    for (Box obstacle:shapes) if (box.intersects(obstacle)) return false;
+                }
+        return true;
+    }
     private void releaseJump() {
         if (takeoffJump) mc.options.jumpKey.setPressed(false);
         takeoffJump = false;
@@ -518,6 +554,8 @@ public final class AutoElytra extends Module {
     }
 
     private void steerFlight(boolean boost) {
+        flightTiles.clear();
+        flightQueries=0;
         var player = mc.player;
         if (phase == Phase.CRUISE) plannedCruisePitch = player.getPitch();
         var direct = new FlightAvoidance.Course(player.getYaw(), player.getPitch(), boost);
@@ -525,7 +563,8 @@ public final class AutoElytra extends Module {
                 a.rocketActive(), a.rocketAvailable(rocketInterval.get()));
         var landing = phase == Phase.LAND ? new FlightAvoidance.Landing(land.toBottomCenterPos(),
                 approachOffset, approachLow, player.getEyeY()-player.getBoundingBox().minY) : null;
-        var course = flightAvoidance.steer(motion, direct, landing, showFlightPaths.get() ? flightPreview : null);
+        var course = flightAvoidance.steer(motion,direct,landing,showFlightPaths.get() ? flightPreview : null,
+                phase == Phase.CRUISE ? target().toCenterPos() : null);
         player.setYaw(course.yaw());
         player.setPitch(course.pitch());
         if (course.boost()) a.boost(rocketInterval.get());

@@ -29,9 +29,19 @@ public final class ShipPathfinderTest {
                 var p = new BlockPos(pos.getInt(0,0),pos.getInt(1,0),pos.getInt(2,0));
                 var state = NbtHelper.toBlockState(Registries.BLOCK,palette.getCompoundOrEmpty(block.getInt("state",0)));
                 blocks.put(p,state.getCollisionShape(EmptyBlockView.INSTANCE,p).getBoundingBoxes());
+                boolean mast = ShipLanding.mast(new BlockPos(6,11,7),Direction.SOUTH,p,state);
+                assert mast == (!state.isAir() && p.getY()>=11 && p.getZ()>=12 && p.getZ()<=16)
+                        : "Unexpected mast classification at "+p+" "+state;
             }
         }
         var skull = blocks.get(new BlockPos(6,8,0)).getFirst();
+        for (Direction aft:Direction.Type.HORIZONTAL) {
+            BlockPos roof=new BlockPos(25,88,-12), mast=roof.offset(aft,7);
+            var pillar=net.minecraft.block.Blocks.PURPUR_PILLAR.getDefaultState();
+            assert ShipLanding.mast(roof,aft,mast.up(6),pillar);
+            assert !ShipLanding.mast(roof,aft,mast.up(6),net.minecraft.block.Blocks.STONE.getDefaultState());
+            assert !ShipLanding.mast(roof,aft,mast.up(6).offset(aft.rotateYClockwise()),pillar);
+        }
         var target = new Vec3d(6.5,8+skull.maxY,skull.getCenter().z-.22);
         var mount = new BlockPos(6,8,1);
         var deck = new Vec3d(6.5,11,7.5);
@@ -126,6 +136,8 @@ public final class ShipPathfinderTest {
         flyPastTower(false);
         flyPastTower(true);
         checkLandingPrediction();
+        checkCruiseRoute();
+        checkSmallCorrection();
 
         var body = new Box(-.3, 102, -.3, .3, 102.6, .3);
         var motion = new FlightAvoidance.Motion(body, new Vec3d(0, -.45, 1.2), .08, false, false);
@@ -196,6 +208,69 @@ public final class ShipPathfinderTest {
         assert low;
     }
 
+    private static void checkSmallCorrection() {
+        Box body = new Box(-.3,116,-.3,.3,116.6,.3);
+        var motion = new FlightAvoidance.Motion(body,new Vec3d(0,0,1),.08,false,false);
+        var direct = new FlightAvoidance.Course(0,0,false);
+        var landing = new FlightAvoidance.Landing(new Vec3d(0,100,7),20,true,.4);
+        Box margin = new Box(.46,110,7,1,120,8);
+        assert new FlightAvoidance(b -> !margin.intersects(b)).steer(motion,direct,landing).equals(direct)
+                : "Cruise padding alone should not steer a locked descent";
+        Box edge = new Box(.29,110,4,1,120,5);
+        var planner = new FlightAvoidance(b -> !edge.intersects(b));
+        var preview = new FlightPreview();
+        var corrected = planner.steer(motion,direct,landing,preview);
+        assert preview.forward.blocked && !preview.detour.blocked && !preview.detour.points.isEmpty();
+        assert Math.abs(corrected.yaw())<=8 && !corrected.boost() : "Oversteered at a grazing obstacle: "+corrected;
+        assert preview.detour.points.getLast().z<preview.detour.points.get(17).z : "Did not simulate relocking";
+    }
+
+    private static void checkCruiseRoute() {
+        // The only exit is behind the player. The top and bottom are closed.
+        Box body = new Box(-.3,100,-.3,.3,100.6,.3);
+        Vec3d target = new Vec3d(0,100,96);
+        var walls = List.of(new Box(-22,0,12,22,200,15),new Box(-22,0,-36,-19,200,12),
+                new Box(19,0,-36,22,200,12));
+        var route = new FlightRoute(b -> b.minY>98 && b.maxY<103 && walls.stream().noneMatch(b::intersects),p -> true);
+        var preview = new FlightPreview();
+        Vec3d exit = null;
+        for (int i=0;i<60 && exit==null;i++) exit=route.update(body,target,false,preview);
+        assert exit!=null && exit.z<0 && preview.route.stream().anyMatch(p -> p.z < -36)
+                : "Did not search back through the opening: "+preview.route;
+        assert preview.route.getLast().z==96;
+        for (int i=1;i<preview.route.size();i++) {
+            Vec3d a=preview.route.get(i-1), b=preview.route.get(i);
+            for (Box wall:walls) assert wall.expand(.3).raycast(a,b).isEmpty();
+        }
+        var frontier = new FlightRoute(b -> b.maxZ<48 && !walls.getFirst().intersects(b),p -> p.z<48);
+        preview.clear();
+        Vec3d turn=null;
+        for (int i=0;i<50 && turn==null;i++) turn=frontier.update(body,target,false,preview);
+        assert turn!=null && preview.route.getLast().z<48 && preview.route.getLast().z>15;
+
+        // Exercise steering as well as the graph. A rocket can carry the player past a corner.
+        var planner = new FlightAvoidance(b -> b.minY>90 && b.maxY<110 && walls.stream().noneMatch(b::intersects));
+        Vec3d velocity=new Vec3d(0,0,.4);
+        boolean left=false;
+        for (int tick=0;tick<280 && body.getCenter().z<85;tick++) {
+            Vec3d delta=target.subtract(body.getCenter());
+            float yaw=(float)Math.toDegrees(Math.atan2(-delta.x,delta.z));
+            var c=planner.steer(new FlightAvoidance.Motion(body,velocity,.08,true,false),
+                    new FlightAvoidance.Course(yaw,0,false),null,preview,target);
+            Vec3d look=Vec3d.fromPolar(c.pitch(),c.yaw());
+            velocity=FlightAvoidance.glide(velocity,Vec3d.fromPolar(0,c.yaw()),.08,
+                    look.horizontalLengthSquared(),Math.max(0,look.y));
+            Box next=body.offset(velocity);
+            Box swept=body.union(next);
+            assert walls.stream().noneMatch(swept::intersects) && swept.minY>90 && swept.maxY<110
+                    : "Hit enclosure at "+tick+" "+next+" "+preview.route;
+            body=next;
+            left |= body.getCenter().z < -36;
+            velocity=velocity.lerp(look.multiply(1.7),.5);
+        }
+        assert left && body.getCenter().z>=85 : "Failed to fly out of enclosure: "+body+" "+preview.route;
+    }
+
     private static void flyPastTower(boolean powered) {
         var towers = List.of(new Box(-6, 0, 24, 6, 175, 37), new Box(-17, 0, 51, -1, 175, 62));
         var planner = new FlightAvoidance(area -> towers.stream().noneMatch(area::intersects));
@@ -210,8 +285,8 @@ public final class ShipPathfinderTest {
             float yaw = (float)Math.toDegrees(Math.atan2(-to.x, to.z));
             var direct = new FlightAvoidance.Course(yaw, 0, powered);
             var motion = new FlightAvoidance.Motion(body, velocity, .08, powered, false);
-            var course = planner.steer(motion, direct, null, preview);
-            assert course.equals(withoutPreview.steer(motion, direct, null)) : "Rendering changed the selected course";
+            var course = planner.steer(motion, direct, null, preview,target);
+            assert course.equals(withoutPreview.steer(motion, direct, null,null,target)) : "Rendering changed the selected course";
             assert preview.forward.points.getFirst().equals(body.getCenter());
             assert preview.detour.points.isEmpty() == course.equals(direct);
             var selected = course.equals(direct) ? preview.forward : preview.detour;
