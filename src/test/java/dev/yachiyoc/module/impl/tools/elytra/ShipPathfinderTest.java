@@ -125,13 +125,14 @@ public final class ShipPathfinderTest {
     private static void checkCruiseAvoidance() {
         flyPastTower(false);
         flyPastTower(true);
+        checkLandingPrediction();
 
         var body = new Box(-.3, 102, -.3, .3, 102.6, .3);
         var motion = new FlightAvoidance.Motion(body, new Vec3d(0, -.45, 1.2), .08, false, false);
         var direct = new FlightAvoidance.Course(0, 20, false);
         var approach = new FlightAvoidance(area -> area.minY >= 100);
         // The landing surface is a valid destination. Seeing the same floor en route requires a turn.
-        var landing = new FlightAvoidance.Landing(new Vec3d(0, 100, 6), new Vec3d(0, 100, 6));
+        var landing = new FlightAvoidance.Landing(new Vec3d(0, 100, 6.5),20,true,.4);
         var preview = new FlightPreview();
         assert approach.steer(motion, direct, landing, preview).equals(direct) : "Avoided the intended touchdown";
         assert !preview.forward.blocked && preview.forward.points.size() < 29 && preview.detour.points.isEmpty();
@@ -141,6 +142,58 @@ public final class ShipPathfinderTest {
         var blind = new FlightAvoidance(area -> false);
         assert !blind.steer(motion, new FlightAvoidance.Course(0, -65, true), null).boost()
                 : "Fired a rocket without a clear escape";
+    }
+
+    private static void checkLandingPrediction() {
+        // Momentum carries the player past the lock. Turning back each tick brings the feet
+        // onto the target, whereas extrapolating the first heading would hit unrelated ground.
+        Box body = new Box(-.3,106.35,-.3,.3,106.95,.3);
+        var motion = new FlightAvoidance.Motion(body,new Vec3d(0,-.45,1.2),.08,false,false);
+        var direct = new FlightAvoidance.Course(0,0,false);
+        var landing = new FlightAvoidance.Landing(new Vec3d(0,100,1.1),20,true,.4);
+        var walls = new ArrayList<Box>();
+        var planner = new FlightAvoidance(b -> b.minY>=100 && walls.stream().noneMatch(b::intersects));
+        var preview = new FlightPreview();
+        assert planner.steer(motion,direct,landing,preview).equals(direct);
+        var points = preview.forward.points;
+        assert !preview.forward.blocked && points.size()>20 && points.get(10).z>4;
+        assert Math.abs(points.getLast().z-1.1)<.75 && Math.abs(points.getLast().y-100.3)<1e-6
+                : "Expected a return to the lock followed by touchdown";
+        walls.add(new Box(-.5,103,3,.5,107,3.5));
+        assert !planner.steer(motion,direct,landing,preview).equals(direct) && preview.forward.blocked
+                : "Crossing the lock must not hide a wall beyond it";
+        walls.clear();
+        assert planner.steer(motion,direct,landing,preview).equals(direct) && preview.detour.points.isEmpty()
+                : "Return control immediately when the tracked approach clears";
+
+        // Replay the live eye-height lock independently, including the high-to-low transition
+        // and rocket acceleration. Neither the short coast check nor preview may mutate the lock.
+        var floor = new BlockPos(0,100,10);
+        var high = new FlightAvoidance.Landing(floor.toBottomCenterPos(),20,false,.4);
+        Box simulated = body.offset(.5,15,0);
+        Vec3d velocity = new Vec3d(0,0,1.4);
+        var powered = new FlightAvoidance.Motion(simulated,velocity,.08,true,false);
+        boolean low = false;
+        for (int tick=0;tick<28;tick++) {
+            Vec3d eyes = simulated.getCenter().add(0,.1,0);
+            if (eyes.distanceTo(new Vec3d(.5,eyes.y,10.5))<=8 && eyes.y>=101 && eyes.y<=123) low = true;
+            Vec3d delta = ShipLanding.lock(floor,low ? 0 : 20,eyes.y).subtract(eyes);
+            float yaw = (float)Math.toDegrees(Math.atan2(-delta.x,delta.z));
+            float pitch = (float)-Math.toDegrees(Math.atan2(delta.y,delta.horizontalLength()));
+            if (tick==0) {
+                var initial = new FlightAvoidance.Course(yaw,pitch,false);
+                assert planner.steer(powered,initial,high,preview).equals(initial);
+                assert preview.forward.points.size()==29;
+            }
+            Vec3d look = Vec3d.fromPolar(pitch,yaw);
+            velocity = FlightAvoidance.glide(velocity,Vec3d.fromPolar(0,yaw),.08,
+                    look.horizontalLengthSquared(),Math.max(0,look.y));
+            simulated = simulated.offset(velocity);
+            assert preview.forward.points.get(tick+1).squaredDistanceTo(simulated.getCenter())<1e-10
+                    : "Landing prediction diverged at tick "+tick;
+            velocity = velocity.lerp(look.multiply(1.7),.5);
+        }
+        assert low;
     }
 
     private static void flyPastTower(boolean powered) {

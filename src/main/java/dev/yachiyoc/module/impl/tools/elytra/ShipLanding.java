@@ -6,6 +6,10 @@ import net.minecraft.util.math.Vec3d;
 import java.util.function.Predicate;
 
 final class ShipLanding {
+    static boolean enterLow(double horizontal, double eyeY, double floorY, double offset) {
+        return horizontal <= 8 && eyeY >= floorY+1 && (offset == 0 || eyeY <= floorY+offset+3);
+    }
+
     static boolean blocked(BlockPos landing, Predicate<BlockPos> air) {
         for (int dy = 0; dy <= 100; dy++) {
             if (!air.test(landing.up(dy))) return true;

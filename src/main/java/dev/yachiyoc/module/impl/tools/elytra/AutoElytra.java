@@ -523,7 +523,8 @@ public final class AutoElytra extends Module {
         var direct = new FlightAvoidance.Course(player.getYaw(), player.getPitch(), boost);
         var motion = new FlightAvoidance.Motion(player.getBoundingBox(), player.getVelocity(), player.getFinalGravity(),
                 a.rocketActive(), a.rocketAvailable(rocketInterval.get()));
-        var landing = phase == Phase.LAND ? new FlightAvoidance.Landing(approachPoint, land.toBottomCenterPos()) : null;
+        var landing = phase == Phase.LAND ? new FlightAvoidance.Landing(land.toBottomCenterPos(),
+                approachOffset, approachLow, player.getEyeY()-player.getBoundingBox().minY) : null;
         var course = flightAvoidance.steer(motion, direct, landing, showFlightPaths.get() ? flightPreview : null);
         player.setYaw(course.yaw());
         player.setPitch(course.pitch());
@@ -639,8 +640,7 @@ public final class AutoElytra extends Module {
             return;
         }
         groundTicks = 0;
-        if (horizontal(land) <= 8 && mc.player.getEyeY() >= land.getY()+1
-                && (approachOffset == 0 || mc.player.getEyeY() <= approachPoint.y+3)) approachLow = true;
+        if (ShipLanding.enterLow(horizontal(land),mc.player.getEyeY(),land.getY(),approachOffset)) approachLow = true;
         // Once over the site, lower the lock with the player to avoid climbing back to the approach height.
         approachPoint = ShipLanding.lock(land,approachLow ? 0 : approachOffset,mc.player.getEyeY());
         a.face(approachPoint);

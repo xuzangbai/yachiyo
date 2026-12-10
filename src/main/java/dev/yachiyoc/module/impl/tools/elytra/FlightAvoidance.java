@@ -14,7 +14,7 @@ final class FlightAvoidance {
 
     record Course(float yaw, float pitch, boolean boost) {}
     record Motion(Box body, Vec3d velocity, double gravity, boolean rocketActive, boolean rocketAvailable) {}
-    record Landing(Vec3d lock, Vec3d floor) {}
+    record Landing(Vec3d floor, double offset, boolean low, double eyeHeight) {}
 
     private final Predicate<Box> clear;
     private Course detour;
@@ -33,8 +33,8 @@ final class FlightAvoidance {
 
     Course steer(Motion motion, Course direct, Landing landing, FlightPreview preview) {
         if (preview != null) preview.clear();
-        boolean directClear = clearance(motion, direct, landing, preview == null ? null : preview.forward) == LOOKAHEAD;
-        if (directClear && (detour == null || landing != null && motion.body.squaredMagnitude(landing.lock) < 4)) {
+        boolean directClear = clearance(motion, direct, landing, true, preview == null ? null : preview.forward) == LOOKAHEAD;
+        if (directClear && (detour == null || landing != null)) {
             reset();
             return direct;
         }
@@ -43,7 +43,7 @@ final class FlightAvoidance {
             detour = null;
             return direct;
         }
-        if (detour != null && clearance(motion, detour, landing, preview == null ? null : preview.candidate) == LOOKAHEAD) {
+        if (detour != null && clearance(motion, detour, landing, false, preview == null ? null : preview.candidate) == LOOKAHEAD) {
             if (preview != null) preview.selectCandidate(!detour.equals(direct));
             return detour;
         }
@@ -61,7 +61,7 @@ final class FlightAvoidance {
         // In a tight passage keep steering along the longest visible exit and recheck next tick.
         int bestTicks = -1;
         for (Course option : options) {
-            int ticks = clearance(motion, option, landing, preview == null ? null : preview.candidate);
+            int ticks = clearance(motion, option, landing, false, preview == null ? null : preview.candidate);
             if (ticks == LOOKAHEAD || !option.boost && ticks > bestTicks) {
                 if (preview != null) preview.selectCandidate(!option.equals(direct));
                 bestTicks = ticks;
@@ -72,24 +72,41 @@ final class FlightAvoidance {
         return detour;
     }
 
-    private int clearance(Motion motion, Course course, Landing landing, FlightPreview.Trace path) {
+    private int clearance(Motion motion, Course course, Landing landing, boolean followLock, FlightPreview.Trace path) {
         boolean powered = motion.rocketActive || course.boost && motion.rocketAvailable;
         // A rocket can expire or arrive late. Check the immediate unpowered turn as well.
         int coastTicks = powered ? 6 : LOOKAHEAD;
-        int coast = trace(motion, course, landing, coastTicks, false, path);
+        int coast = trace(motion, course, landing, followLock, coastTicks, false, path);
         if (!powered || coast < coastTicks) return coast;
-        return trace(motion, course, landing, LOOKAHEAD, true, path);
+        return trace(motion, course, landing, followLock, LOOKAHEAD, true, path);
     }
 
-    private int trace(Motion motion, Course course, Landing landing, int ticks, boolean powered, FlightPreview.Trace path) {
+    private int trace(Motion motion, Course course, Landing landing, boolean followLock, int ticks, boolean powered, FlightPreview.Trace path) {
         Vec3d look = Vec3d.fromPolar(course.pitch, course.yaw);
         Vec3d forward = Vec3d.fromPolar(0, course.yaw);
         Vec3d boosted = look.multiply(1.7);
         double lift = look.horizontalLengthSquared();
         Vec3d velocity = motion.velocity;
         Box body = motion.body;
+        boolean low = landing != null && landing.low;
         if (path != null) path.start(body.getCenter());
         for (int tick = 0; tick < ticks; tick++) {
+            // Tick zero already has the real controller's angles. Replay descend()/face()
+            // from the simulated eyes thereafter. Detours deliberately hold their own heading.
+            if (tick > 0 && followLock && landing != null) {
+                Vec3d center = body.getCenter();
+                double eyeY = body.minY + landing.eyeHeight;
+                double dx = landing.floor.x-center.x, dz = landing.floor.z-center.z;
+                double distance = Math.hypot(dx,dz);
+                low |= ShipLanding.enterLow(distance,eyeY,landing.floor.y,landing.offset);
+                double dy = low || landing.offset == 0 ? 0 : landing.floor.y+landing.offset-eyeY;
+                float yaw = (float)Math.toDegrees(Math.atan2(-dx,dz));
+                float pitch = (float)-Math.toDegrees(Math.atan2(dy,Math.sqrt(dx*dx+dz*dz)));
+                look = Vec3d.fromPolar(pitch,yaw);
+                forward = Vec3d.fromPolar(0,yaw);
+                lift = look.horizontalLengthSquared();
+                if (powered) boosted = look.multiply(1.7);
+            }
             velocity = glide(velocity, forward, motion.gravity, lift, Math.max(0, look.y));
             Box next = body.offset(velocity);
             boolean touchdown = false;
@@ -110,7 +127,7 @@ final class FlightAvoidance {
             boolean open = clear.test(swept);
             if (path != null) path.step(next.getCenter(), open);
             if (!open) return tick;
-            if (touchdown || landing != null && segment.squaredMagnitude(landing.lock) < 0.25) return ticks;
+            if (touchdown) return ticks;
             body = next;
             if (powered) velocity = velocity.lerp(boosted, 0.5);
         }
