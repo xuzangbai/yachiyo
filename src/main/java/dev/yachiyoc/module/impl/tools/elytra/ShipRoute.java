@@ -1,5 +1,6 @@
 package dev.yachiyoc.module.impl.tools.elytra;
 
+import net.minecraft.util.math.Direction;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -10,6 +11,12 @@ final class ShipRoute {
     record Point(int x, int y, int z) {
         double distance(Point b) { return Math.hypot((double) x - b.x, (double) z - b.z); }
         long column() { return ((long)x << 32) | (z & 0xffffffffL); }
+    }
+
+    // XaeroExport uses the ship piece's bounding-box center. In the vanilla
+    // ship template this is 14 blocks aft and four blocks above the dragon head.
+    static Point shipCenter(Point head, Direction stern) {
+        return new Point(head.x()+14*stern.getOffsetX(),head.y()+4,head.z()+14*stern.getOffsetZ());
     }
 
     static List<Point> read(Path source) throws IOException {

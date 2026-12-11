@@ -2,6 +2,8 @@ package dev.yachiyoc.module.impl.tools.elytra;
 
 import com.google.gson.Gson;
 import com.google.gson.reflect.TypeToken;
+import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Direction;
 
 import java.io.IOException;
 import java.nio.file.*;
@@ -23,6 +25,9 @@ final class ExpeditionLog {
         Set<ShipRoute.Point> revisitHeads;
         Set<ShipRoute.Point> pendingHeads = new LinkedHashSet<>();
         ShipRoute.Point activeHead;
+        // Keep the orientation after the bow block has been collected or its chunk unloaded.
+        private Map<Long,Direction> sternDirections = new HashMap<>();
+        private transient Set<ShipRoute.Point> handledStops;
 
         void plan(List<ShipRoute.Point> points, ShipRoute.Point start, boolean revisit) {
             route = points;
@@ -31,6 +36,7 @@ final class ExpeditionLog {
             pendingHeads.clear();
             activeHead = null;
             revisitHeads = revisit ? new LinkedHashSet<>() : null;
+            handledStops = null;
         }
 
         Set<ShipRoute.Point> excludedHeads() {
@@ -38,10 +44,21 @@ final class ExpeditionLog {
         }
 
         void recordHead(ShipRoute.Point head) {
+            recordHead(head,null);
+        }
+
+        void recordHead(ShipRoute.Point head, Direction stern) {
             pendingHeads.remove(head);
             if (head.equals(activeHead)) activeHead = null;
             completedHeads.add(head);
             if (revisitHeads != null) revisitHeads.add(head);
+            if (stern != null) {
+                sternDirections.put(BlockPos.asLong(head.x(),head.y(),head.z()),stern);
+                var center=ShipRoute.shipCenter(head,stern);
+                if (route.contains(center)) visited.add(center.column());
+            }
+            if (route.contains(head)) visited.add(head.column());
+            handledStops = null;
         }
 
         boolean enqueue(Collection<ShipRoute.Point> found) {
@@ -64,7 +81,44 @@ final class ExpeditionLog {
             if (!pendingHeads.isEmpty() || activeHead != null) return false;
             visited.add(route.get(next).column());
             next++;
+            skipHandledStops();
             return true;
+        }
+
+        boolean skipHandledStops() {
+            if (activeHead!=null || !pendingHeads.isEmpty() || route==null || next<0 || next>=route.size()) return false;
+            if (handledStops==null) handledStops=handledWaypoints();
+            int before=next;
+            while (next<route.size() && handledStops.contains(route.get(next))) {
+                visited.add(route.get(next).column());
+                next++;
+            }
+            return next!=before;
+        }
+
+        private Set<ShipRoute.Point> handledWaypoints() {
+            var stops=new HashSet<>(route);
+            var handled=new HashSet<>(excludedHeads()); // A waypoint may mark the bow itself.
+            for (var head:excludedHeads()) {
+                Direction stern=sternDirections.get(BlockPos.asLong(head.x(),head.y(),head.z()));
+                var center=stern!=null ? ShipRoute.shipCenter(head,stern) : legacyCenter(head,stops);
+                if (center!=null) handled.add(center);
+            }
+            return handled;
+        }
+
+        private static ShipRoute.Point legacyCenter(ShipRoute.Point head, Set<ShipRoute.Point> stops) {
+            // Older journals have only bow positions. Do not guess between two
+            // waypoints that both fit a possible rotation of the vanilla ship.
+            ShipRoute.Point match=null;
+            for (Direction dir:Direction.Type.HORIZONTAL) {
+                var center=ShipRoute.shipCenter(head,dir);
+                if (stops.contains(center)) {
+                    if (match!=null) return null;
+                    match=center;
+                }
+            }
+            return match;
         }
     }
     private final Path file;
@@ -114,6 +168,7 @@ final class ExpeditionLog {
                 case HEADS -> {
                     updated.completedHeads.clear();
                     if (updated.revisitHeads != null) updated.revisitHeads.clear();
+                    updated.sternDirections.clear();
                 }
             }
             worlds.put(world,updated);

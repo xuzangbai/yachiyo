@@ -3,6 +3,7 @@ package dev.yachiyoc.module.impl.tools.elytra;
 import java.nio.file.*;
 import java.util.*;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Direction;
 
 public final class ShipRouteTest {
     public static void main(String[] args) throws Exception {
@@ -66,6 +67,7 @@ public final class ShipRouteTest {
                 throw new AssertionError("revisit erased history or merged different heights");
             System.out.println("Dragon head history migration, restart, isolation and revisit passed");
             checkShipQueue(temp);
+            checkCollectedWaypoints(temp);
             checkDataManagement(temp);
         } finally { Files.deleteIfExists(journal); Files.deleteIfExists(file); Files.deleteIfExists(temp); }
     }
@@ -158,6 +160,52 @@ public final class ShipRouteTest {
         if (trip.activeHead!=null || !trip.pendingHeads.isEmpty() || trip.enqueue(List.of(first,far)))
             throw new AssertionError("new route inherited stale queue or lost history");
         System.out.println("Ship queue ordering, locking, restart, deduplication and waypoint completion passed");
+    }
+
+    private static void checkCollectedWaypoints(Path temp) throws Exception {
+        var log = new ExpeditionLog(temp);
+        var trip = log.trip("direct");
+        var start = new ShipRoute.Point(10,100,-12);
+        var northBow = new ShipRoute.Point(-60,104,164);
+        var northCenter = new ShipRoute.Point(-60,108,150);
+        var eastBow = new ShipRoute.Point(-160,108,-85);
+        var eastCenter = new ShipRoute.Point(-146,112,-85);
+        var other = new ShipRoute.Point(eastCenter.x()+1,eastCenter.y(),eastCenter.z());
+        var stops = List.of(start,northCenter,other,eastCenter);
+        trip.plan(stops,start,false);
+        trip.enqueue(List.of(northBow,eastBow));
+        trip.recordHead(northBow,Direction.NORTH);
+        if (trip.advanceIfEmpty() || trip.next!=0) throw new AssertionError("Abandoned the remaining ship");
+        trip.recordHead(eastBow,Direction.EAST);
+        log.save();
+        trip = new ExpeditionLog(temp).trip("direct");
+        if (!trip.advanceIfEmpty() || trip.next!=2 || !trip.visited.contains(northCenter.column()))
+            throw new AssertionError("Flew back to the ship already collected at the next waypoint");
+        if (!trip.advanceIfEmpty() || trip.next!=stops.size() || !trip.visited.contains(eastCenter.column()))
+            throw new AssertionError("Failed to skip the nonconsecutive ship at the end of the route");
+        trip.plan(stops,start,true);
+        trip.advanceIfEmpty();
+        if (trip.next!=1) throw new AssertionError("Old ship history blocked an explicit revisit");
+        trip.recordHead(northBow,Direction.NORTH);
+        if (!trip.skipHandledStops() || trip.next!=2) throw new AssertionError("Lost progress inside this revisit");
+
+        var westCenter = new ShipRoute.Point(eastBow.x()-14,eastBow.y()+4,eastBow.z());
+        trip.plan(List.of(eastCenter,westCenter),start,false);
+        if (!trip.skipHandledStops() || trip.next!=1) throw new AssertionError("Ignored recorded ship orientation");
+
+        // An older journal has bow coordinates but no facing. Resolve only exact,
+        // unambiguous template matches; an adjacent ship or a different Y stays on the route.
+        trip = log.trip("old-queue");
+        trip.plan(List.of(start,northCenter,eastCenter,westCenter),start,false);
+        trip.recordHead(northBow);
+        trip.recordHead(eastBow);
+        if (!trip.advanceIfEmpty() || trip.next!=2) throw new AssertionError("Ambiguous legacy waypoint was skipped");
+        var above = new ShipRoute.Point(northCenter.x(),northCenter.y()+1,northCenter.z());
+        trip.plan(List.of(northBow,northCenter,above),start,false);
+        if (!trip.skipHandledStops() || trip.next!=2) throw new AssertionError("Incorrect bow or height matching");
+        trip=log.clear("old-queue",ExpeditionLog.Clear.HEADS);
+        trip.plan(List.of(northCenter),start,false);
+        if (trip.skipHandledStops()) throw new AssertionError("Cleared head history still suppressed a ship");
     }
 
     private static void checkContainerFooting() {

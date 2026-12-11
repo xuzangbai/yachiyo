@@ -8,29 +8,28 @@ import java.util.function.Predicate;
 final class ShipTakeoff {
     private static final int[] TURNS = {0, 30, -30, 60, -60, 90, -90, 120, -120, 150, -150, 180};
     private static final int LOOKAHEAD_TICKS = 18;
-    private static final double CLEARANCE_HEIGHT = 12;
+    private static final double LAUNCH_CLEARANCE = 12;
 
     record Course(float yaw, float pitch) {}
 
-    private final double launchY;
     private final Predicate<Box> clear;
     private Course course;
-    private Vec3d launchFrom;
+    private Box launchSite;
+    private boolean guidingLaunch;
     private boolean leftGround;
     private int failedJumps;
 
-    ShipTakeoff(double launchY, Predicate<Box> clear) {
-        this.launchY = launchY;
+    ShipTakeoff(Predicate<Box> clear) {
         this.clear = clear;
     }
 
-    Course launchCourse() { return launchFrom==null ? null : course; }
+    Course launchCourse() { return guidingLaunch ? course : null; }
 
     boolean landedBackThreeTimes(Box body, boolean grounded) {
-        if (launchFrom==null) return false;
-        Vec3d displacement=body.getCenter().subtract(launchFrom);
+        if (!guidingLaunch) return false;
+        Vec3d displacement=body.getCenter().subtract(launchSite.getCenter());
         if (displacement.y>=8 || displacement.horizontalLengthSquared()>=8*8) {
-            launchFrom=null;
+            guidingLaunch=false;
             leftGround=false;
             failedJumps=0;
         } else if (!grounded) leftGround=true;
@@ -50,7 +49,10 @@ final class ShipTakeoff {
         // Reserve headroom for the standing jump before the elytra opens.
         double headroom = grounded ? 1.25 : 0;
         if (!clear.test(body.stretch(0, headroom, 0))) return null;
-        if (grounded) launchFrom=body.getCenter();
+        if (grounded) {
+            launchSite = body;
+            guidingLaunch = true;
+        }
         Course direct = new Course(targetYaw, climbPitch);
         if (course != null && !course.equals(direct)
                 && clearAhead(body, velocity, course, headroom, preview == null ? null : preview.candidate)) {
@@ -79,9 +81,17 @@ final class ShipTakeoff {
         return course;
     }
 
-    boolean canJoinCruise(Box body, Vec3d velocity, float targetYaw, float cruisePitch) {
-        return body.minY >= launchY + CLEARANCE_HEIGHT
-                && clearAhead(body, velocity, new Course(targetYaw, 0), 0, null)
+    boolean canJoinCruise(Box body, Vec3d velocity, float targetYaw, float cruisePitch, boolean followingRoute) {
+        // Opening the wings in midair has no launch surface to clear.
+        if (launchSite == null) return true;
+        Vec3d offset = body.getCenter().subtract(launchSite.getCenter());
+        if (body.minY < launchSite.minY + LAUNCH_CLEARANCE
+                && offset.horizontalLengthSquared() < LAUNCH_CLEARANCE * LAUNCH_CLEARANCE) {
+            return false;
+        }
+        // Cruise continues an existing detour. Only a direct handoff turns toward the waypoint.
+        if (followingRoute) return true;
+        return clearAhead(body, velocity, new Course(targetYaw, 0), 0, null)
                 && clearAhead(body, velocity, new Course(targetYaw, cruisePitch), 0, null);
     }
 

@@ -8,6 +8,7 @@ import net.minecraft.util.math.*;
 import net.minecraft.world.EmptyBlockView;
 import java.io.IOException;
 import java.util.*;
+import java.util.function.Predicate;
 
 public final class ShipPathfinderTest {
     public static void main(String[] args) throws ReflectiveOperationException {
@@ -47,10 +48,12 @@ public final class ShipPathfinderTest {
         var deck = new Vec3d(6.5,11,7.5);
         var hull = blocks.entrySet().stream()
                 .flatMap(entry -> entry.getValue().stream().map(box -> box.offset(entry.getKey()))).toList();
-        var shipTakeoff = new ShipTakeoff(deck.y, area -> hull.stream().noneMatch(area::intersects));
+        Predicate<Box> clearOfHull = area -> hull.stream().noneMatch(area::intersects);
+        var shipTakeoff = new ShipTakeoff(clearOfHull);
         var deckBody = new Box(6.2,11,7.2,6.8,12.8,7.8);
         assert shipTakeoff.choose(deckBody, Vec3d.ZERO, 180, -65, true) != null : "No departure from the vanilla deck";
         checkTakeoff();
+        checkAirborneShipArrival(BlockPos.ofFloored(deck), clearOfHull);
         checkCruiseAvoidance();
         var path = search(blocks).path(deck,target,mount,Set.of());
         System.out.println("Vanilla ship route " + path);
@@ -92,14 +95,16 @@ public final class ShipPathfinderTest {
     private static void checkTakeoff() {
         checkLaunchBoost();
         var obstacles = new ArrayList<Box>();
-        var takeoff = new ShipTakeoff(70, area -> obstacles.stream().noneMatch(area::intersects));
+        var takeoff = new ShipTakeoff(area -> obstacles.stream().noneMatch(area::intersects));
         var body = new Box(.2,70,.2,.8,71.8,.8);
         var direct = new ShipTakeoff.Course(0, -65);
         var preview = new FlightPreview();
         assert direct.equals(takeoff.choose(body, Vec3d.ZERO, 0, -65, true, preview));
         assert preview.forward.points.size() == 19 && preview.forward.points.getFirst().equals(body.getCenter());
         assert !preview.forward.blocked && preview.detour.points.isEmpty();
-        assert !takeoff.canJoinCruise(body.offset(0, 11, 0), Vec3d.ZERO, 0, -65);
+        assert !takeoff.canJoinCruise(body.offset(0, 11, 0), Vec3d.ZERO, 0, -65, false);
+        assert !takeoff.canJoinCruise(body.offset(8, 1, 0), Vec3d.ZERO, 0, -65, true);
+        assert takeoff.canJoinCruise(body.offset(12, 1, 0), Vec3d.ZERO, 0, -65, false);
 
         // A wall on the route must change the launch heading and delay the turn back.
         obstacles.add(new Box(-4, 70, 2, 4, 94, 3));
@@ -108,17 +113,18 @@ public final class ShipPathfinderTest {
         assert preview.forward.blocked && !preview.detour.blocked && preview.detour.points.size() == 19;
         assert detour.equals(takeoff.choose(body, Vec3d.ZERO, 5, -65, false, preview));
         assert preview.forward.blocked && !preview.detour.points.isEmpty();
-        assert !takeoff.canJoinCruise(body.offset(0, 12, 0), Vec3d.ZERO, 0, -65);
-        assert takeoff.canJoinCruise(body.offset(0, 25, 0), Vec3d.ZERO, 0, -65);
+        assert !takeoff.canJoinCruise(body.offset(0, 12, 0), Vec3d.ZERO, 0, -65, false);
+        assert takeoff.canJoinCruise(body.offset(0, 12, 0), Vec3d.ZERO, 0, -65, true);
+        assert takeoff.canJoinCruise(body.offset(0, 25, 0), Vec3d.ZERO, 0, -65, false);
 
         // The player's side clips this thin wall even though the center line misses it.
         obstacles.clear();
         obstacles.add(new Box(.77, 81, 4, .9, 110, 5));
-        assert !takeoff.canJoinCruise(body.offset(0, 12, 0), Vec3d.ZERO, 0, -65);
+        assert !takeoff.canJoinCruise(body.offset(0, 12, 0), Vec3d.ZERO, 0, -65, false);
         obstacles.clear();
         obstacles.add(new Box(1.1, 81, 2, 2, 94, 4));
-        assert takeoff.canJoinCruise(body.offset(0, 12, 0), Vec3d.ZERO, 0, -65);
-        assert !takeoff.canJoinCruise(body.offset(0, 12, 0), new Vec3d(1.5, 0, 0), 0, -65);
+        assert takeoff.canJoinCruise(body.offset(0, 12, 0), Vec3d.ZERO, 0, -65, false);
+        assert !takeoff.canJoinCruise(body.offset(0, 12, 0), new Vec3d(1.5, 0, 0), 0, -65, false);
 
         // A standing player fits below this ceiling but there is no room for the launch jump.
         obstacles.clear();
@@ -130,12 +136,12 @@ public final class ShipPathfinderTest {
         var launch=takeoff.choose(body,Vec3d.ZERO,0,-65,true);
         assert launch!=null && launch.pitch()==0 : "No level launch underneath a low island";
 
-        var shaft = new ShipTakeoff(70, area -> area.minY >= 90
+        var shaft = new ShipTakeoff(area -> area.minY >= 90
                 || area.minX >= 0 && area.maxX <= 1 && area.minZ >= 0 && area.maxZ <= 1);
         var vertical = shaft.choose(body, Vec3d.ZERO, 0, -65, true);
         assert vertical != null && vertical.pitch() == -90;
-        assert !shaft.canJoinCruise(body.offset(0, 12, 0), Vec3d.ZERO, 0, -65);
-        assert shaft.canJoinCruise(body.offset(0, 21, 0), Vec3d.ZERO, 0, -65);
+        assert !shaft.canJoinCruise(body.offset(0, 12, 0), Vec3d.ZERO, 0, -65, false);
+        assert shaft.canJoinCruise(body.offset(0, 21, 0), Vec3d.ZERO, 0, -65, false);
     }
 
     private static void checkLaunchBoost() {
@@ -153,7 +159,7 @@ public final class ShipPathfinderTest {
 
         // Follow the side selected on the deck even though the target points at a wall.
         var wall=new Box(-4,70,2,4,96,3);
-        var takeoff=new ShipTakeoff(70,b -> b.minY>=70 && !wall.intersects(b));
+        var takeoff=new ShipTakeoff(b -> b.minY>=70 && !wall.intersects(b));
         var deck=new Box(.2,70,.2,.8,71.8,.8);
         var selected=takeoff.choose(deck,Vec3d.ZERO,0,-65,true);
         assert selected!=null && selected.yaw()!=0 && takeoff.launchCourse().equals(selected);
@@ -189,6 +195,42 @@ public final class ShipPathfinderTest {
             assert !takeoff.landedBackThreeTimes(deck,true) && !takeoff.landedBackThreeTimes(deck.offset(0,.8,0),false);
             assert takeoff.landedBackThreeTimes(deck,true)==(attempt==3);
         }
+    }
+
+    private static void checkAirborneShipArrival(BlockPos deck, Predicate<Box> clear) {
+        double eyeHeight = .4;
+        Box body = new Box(1.2, 363.68, .2, 1.8, 364.28, .8).offset(deck.getX(), 0, deck.getZ());
+        Vec3d velocity = new Vec3d(0, -.4, 1.2);
+        var takeoff = new ShipTakeoff(clear);
+        assert takeoff.canJoinCruise(body, velocity, 90, 10, false)
+                : "Opening the wings above the ship must release takeoff immediately";
+
+        var avoidance = new FlightAvoidance(clear);
+        boolean low = false;
+        for (int tick = 0; tick < 1800; tick++) {
+            Vec3d eyes = body.getCenter().withAxis(Direction.Axis.Y, body.minY + eyeHeight);
+            double horizontal = eyes.subtract(deck.toBottomCenterPos()).horizontalLength();
+            low |= ShipLanding.enterLow(horizontal, eyes.y, deck.getY(), 20);
+            Vec3d delta = ShipLanding.lock(deck, low ? 0 : 20, eyes.y).subtract(eyes);
+            float yaw = (float) Math.toDegrees(Math.atan2(-delta.x, delta.z));
+            float pitch = (float) -Math.toDegrees(Math.atan2(delta.y, delta.horizontalLength()));
+            var course = avoidance.steer(new FlightAvoidance.Motion(body, velocity, .08, false, false),
+                    new FlightAvoidance.Course(yaw, pitch, false),
+                    new FlightAvoidance.Landing(deck.toBottomCenterPos(), 20, low, eyeHeight));
+            Vec3d look = Vec3d.fromPolar(course.pitch(), course.yaw());
+            velocity = FlightAvoidance.glide(velocity, Vec3d.fromPolar(0, course.yaw()), .08,
+                    look.horizontalLengthSquared(), Math.max(0, look.y));
+            body = body.offset(velocity);
+            if (body.minY <= deck.getY()) {
+                assert low && body.getCenter().subtract(deck.toBottomCenterPos()).horizontalLength() <= 1.25
+                        : "Missed the ship landing cell";
+                Box resting = body.offset(0, deck.getY() - body.minY, 0);
+                assert clear.test(resting) && !clear.test(resting.offset(0, -.01, 0)) : "No deck beneath player";
+                return;
+            }
+            assert clear.test(body) : "Hit the ship before reaching the deck";
+        }
+        throw new AssertionError("Still circling above the ship after the takeoff timeout");
     }
 
     private static void checkCruiseAvoidance() {

@@ -253,7 +253,10 @@ public final class AutoElytra extends Module {
     @Override public void onEnable() {
         mc = MinecraftClient.getInstance();
         if (!inEnd(mc)) { fail("end"); return; }
-        try { trip = log.trip(scope(mc)); }
+        try {
+            trip = log.trip(scope(mc));
+            if (trip.placed==null && resumePastHandledStops()) return;
+        }
         catch (Exception e) { fail("io",e.getMessage()); return; }
         if (calculating || trip.route == null || trip.next < 0 || trip.next >= trip.route.size()) { fail("need_route"); return; }
         if (!FabricLoader.getInstance().isModLoaded("baritone-meteor") && !FabricLoader.getInstance().isModLoaded("baritone")) { fail("baritone"); return; }
@@ -299,10 +302,12 @@ public final class AutoElytra extends Module {
         setEnabled(false);
     }
     private void change(Phase p) {
+        if (phase != Phase.TAKEOFF || p != Phase.CRUISE) {
+            flightAvoidance.reset();
+            flightPreview.clear();
+        }
         phase = p; age = groundTicks = 0;
         departure = null;
-        flightAvoidance.reset();
-        flightPreview.clear();
         if (p == Phase.CRUISE) plannedCruisePitch = mc.player.getPitch();
         if (guard != null && p != Phase.FRAME && p != Phase.COLLECT) guard.reset();
     }
@@ -447,7 +452,7 @@ public final class AutoElytra extends Module {
             releaseJump(); beginLanding(bowApproach,true); return;
         }
 
-        if (departure == null) departure = new ShipTakeoff(mc.player.getY(), this::flightSpaceClear);
+        if (departure == null) departure = new ShipTakeoff(this::flightSpaceClear);
         Vec3d toward = landingAtBow ? deck.toCenterPos().subtract(head.toCenterPos())
                 : target().toCenterPos().subtract(mc.player.getEntityPos());
         float targetYaw = toward.horizontalLengthSquared() < 1e-6 ? mc.player.getYaw()
@@ -470,9 +475,11 @@ public final class AutoElytra extends Module {
         }
         releaseJump();
         if (!gliding && !a.openWings()) return;
-        if (!landingAtBow && !flightAvoidance.followingRoute() && departure.canJoinCruise(body,velocity,targetYaw,cruisePitch)) {
+        if (!landingAtBow && departure.canJoinCruise(body,velocity,targetYaw,cruisePitch,flightAvoidance.followingRoute())) {
             climbing=true;
             change(Phase.CRUISE);
+            cruise();
+            return;
         }
         mc.player.setYaw(targetYaw);
         mc.player.setPitch(landingAtBow ? climbPitch : cruisePitch);
@@ -531,7 +538,7 @@ public final class AutoElytra extends Module {
                 if (ground != null) { beginLanding(ground,false); return; }
             }
         } else if (horizontal(p) <= (mc.options.getViewDistance().getValue()+1)*16 + 84) {
-            boolean scanning = age % 10 == 1;
+            boolean scanning = age % 10 == 0;
             if (scanning && tryShipLanding()) return;
             if (horizontal(p) <= 32 && world.getChunkManager().isChunkLoaded(p.getX()>>4,p.getZ()>>4)) {
                 if (scanning && retryScan(p)) return;
@@ -598,6 +605,7 @@ public final class AutoElytra extends Module {
         if (!world.getChunkManager().isChunkLoaded(room.getX()>>4,room.getZ()>>4)) return false;
         deck = a.shipDeck(found, room);
         if (deck == null) return false;
+        aft = state.isOf(Blocks.DRAGON_WALL_HEAD) ? state.get(WallSkullBlock.FACING).getOpposite() : null;
         if (a.blockedAbove(deck)) {
             skipBlockedShip(found);
             return true;
@@ -607,7 +615,6 @@ public final class AutoElytra extends Module {
             return true;
         }
         head = found; bay = room; frame = null; cutColumn = cutting = bowApproach = climbStep = null;
-        aft = state.isOf(Blocks.DRAGON_WALL_HEAD) ? state.get(WallSkullBlock.FACING).getOpposite() : null;
         sawWing = shaftOpen = false; wingDrop = null;
         missingTicks = frameHits = 0; lastFrameHit = -100;
         wingBaseline = a.carried(s -> s.isOf(Items.ELYTRA));
@@ -617,7 +624,7 @@ public final class AutoElytra extends Module {
 
     private void skipBlockedShip(BlockPos found) {
         Chat.info(label("blocked_ship",deck.getX(),deck.getY(),deck.getZ()));
-        trip.recordHead(point(found));
+        trip.recordHead(point(found),aft);
         a.stopWalking();
         advance();
     }
@@ -658,7 +665,7 @@ public final class AutoElytra extends Module {
             if (landingAtBow) skipHead();
             else if (atShip) {
                 Chat.info(label("timeout","LAND"));
-                trip.recordHead(point(head));
+                trip.recordHead(point(head),aft);
                 a.stopWalking();
                 advance();
             } else fail("timeout","LAND");
@@ -816,7 +823,10 @@ public final class AutoElytra extends Module {
     }
     private void beginService() { a.stopWalking(); service = new ShipService(this,a); change(Phase.SERVICE); }
     private void afterService() {
-        if (!atShip) { change(mc.player.isGliding() ? Phase.TAKEOFF : Phase.START); return; }
+        if (!atShip) {
+            if (!resumePastHandledStops()) change(mc.player.isGliding() ? Phase.TAKEOFF : Phase.START);
+            return;
+        }
         finishShip();
     }
     private void finishShip() {
@@ -827,7 +837,7 @@ public final class AutoElytra extends Module {
 
     private void finishHead() {
         walker.stop();
-        trip.recordHead(point(head));
+        trip.recordHead(point(head),aft);
         persist();
         change(Phase.EXIT);
     }
@@ -968,6 +978,15 @@ public final class AutoElytra extends Module {
         }
         a.stopWalking(); advance();
     }
+    private boolean resumePastHandledStops() {
+        if (!trip.skipHandledStops()) return false;
+        persist();
+        if (trip.next<trip.route.size()) return false;
+        Chat.info(label("complete"));
+        setEnabled(false);
+        return true;
+    }
+
     private void advance() {
         landingAtBow = false;
         Phase airborne = phase == Phase.EXIT ? Phase.TAKEOFF : Phase.CRUISE;
