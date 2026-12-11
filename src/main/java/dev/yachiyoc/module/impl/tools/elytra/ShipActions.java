@@ -15,6 +15,7 @@ import net.minecraft.entity.Entity;
 import net.minecraft.entity.ItemEntity;
 import net.minecraft.entity.projectile.FireworkRocketEntity;
 import net.minecraft.item.*;
+import net.minecraft.network.packet.c2s.play.ClientCommandC2SPacket;
 import net.minecraft.screen.slot.SlotActionType;
 import net.minecraft.util.Hand;
 import net.minecraft.util.hit.*;
@@ -234,8 +235,17 @@ final class ShipActions {
 
     boolean rocketActive() { return !rocketTimer.ready(mc.player.age, 0); }
 
+    boolean openWings() {
+        // The same eligibility check and command as an airborne jump press.
+        if (mc.player.isClimbing() || !mc.player.checkGliding()) return false;
+        mc.player.networkHandler.sendPacket(new ClientCommandC2SPacket(mc.player,ClientCommandC2SPacket.Mode.START_FALL_FLYING));
+        return true;
+    }
+
+    boolean rocketReady(double intervalSeconds) { return rocketTimer.ready(mc.player.age,intervalSeconds); }
+
     boolean rocketAvailable(double intervalSeconds) {
-        return rocketTimer.ready(mc.player.age, intervalSeconds) && (mc.player.getOffHandStack().isOf(Items.FIREWORK_ROCKET)
+        return rocketReady(intervalSeconds) && (mc.player.getOffHandStack().isOf(Items.FIREWORK_ROCKET)
                 || find(stack -> stack.isOf(Items.FIREWORK_ROCKET)) >= 0);
     }
 

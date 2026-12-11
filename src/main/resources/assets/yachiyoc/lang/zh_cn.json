@@ -112,6 +112,7 @@
   "elytra.yachiyoc.pillar_failed": "多次垫脚仍未成功，已暂停。请检查方块库存、上方空间和放置权限。",
   "elytra.yachiyoc.head_unreachable": "船首缺少可到达的落脚位置，已跳过这颗龙头。",
   "elytra.yachiyoc.takeoff_blocked": "附近没有足够的起飞净空，已暂停。请移到开阔处后重新启用。",
+  "elytra.yachiyoc.takeoff_stalled": "连续三次起跳后落回原处，已暂停。请检查鞘翅能否展开、烟花能否使用。",
   "elytra.yachiyoc.head_not_collected": "未能安全拾取龙头，继续下一段航程。",
   "elytra.yachiyoc.frame_retained": "击打展示框后鞘翅仍在框内，已暂停在当前航点。",
   "elytra.yachiyoc.frame_receipt": "展示框内的鞘翅已移除，但背包还未收到，已暂停在当前航点。",

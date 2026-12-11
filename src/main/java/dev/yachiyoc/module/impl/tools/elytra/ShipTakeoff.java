@@ -15,10 +15,30 @@ final class ShipTakeoff {
     private final double launchY;
     private final Predicate<Box> clear;
     private Course course;
+    private Vec3d launchFrom;
+    private boolean leftGround;
+    private int failedJumps;
 
     ShipTakeoff(double launchY, Predicate<Box> clear) {
         this.launchY = launchY;
         this.clear = clear;
+    }
+
+    Course launchCourse() { return launchFrom==null ? null : course; }
+
+    boolean landedBackThreeTimes(Box body, boolean grounded) {
+        if (launchFrom==null) return false;
+        Vec3d displacement=body.getCenter().subtract(launchFrom);
+        if (displacement.y>=8 || displacement.horizontalLengthSquared()>=8*8) {
+            launchFrom=null;
+            leftGround=false;
+            failedJumps=0;
+        } else if (!grounded) leftGround=true;
+        else if (leftGround) {
+            leftGround=false;
+            return ++failedJumps>=3;
+        }
+        return false;
     }
 
     Course choose(Box body, Vec3d velocity, float targetYaw, float climbPitch, boolean grounded) {
@@ -30,6 +50,7 @@ final class ShipTakeoff {
         // Reserve headroom for the standing jump before the elytra opens.
         double headroom = grounded ? 1.25 : 0;
         if (!clear.test(body.stretch(0, headroom, 0))) return null;
+        if (grounded) launchFrom=body.getCenter();
         Course direct = new Course(targetYaw, climbPitch);
         if (course != null && !course.equals(direct)
                 && clearAhead(body, velocity, course, headroom, preview == null ? null : preview.candidate)) {
@@ -39,7 +60,7 @@ final class ShipTakeoff {
             }
             return course;
         }
-        for (float pitch : new float[]{climbPitch, -85, -30}) {
+        for (float pitch : new float[]{climbPitch, -85, -30, 0}) {
             for (int turn : TURNS) {
                 Course candidate = new Course(targetYaw + turn, pitch);
                 boolean straight = turn == 0 && pitch == climbPitch;

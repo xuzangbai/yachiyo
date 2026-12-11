@@ -90,6 +90,7 @@ public final class ShipPathfinderTest {
     }
 
     private static void checkTakeoff() {
+        checkLaunchBoost();
         var obstacles = new ArrayList<Box>();
         var takeoff = new ShipTakeoff(70, area -> obstacles.stream().noneMatch(area::intersects));
         var body = new Box(.2,70,.2,.8,71.8,.8);
@@ -124,6 +125,11 @@ public final class ShipPathfinderTest {
         obstacles.add(new Box(-2, 72.5, -2, 2, 73, 2));
         assert takeoff.choose(body, Vec3d.ZERO, 0, -65, true) == null;
 
+        obstacles.clear();
+        obstacles.add(new Box(-90,78,-96,40,96,120));
+        var launch=takeoff.choose(body,Vec3d.ZERO,0,-65,true);
+        assert launch!=null && launch.pitch()==0 : "No level launch underneath a low island";
+
         var shaft = new ShipTakeoff(70, area -> area.minY >= 90
                 || area.minX >= 0 && area.maxX <= 1 && area.minZ >= 0 && area.maxZ <= 1);
         var vertical = shaft.choose(body, Vec3d.ZERO, 0, -65, true);
@@ -132,11 +138,72 @@ public final class ShipPathfinderTest {
         assert shaft.canJoinCruise(body.offset(0, 21, 0), Vec3d.ZERO, 0, -65);
     }
 
+    private static void checkLaunchBoost() {
+        // An ordinary jump has only about one block of altitude when the wings open.
+        // Waiting for a six-tick unpowered glide to clear the floor suppresses ignition.
+        Box body=Box.of(new Vec3d(.5,71.25,.5),.6,.6,.6);
+        var motion=new FlightAvoidance.Motion(body,new Vec3d(0,-.17,0),.08,false,true);
+        var direct=new FlightAvoidance.Course(0,-65,true);
+        var preview=new FlightPreview();
+        var planner=new FlightAvoidance(b -> b.minY>=70);
+        Vec3d target=new Vec3d(.5,80,500);
+        var launch=new ShipTakeoff.Course(0,-65);
+        var course=planner.steerLaunch(motion,direct,launch,preview,target);
+        assert course.equals(direct) && !preview.forward.blocked : "Failed to ignite on a clear launch: "+course;
+
+        // Follow the side selected on the deck even though the target points at a wall.
+        var wall=new Box(-4,70,2,4,96,3);
+        var takeoff=new ShipTakeoff(70,b -> b.minY>=70 && !wall.intersects(b));
+        var deck=new Box(.2,70,.2,.8,71.8,.8);
+        var selected=takeoff.choose(deck,Vec3d.ZERO,0,-65,true);
+        assert selected!=null && selected.yaw()!=0 && takeoff.launchCourse().equals(selected);
+        planner=new FlightAvoidance(b -> b.minY>=70 && !wall.intersects(b));
+        Vec3d velocity=motion.velocity();
+        for (int tick=0;tick<22;tick++) {
+            assert !takeoff.landedBackThreeTimes(body,false);
+            var flying=new FlightAvoidance.Motion(body,velocity,.08,tick>0,tick==0);
+            course=planner.steerLaunch(flying,direct,takeoff.launchCourse(),preview,target);
+            if (tick==0) {
+                assert course.boost() && course.yaw()==selected.yaw();
+                assert preview.forward.blocked && !preview.detour.blocked && preview.detour.points.size()==29;
+            }
+            Vec3d look=Vec3d.fromPolar(course.pitch(),course.yaw());
+            velocity=FlightAvoidance.glide(velocity,Vec3d.fromPolar(0,course.yaw()),.08,
+                    look.horizontalLengthSquared(),Math.max(0,look.y));
+            Box swept=body.stretch(velocity);
+            assert swept.minY>=70 && !wall.intersects(swept) : "Hit terrain during the launch handoff";
+            body=body.offset(velocity);
+            if (tick>=2) velocity=velocity.lerp(look.multiply(1.7),.5);
+        }
+        assert takeoff.launchCourse()==null && body.minY>82 : "Never cleared the launch site";
+
+        // Terrain can change after the jump. No part of ignition bypasses the ceiling check.
+        var roof=new Box(-80,74,-80,80,80,80);
+        planner=new FlightAvoidance(b -> b.minY>=70 && !roof.intersects(b));
+        course=planner.steerLaunch(motion,direct,launch,preview,target);
+        assert !course.equals(direct) && preview.forward.blocked : "Boosted into a low ceiling";
+
+        // A standing tick is not a failed jump. Count completed returns to the site.
+        for (int attempt=1;attempt<=3;attempt++) {
+            assert takeoff.choose(deck,Vec3d.ZERO,0,-65,true)!=null;
+            assert !takeoff.landedBackThreeTimes(deck,true) && !takeoff.landedBackThreeTimes(deck.offset(0,.8,0),false);
+            assert takeoff.landedBackThreeTimes(deck,true)==(attempt==3);
+        }
+    }
+
     private static void checkCruiseAvoidance() {
+        checkIslandAscent();
         flyPastTower(false);
         flyPastTower(true);
         checkLandingPrediction();
         checkCruiseRoute();
+        checkRouteRefresh();
+        checkCruiseHorizon();
+        flyPastWall(new Box(-66,0,78,66,260,238),true);
+        flyPastWall(new Box(-66,0,78,66,260,238),false);
+        flyPastWall(new Box(-192,-100,78,192,340,238),true);
+        flyPastWall(new Box(-256,0,78,256,165,238),true);
+        flyPastWall(new Box(-256,0,78,256,165,238),false);
         checkSmallCorrection();
 
         var body = new Box(-.3, 102, -.3, .3, 102.6, .3);
@@ -154,6 +221,64 @@ public final class ShipPathfinderTest {
         var blind = new FlightAvoidance(area -> false);
         assert !blind.steer(motion, new FlightAvoidance.Course(0, -65, true), null).boost()
                 : "Fired a rocket without a clear escape";
+    }
+
+    private static void checkIslandAscent() {
+        // The destination lies deeper under the island. The nearest sky is to the
+        // side, and a second case puts solid terrain between us and that opening.
+        Box roof=new Box(-136,54,-150,24,78,250);
+        Box rib=new Box(7,0,-10,11,55,160);
+        Box longRib=new Box(7,-16,-29,11,55,161);
+        flyFromUnderIsland(roof,List.of(roof),44,.85,false);
+        flyFromUnderIsland(roof,List.of(roof,rib),44,.85,false);
+        flyFromUnderIsland(roof,List.of(roof,longRib),44,.85,false);
+        flyFromUnderIsland(roof,List.of(roof,rib),44,.85,true);
+        flyFromUnderIsland(roof,List.of(roof),50,1.4,false);
+        flyFromUnderIsland(roof,List.of(roof),51.4,1.45,false);
+        flyFromUnderIsland(roof,List.of(roof,longRib),51.4,1.45,false);
+    }
+
+    private static void flyFromUnderIsland(Box roof,List<Box> terrain,double startY,double speedY,boolean approaching) {
+        Box body=Box.of(new Vec3d(0,startY,0),.6,.6,.6);
+        Vec3d velocity=new Vec3d(0,speedY,1.1);
+        var planner=new FlightAvoidance(b -> terrain.stream().noneMatch(b::intersects));
+        var preview=new FlightPreview();
+        Vec3d target=approaching ? new Vec3d(0,80,12) : new Vec3d(0,80,900);
+        var landing=approaching ? new FlightAvoidance.Landing(target,20,false,.4) : null;
+        boolean climbed=false, escaped=false, sawExit=false;
+        int burn=8, cooldown=0;
+        for (int tick=0;tick<160;tick++) {
+            Vec3d p=body.getCenter(), delta=target.subtract(p);
+            float yaw=(float)Math.toDegrees(Math.atan2(-delta.x,delta.z));
+            float pitch=approaching ? (float)-Math.toDegrees(Math.atan2(target.y+20-p.y,delta.horizontalLength())) : -65;
+            if (!approaching && tick==6) pitch=0; // A brief level command must not discard the escape.
+            var direct=new FlightAvoidance.Course(yaw,pitch,true);
+            var course=planner.steer(new FlightAvoidance.Motion(body,velocity,.08,burn>0,cooldown==0 && burn==0),
+                    direct,landing,preview,approaching ? null : target);
+            if (!preview.route.isEmpty()) {
+                for (int i=1;i<preview.route.size();i++) for (Box obstacle:terrain)
+                    assert obstacle.expand(.3).raycast(preview.route.get(i-1),preview.route.get(i)).isEmpty()
+                            : "Planned a shortcut through the island: "+preview.route;
+                Vec3d exit=preview.route.getLast();
+                if (exit.y>roof.maxY && exit.x>roof.maxX) sawExit=true;
+            }
+            if (sawExit && p.x<roof.maxX && p.y<roof.minY)
+                assert !preview.route.isEmpty() : "Released the escape under the overhang";
+            if (tick==45) assert sawExit : "Did not plan to the nearby opening above the island: "+terrain;
+            if (p.x>roof.maxX+.3) escaped=true;
+            if (p.y>roof.maxY+4 && escaped && course.equals(direct)) { climbed=true; break; }
+            if (course.boost() && burn==0 && cooldown==0) burn=22;
+            Vec3d look=Vec3d.fromPolar(course.pitch(),course.yaw());
+            velocity=FlightAvoidance.glide(velocity,Vec3d.fromPolar(0,course.yaw()),.08,
+                    look.horizontalLengthSquared(),Math.max(0,look.y));
+            assert terrain.stream().noneMatch(body.stretch(velocity)::intersects) : "Flew into the island at "+p+" "+course;
+            body=body.offset(velocity);
+            if (burn>0) {
+                velocity=velocity.lerp(look.multiply(1.7),.5);
+                if (--burn==0) cooldown=10;
+            } else if (cooldown>0) cooldown--;
+        }
+        assert sawExit && climbed : "Never cleared the island to resume climbing: "+body;
     }
 
     private static void checkLandingPrediction() {
@@ -269,6 +394,100 @@ public final class ShipPathfinderTest {
             velocity=velocity.lerp(look.multiply(1.7),.5);
         }
         assert left && body.getCenter().z>=85 : "Failed to fly out of enclosure: "+body+" "+preview.route;
+    }
+
+    private static void checkRouteRefresh() {
+        // New chunks reveal a dead end. A* has to search back through the opening
+        // while the player can still follow the current leg.
+        int[] limit = {64};
+        var walls = new ArrayList<>(List.of(new Box(-25,0,68,25,200,72),
+                new Box(-25,0,-16,-22,200,68),new Box(22,0,-16,25,200,68)));
+        var route = new FlightRoute(b -> b.maxZ<limit[0] && b.minY>98 && b.maxY<103
+                && walls.stream().noneMatch(b::intersects),p -> p.z<limit[0]);
+        var preview = new FlightPreview();
+        Vec3d target = new Vec3d(0,100,500);
+        Box body = Box.of(new Vec3d(0,100,0),.6,.6,.6);
+        var initial = route.update(body,target,false,preview);
+        assert initial!=null && initial.z==56;
+        limit[0]=148;
+        body=body.offset(0,0,34);
+        boolean replaced=false;
+        for (int i=0;i<60;i++) {
+            preview.clear();
+            var next = route.update(body,target,false,preview);
+            assert next!=null && preview.route.get(1).equals(next) : "Dropped a valid leg while replanning";
+            if (next.z<0) { replaced=true; break; }
+            assert next.equals(initial);
+        }
+        assert replaced : "Failed to replace the old leg";
+
+        // A change inside a previously clear segment invalidates only its blocked tail.
+        walls.add(new Box(-25,0,10,25,200,12));
+        preview.clear();
+        var prefix = route.update(body,target,false,preview);
+        assert prefix!=null && prefix.z>12 && prefix.z<34 && preview.route.size()==2
+                : "Followed an obstructed old route: "+preview.route;
+        preview.clear();
+        assert route.update(body,new Vec3d(0,100,55),false,preview).z==55 : "Retained the wrong destination";
+    }
+
+    private static void checkCruiseHorizon() {
+        // Long-range probing must not steer away from unloaded chunks or change
+        // the normal 28-tick preview. Keep the near-field collision checks active.
+        var body=Box.of(new Vec3d(0,120,0),.6,.6,.6);
+        Vec3d target=new Vec3d(0,120,1200);
+        var direct=new FlightAvoidance.Course(0,0,false);
+        var motion=new FlightAvoidance.Motion(body,new Vec3d(0,0,1.7),.08,true,false);
+        var preview=new FlightPreview();
+        int[] queries={0};
+        var planner=new FlightAvoidance(b -> { queries[0]++; return b.maxZ<84; },p -> p.z<84);
+        for (int tick=0;tick<8;tick++) {
+            queries[0]=0;
+            assert planner.steer(motion,direct,null,preview,target).equals(direct);
+            assert preview.route.isEmpty() && !preview.forward.blocked && preview.forward.points.size()==29;
+            assert queries[0]<=70 : "Repeated the direct prediction for a cruise probe";
+        }
+        var near=new FlightAvoidance(b -> b.maxZ<36,p -> p.z<36);
+        near.steer(motion,direct,null,preview,target);
+        assert preview.forward.blocked : "Short-range collision checks ignored an unloaded chunk";
+    }
+
+    private static void flyPastWall(Box wall,boolean powered) {
+        // The projected chunk edge starts INSIDE the wall. Keep flying along its side
+        // as more chunks arrive, without dropping the route between planning windows.
+        Vec3d target = new Vec3d(0,120,1200);
+        Vec3d[] center = {new Vec3d(0,120,0)};
+        var planner = new FlightAvoidance(b -> Math.abs(b.minX-center[0].x)<112 && Math.abs(b.maxX-center[0].x)<112
+                && Math.abs(b.minZ-center[0].z)<112 && Math.abs(b.maxZ-center[0].z)<112 && !b.intersects(wall),
+                p -> Math.abs(p.x-center[0].x)<112 && Math.abs(p.z-center[0].z)<112);
+        var preview = new FlightPreview();
+        Vec3d velocity = new Vec3d(0,0,1.7);
+        boolean routed = false, rejoined = false;
+        for (int tick=0;tick<520 && center[0].z<300;tick++) {
+            Vec3d p = center[0], delta = target.subtract(p);
+            Box body = Box.of(p,.6,.6,.6);
+            float yaw = (float)Math.toDegrees(Math.atan2(-delta.x,delta.z));
+            var direct = new FlightAvoidance.Course(yaw,0,false);
+            var course = planner.steer(new FlightAvoidance.Motion(body,velocity,.08,powered,false),direct,null,preview,target);
+            if (!preview.route.isEmpty()) {
+                routed = true;
+                assert preview.route.getFirst().equals(body.getCenter());
+                for (int i=1;i<preview.route.size();i++)
+                    assert wall.expand(.3).raycast(preview.route.get(i-1),preview.route.get(i)).isEmpty()
+                            : "Route crossed wall at "+tick+" "+preview.route;
+            }
+            if (tick==10) assert routed : "Waited until the wall was inside the short turn prediction";
+            if (routed && wall.expand(.3).raycast(p,new Vec3d(target.x,p.y,target.z)).isPresent())
+                assert !preview.route.isEmpty() : "Lost the route while bypassing the wall at "+tick+" "+p;
+            if (p.z>wall.maxZ && preview.route.isEmpty() && course.equals(direct)) rejoined=true;
+            Vec3d look=Vec3d.fromPolar(course.pitch(),course.yaw());
+            velocity=FlightAvoidance.glide(velocity,Vec3d.fromPolar(0,course.yaw()),.08,
+                    look.horizontalLengthSquared(),Math.max(0,look.y));
+            assert !body.stretch(velocity).intersects(wall) : "Hit the wall at "+tick+" "+p;
+            center[0]=p.add(velocity);
+            if (powered) velocity=velocity.lerp(look.multiply(1.7),.5);
+        }
+        assert rejoined && center[0].z>=300 : "Failed to pass the wall and resume cruise: "+center[0];
     }
 
     private static void flyPastTower(boolean powered) {

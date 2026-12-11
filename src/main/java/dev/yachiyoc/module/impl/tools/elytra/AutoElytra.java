@@ -427,7 +427,10 @@ public final class AutoElytra extends Module {
                 return;
             }
         }
-        if (mc.player.isGliding()) change(Phase.CRUISE);
+        if (mc.player.isGliding()) {
+            change(Phase.CRUISE);
+            cruise();
+        }
         else change(Phase.TAKEOFF);
     }
     private void takeoff() {
@@ -440,7 +443,7 @@ public final class AutoElytra extends Module {
         boolean grounded = mc.player.isOnGround();
         boolean gliding = mc.player.isGliding();
         if (!landingAtBow && grounded && needsService()) { releaseJump(); beginService(); return; }
-        if (landingAtBow && gliding && mc.player.getY() >= bowApproach.getY()+12) {
+        if (landingAtBow && gliding && !flightAvoidance.followingRoute() && mc.player.getY() >= bowApproach.getY()+12) {
             releaseJump(); beginLanding(bowApproach,true); return;
         }
 
@@ -452,25 +455,28 @@ public final class AutoElytra extends Module {
         float climbPitch = landingAtBow ? -70 : -climbAngle.get().floatValue();
         var body = mc.player.getBoundingBox();
         var velocity = mc.player.getVelocity();
+        if (departure.landedBackThreeTimes(body,grounded)) { fail("takeoff_stalled"); return; }
         float cruisePitch = mc.player.getY() >= high.get() && flight.get() == Flight.ROCKET_GLIDE
                 ? angle.get().floatValue() : climbPitch;
-        if (gliding && !landingAtBow && departure.canJoinCruise(body, velocity, targetYaw, cruisePitch)) {
-            mc.player.setYaw(targetYaw);
-            mc.player.setPitch(cruisePitch);
-            releaseJump(); climbing = true; change(Phase.CRUISE); return;
-        }
-        var course = departure.choose(body, velocity, targetYaw, climbPitch, grounded, showFlightPaths.get() ? flightPreview : null);
-        if (course == null) { fail("takeoff_blocked"); return; }
-        mc.player.setYaw(course.yaw());
-        mc.player.setPitch(course.pitch());
-        if (gliding) {
-            releaseJump();
-            a.boost(rocketInterval.get());
+        if (grounded) {
+            if (!a.rocketReady(rocketInterval.get())) { releaseJump(); return; }
+            var course = departure.choose(body,velocity,targetYaw,climbPitch,true,showFlightPaths.get() ? flightPreview : null);
+            if (course==null) { fail("takeoff_blocked"); return; }
+            mc.player.setYaw(course.yaw());
+            mc.player.setPitch(course.pitch());
+            takeoffJump=true;
+            mc.options.jumpKey.setPressed(true);
             return;
         }
-        // Let the vanilla input handler perform both the jump and the airborne second press.
-        takeoffJump = true;
-        mc.options.jumpKey.setPressed((age - 1) % 6 < 2);
+        releaseJump();
+        if (!gliding && !a.openWings()) return;
+        if (!landingAtBow && !flightAvoidance.followingRoute() && departure.canJoinCruise(body,velocity,targetYaw,cruisePitch)) {
+            climbing=true;
+            change(Phase.CRUISE);
+        }
+        mc.player.setYaw(targetYaw);
+        mc.player.setPitch(landingAtBow ? climbPitch : cruisePitch);
+        steerFlight(mc.player.getPitch()<0);
     }
     private boolean flightSpaceClear(Box box) {
         return world.isRegionLoaded(MathHelper.floor(box.minX), MathHelper.floor(box.minZ),
@@ -563,8 +569,11 @@ public final class AutoElytra extends Module {
                 a.rocketActive(), a.rocketAvailable(rocketInterval.get()));
         var landing = phase == Phase.LAND ? new FlightAvoidance.Landing(land.toBottomCenterPos(),
                 approachOffset, approachLow, player.getEyeY()-player.getBoundingBox().minY) : null;
-        var course = flightAvoidance.steer(motion,direct,landing,showFlightPaths.get() ? flightPreview : null,
-                phase == Phase.CRUISE ? target().toCenterPos() : null);
+        Vec3d destination = landing==null ? (landingAtBow ? bowApproach : target()).toCenterPos() : null;
+        var preview = showFlightPaths.get() ? flightPreview : null;
+        var course = phase==Phase.TAKEOFF
+                ? flightAvoidance.steerLaunch(motion,direct,departure.launchCourse(),preview,destination)
+                : flightAvoidance.steer(motion,direct,landing,preview,destination);
         player.setYaw(course.yaw());
         player.setPitch(course.pitch());
         if (course.boost()) a.boost(rocketInterval.get());

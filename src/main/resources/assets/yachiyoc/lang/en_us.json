@@ -112,6 +112,7 @@
   "elytra.yachiyoc.pillar_failed": "Could not build up after several jumps. Check blocks, headroom and placement permissions.",
   "elytra.yachiyoc.head_unreachable": "No reachable foothold at the bow. Skipping this dragon head.",
   "elytra.yachiyoc.takeoff_blocked": "No clear takeoff path nearby. Move to an open area and resume the expedition.",
+  "elytra.yachiyoc.takeoff_stalled": "Paused after three jumps landed back at the launch site. Check that the elytra can open and the rockets are usable.",
   "elytra.yachiyoc.head_not_collected": "Could not safely collect the dragon head. Continuing the route.",
   "elytra.yachiyoc.frame_retained": "The elytra is still in the frame after hitting it. Paused at this waypoint.",
   "elytra.yachiyoc.frame_receipt": "The elytra left the frame but has not arrived in inventory. Paused at this waypoint.",
