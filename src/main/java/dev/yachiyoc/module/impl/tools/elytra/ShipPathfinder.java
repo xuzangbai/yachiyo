@@ -60,6 +60,18 @@ final class ShipPathfinder {
         return result;
     }
 
+    // A proposed mining step is not walkable until its entire sweep is clear.
+    boolean walkable(Vec3d from, Vec3d to, boolean skull) {
+        return passage(from,to,skull,null);
+    }
+
+    int walkablePrefix(List<Vec3d> route, boolean toSkull) {
+        for (int i=1; i<route.size(); i++) {
+            if (!walkable(route.get(i-1),route.get(i),toSkull && i==route.size()-1)) return i;
+        }
+        return route.size();
+    }
+
     // Collect only the hull blocks intersecting this step. Both supporting blocks
     // must survive cutting, including a partial stair that also intersects the body.
     boolean passage(Vec3d from, Vec3d to, boolean skull, Set<BlockPos> cuts) {
@@ -69,7 +81,7 @@ final class ShipPathfinder {
         double top = dy > .6 ? from.y+1.26 : Math.max(from.y,to.y);
         Vec3d a = new Vec3d(from.x,top,from.z), b = new Vec3d(to.x,top,to.z);
         Box up=body(from).union(body(a)), across=body(a).union(body(b)), down=body(b).union(body(to));
-        if (mineable == null) return clear(up) && clear(across) && clear(down);
+        if (mineable == null || cuts == null) return clear(up) && clear(across) && clear(down);
         BlockPos startFloor=BlockPos.ofFloored(from.add(0,-.001,0)), endFloor=BlockPos.ofFloored(to.add(0,-.001,0));
         Box sweep=up.union(across).union(down);
         for (BlockPos cell : BlockPos.iterate(BlockPos.ofFloored(sweep.minX,sweep.minY-1,sweep.minZ),
@@ -86,6 +98,20 @@ final class ShipPathfinder {
     }
 
     List<Vec3d> path(Vec3d feet, Vec3d target, BlockPos mount, Set<Edge> blocked) {
+        if (!clear(body(feet)) || clear(body(feet).offset(0,-.015,0))) return List.of();
+        // A fallback flight may land off-center on the skull itself.
+        if (mount!=null && Math.abs(feet.y-target.y)<.12 && feet.distanceTo(target)<.62
+                && walkable(feet,target,true)) return List.of(target);
+        // Keep the direct mining route on intact ships. If it is obstructed,
+        // allow backtracking around protected blocks, missing floors or failed steps.
+        if (mineable!=null) {
+            var direct = search(feet,target,mount,blocked,true);
+            if (!direct.isEmpty()) return direct;
+        }
+        return search(feet,target,mount,blocked,false);
+    }
+
+    private List<Vec3d> search(Vec3d feet, Vec3d target, BlockPos mount, Set<Edge> blocked, boolean direct) {
         // A null mount means walking to a supported dropped item.
         Predicate<Vec3d> goal = mount == null
                 ? p -> Math.abs(p.x-target.x)<1.1 && Math.abs(p.z-target.z)<1.1
@@ -94,14 +120,17 @@ final class ShipPathfinder {
         var queue = new PriorityQueue<>(Comparator.comparingDouble(Visit::estimate));
         Map<Vec3d,Double> costs = new HashMap<>();
         Map<Vec3d,Vec3d> parent = new HashMap<>();
-        // A fallback flight may land off-center on the skull itself.
-        if (mount!=null && Math.abs(feet.y-target.y)<.12 && feet.distanceTo(target)<.62
-                && clear(body(feet).union(body(target)))) return List.of(target);
-        double x = Math.floor(feet.x)+.5, z = Math.floor(feet.z)+.5;
-        for (Vec3d start : floors(x,z,feet.y-.12,feet.y+.12)) {
-            if (!clear(body(feet).union(body(start)))) continue;
-            costs.put(start,0.0);
-            queue.add(new Visit(start,0,0));
+        // The player's footprint can straddle a stair or extend past the deck.
+        // Only join centers touching that footprint, without jumping or mining.
+        for (int x=MathHelper.floor(feet.x-.30); x<=MathHelper.floor(feet.x+.30); x++) {
+            for (int z=MathHelper.floor(feet.z-.30); z<=MathHelper.floor(feet.z+.30); z++) {
+                for (Vec3d start : floors(x+.5,z+.5,feet.y-.6,feet.y+.6)) {
+                    if (!walkable(feet,start,false)) continue;
+                    double cost = feet.distanceTo(start);
+                    costs.put(start,cost);
+                    queue.add(new Visit(start,cost,cost+start.distanceTo(target)));
+                }
+            }
         }
         while (!queue.isEmpty() && costs.size()<1200) {
             Visit v = queue.remove();
@@ -114,15 +143,13 @@ final class ShipPathfinder {
             }
             List<Vec3d> next = new ArrayList<>();
             if (mount != null) {
-                int dx = Math.abs(MathHelper.floor(p.x)-mount.getX());
-                int dz = Math.abs(MathHelper.floor(p.z)-mount.getZ());
-                boolean freestanding = mount.getX()==MathHelper.floor(target.x)
-                        && mount.getZ()==MathHelper.floor(target.z);
-                if (dx+dz==(freestanding ? 1 : 0)) next.add(target);
+                int dx = Math.abs(MathHelper.floor(p.x)-MathHelper.floor(target.x));
+                int dz = Math.abs(MathHelper.floor(p.z)-MathHelper.floor(target.z));
+                if (dx+dz==1) next.add(target);
             }
             for (Direction d : Direction.Type.HORIZONTAL) {
                 double nx=p.x+d.getOffsetX(), nz=p.z+d.getOffsetZ();
-                if (mineable!=null && (Math.abs(nx-target.x)>Math.abs(p.x-target.x)
+                if (direct && (Math.abs(nx-target.x)>Math.abs(p.x-target.x)
                         || Math.abs(nz-target.z)>Math.abs(p.z-target.z))) continue;
                 if (Math.abs(nx-target.x)>12 || Math.abs(nz-target.z)>12) continue;
                 if (mount!=null && Math.floor(nx)==Math.floor(target.x) && Math.floor(nz)==Math.floor(target.z)) continue;
@@ -132,8 +159,10 @@ final class ShipPathfinder {
                 boolean skull = mount!=null && q.equals(target);
                 Set<BlockPos> cuts=mineable == null ? Set.of() : new LinkedHashSet<>();
                 if (Math.abs(q.y-target.y)>6 || blocked.contains(new Edge(p,q)) || !passage(p,q,skull,cuts)) continue;
+                // Reserve the glide penalty for a damaging drop. A short descent onto
+                // the skull should not cause an extra tunnel through the bow.
                 double cost=v.cost+1+Math.abs(q.y-p.y)*.35+(q.y-p.y>.6 ? .4 : 0)
-                        +(skull && p.y-q.y>1 ? 24 : 0)+cuts.size()*2;
+                        +(skull && p.y-q.y>3 ? 24 : 0)+cuts.size()*2;
                 if (cost>=costs.getOrDefault(q,Double.POSITIVE_INFINITY)) continue;
                 parent.put(q,p);
                 costs.put(q,cost);

@@ -2,6 +2,7 @@ package dev.yachiyoc.module.impl.tools.elytra;
 
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.block.BlockState;
+import net.minecraft.block.ShapeContext;
 import net.minecraft.registry.tag.ItemTags;
 import net.minecraft.util.math.*;
 import java.util.*;
@@ -12,8 +13,9 @@ final class ShipWalker {
     private final ShipActions actions;
     private final MinecraftClient mc;
     private final Set<ShipPathfinder.Edge> blocked = new HashSet<>();
+    private final Set<BlockPos> blockedCuts = new HashSet<>();
     private List<Vec3d> path = List.of();
-    private int index, stalled, retries;
+    private int index, visibleEnd, stalled, retries, settleTicks;
     private double best = Double.MAX_VALUE;
     private boolean active;
     private BlockPos digging;
@@ -21,11 +23,15 @@ final class ShipWalker {
 
     ShipWalker(ShipActions actions) { this.actions=actions; mc=actions.mc; }
 
-    List<Vec3d> remaining() { return path.subList(index,path.size()); }
+    List<Vec3d> remaining() {
+        return index>=visibleEnd ? List.of() : path.subList(index,visibleEnd);
+    }
 
     private ShipPathfinder terrain(Predicate<BlockPos> mineable) {
+        var context=ShapeContext.of(mc.player);
         return new ShipPathfinder(p -> mc.world.getChunkManager().isChunkLoaded(p.getX()>>4,p.getZ()>>4)
-                ? mc.world.getBlockState(p).getCollisionShape(mc.world,p).getBoundingBoxes() : List.of(),mineable);
+                ? mc.world.getBlockState(p).getCollisionShape(mc.world,p,context).getBoundingBoxes() : List.of(),
+                mineable==null ? null : p -> !blockedCuts.contains(p) && mineable.test(p));
     }
 
     private void keys(boolean forward,boolean sneak,boolean jump) {
@@ -35,7 +41,7 @@ final class ShipWalker {
     }
 
     void holdSneak() {
-        if (!path.isEmpty() || digging!=null) stop();
+        if (!path.isEmpty() || digging!=null || retries>0) stop();
         active=true;
         mc.player.setSprinting(false);
         keys(false,true,false);
@@ -56,20 +62,24 @@ final class ShipWalker {
         digging=null;
         active=false;
         blocked.clear();
-        retries=0;
+        blockedCuts.clear();
+        retries=settleTicks=0;
         resetPath();
     }
 
     private void resetPath() {
         path=List.of();
-        index=stalled=0;
+        index=visibleEnd=stalled=0;
         best=Double.MAX_VALUE;
     }
 
-    private Result retry() {
-        if (index>0 && index<path.size()) blocked.add(new ShipPathfinder.Edge(path.get(index-1),path.get(index)));
+    private Result retry(boolean avoidStep) {
+        if (avoidStep && index>0 && index<path.size())
+            blocked.add(new ShipPathfinder.Edge(path.get(index-1),path.get(index)));
         resetPath();
-        return ++retries>4 ? Result.FAILED : Result.MOVING;
+        // Let the player brake and the world settle before sampling a new start.
+        settleTicks=4;
+        return ++retries>5 ? Result.FAILED : Result.MOVING;
     }
 
     record Input(Vec3d aim, boolean sneak, boolean jump) {}
@@ -86,21 +96,30 @@ final class ShipWalker {
         boolean atSkull=mount!=null && Math.abs(feet.y-target.y)<.6
                 && feet.subtract(target).horizontalLength()<.7;
         keys(false,atSkull || grounded && terrain.nearEdge(feet,velocity,Vec3d.ZERO),false);
+        if (settleTicks>0) {
+            settleTicks--;
+            return Result.MOVING;
+        }
         if (digging!=null) {
             if (actions.confirmed(BlockState::isAir)) {
                 digging=null;
+                blocked.clear();
+                blockedCuts.clear();
+                retries=0;
                 resetPath();
             } else {
                 boolean waiting = mc.world.isAir(digging);
-                if (++digTicks>200 || !waiting && (!mineable.test(digging) || digging.equals(player.getSteppingPos())
-                        || actions.hit(digging)==null)) {
+                var hit = waiting ? null : actions.hullHit(digging);
+                if (++digTicks>200 || !waiting && (mineable==null || !mineable.test(digging)
+                        || digging.equals(player.getSteppingPos()) || hit==null)) {
                     mc.interactionManager.cancelBlockBreaking();
+                    blockedCuts.add(digging);
                     digging=null;
-                    return retry();
+                    return retry(true);
                 }
-                if (grounded && !waiting) {
+                if (grounded && hit!=null) {
                     int pick=actions.find(s -> s.isIn(ItemTags.PICKAXES));
-                    if (pick<0 || actions.equip(pick)) actions.mine(digging);
+                    if (pick<0 || actions.equip(pick)) actions.mine(hit);
                 }
                 return Result.MOVING;
             }
@@ -108,7 +127,13 @@ final class ShipWalker {
         if (path.isEmpty()) {
             if (!grounded) return Result.MOVING;
             path=terrain.path(feet,target,mount,blocked);
-            if (path.isEmpty()) return Result.FAILED;
+            if (path.isEmpty()) {
+                // A transient collision must not blacklist the only link to the bow forever.
+                blocked.clear();
+                blockedCuts.clear();
+                return retry(false);
+            }
+            visibleEnd=mineable==null ? path.size() : terrain.walkablePrefix(path,mount!=null);
         }
         Vec3d to=path.get(index);
         // Keep momentum through straight, level waypoints. Still settle before turns and drops.
@@ -129,24 +154,31 @@ final class ShipWalker {
             return Result.MOVING;
         }
         if (distance<best-.035) { best=distance; stalled=0; }
-        if (++stalled>45) return retry();
+        if (++stalled>45 || grounded && player.horizontalCollision && stalled>10) return retry(true);
         Vec3d from=index==0 ? to : path.get(index-1);
         boolean skull=mount!=null && index==path.size()-1;
-        if (grounded && index>0) {
-            Set<BlockPos> cuts=mineable == null ? Set.of() : new LinkedHashSet<>();
-            if (!terrain.passage(from,to,skull,cuts)) return retry();
-            if (!cuts.isEmpty()) {
-                for (BlockPos cut : cuts) {
-                    if (cut.equals(player.getSteppingPos()) || actions.hit(cut)==null) continue;
-                    digging=cut;
-                    digTicks=0;
-                    actions.watch(cut);
-                    return Result.MOVING;
-                }
-                return retry();
+        if (feet.y<Math.min(from.y,to.y)-.35 || gap>1.65) return retry(false);
+        // Validate the actual approach, including the first recentering move. Drift
+        // at a corner must never authorize cutting an extra block off the route.
+        if (grounded && !terrain.walkable(feet,to,skull)) {
+            if (index==0) return retry(false);
+            if (mineable==null) return retry(!terrain.walkable(from,to,skull));
+            var cuts=new LinkedHashSet<BlockPos>();
+            if (!terrain.passage(from,to,skull,cuts)) return retry(true);
+            var actual=new LinkedHashSet<BlockPos>();
+            if (!terrain.passage(feet,to,skull,actual) || !cuts.containsAll(actual)) return retry(false);
+            visibleEnd=index;
+            for (BlockPos cut : actual) {
+                if (cut.equals(player.getSteppingPos()) || actions.hullHit(cut)==null) continue;
+                digging=cut;
+                digTicks=0;
+                actions.watch(cut);
+                return Result.MOVING;
             }
+            // Different heights in the same column can require the very same hidden cut.
+            blockedCuts.addAll(actual);
+            return retry(true);
         }
-        if (feet.y<Math.min(from.y,to.y)-.35 || gap>1.65) return retry();
 
         boolean edge=grounded && terrain.nearEdge(feet,velocity,to.subtract(feet));
         Input input=steer(from,to,feet,velocity,grounded,edge);

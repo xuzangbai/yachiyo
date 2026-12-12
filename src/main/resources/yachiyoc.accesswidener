@@ -2,3 +2,7 @@ accessWidener v2 named
 
 # 玩家身上"效果粒子"的元数据（服务端会随实体追踪下发，效果包被剥时也还在）
 accessible field net/minecraft/entity/LivingEntity POTION_SWIRLS Lnet/minecraft/entity/data/TrackedData;
+
+# 熊猫的 isAttacking() 返回基因类型，读取原版同步的近战攻击标志。
+accessible field net/minecraft/entity/mob/MobEntity MOB_FLAGS Lnet/minecraft/entity/data/TrackedData;
+accessible field net/minecraft/entity/mob/MobEntity ATTACKING_FLAG I

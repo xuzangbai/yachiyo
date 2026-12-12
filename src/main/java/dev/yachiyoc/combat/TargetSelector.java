@@ -1,14 +1,14 @@
 package dev.yachiyoc.combat;
 
-import net.minecraft.client.MinecraftClient;
-import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.entity.Entity;
+import net.minecraft.entity.LivingEntity;
 import net.minecraft.registry.Registries;
 import net.minecraft.util.math.Box;
 import net.minecraft.util.math.Vec3d;
 
 import java.util.List;
 import java.util.Set;
+import java.util.function.Predicate;
 
 /**
  * Target filtering/sorting independent of any module entrypoint.
@@ -40,47 +40,40 @@ public final class TargetSelector {
      * @param grimEyeHeight 是否按 Grim 的三只候选眼高判定（关掉 = 只认真实眼高，和瞄准/出手门限保持一致）
      * @param priority      多目标时怎么排：纯距离 / 纯准心
      */
-    public record Filter(double range, Set<String> entityIds, boolean throughWalls, boolean livingOnly,
-                         boolean grimEyeHeight, TargetPriority priority) {
+    public record Filter(double range, Set<String> entityIds, boolean throughWalls,
+                         boolean grimEyeHeight, TargetPriority priority, Predicate<Entity> allowed) {
+        public static Filter priority(double range, Set<String> ids, boolean grimEyeHeight) {
+            return new Filter(range, ids, true, grimEyeHeight, TargetPriority.NEAREST, entity -> true);
+        }
     }
 
-    public static Entity findBest(MinecraftClient client, ClientPlayerEntity player, Filter filter) {
-        if (client.world == null || filter.entityIds().isEmpty()) {
-            return null;
-        }
-        List<Entity> targets = client.world.getEntitiesByClass(Entity.class,
-                player.getBoundingBox().expand(filter.range()),
-                entity -> valid(player, entity, filter));
-        if (targets.isEmpty()) {
-            return null;
-        }
-        boolean expandEyes = filter.grimEyeHeight();
+    /** 两份名单共用一次空间查询，优先名单无目标才处理普通名单。 */
+    public static List<Entity> nearby(LivingEntity player, double range) {
+        return player.getEntityWorld().getEntitiesByClass(Entity.class, player.getBoundingBox().expand(range),
+                entity -> entity != player && entity.isAlive());
+    }
 
-        if (filter.priority() != TargetPriority.CROSSHAIR) {
-            // 纯距离
-            Entity nearest = null;
-            double nearestDistance = Double.MAX_VALUE;
-            for (Entity entity : targets) {
-                double distance = nearest(player, entity, expandEyes);
-                if (distance < nearestDistance) {
-                    nearestDistance = distance;
-                    nearest = entity;
-                }
-            }
-            return nearest;
-        }
-
-        // 纯准心：夹角最小的赢；夹角打平（差 < 0.5°）用距离决胜
-        Vec3d eye = player.getEyePos();
-        Vec3d look = player.getRotationVec(1.0F);
+    public static Entity findBest(LivingEntity player, List<? extends Entity> candidates, Filter filter) {
+        if (filter.entityIds().isEmpty()) return null;
+        boolean crosshair = filter.priority() == TargetPriority.CROSSHAIR;
+        Vec3d eye = crosshair ? player.getEyePos() : null;
+        Vec3d look = crosshair ? player.getRotationVec(1.0F) : null;
         Entity best = null;
         double bestAngle = Double.MAX_VALUE;
         double bestDistance = Double.MAX_VALUE;
-        for (Entity entity : targets) {
-            double angle = crosshairAngle(eye, look, entity.getBoundingBox());
-            double distance = nearest(player, entity, expandEyes);
-            boolean better = best == null
-                    || angle < bestAngle - 0.5D
+        for (Entity entity : candidates) {
+            if (entity == player || !entity.isAlive()
+                    || !filter.entityIds().contains(Registries.ENTITY_TYPE.getId(entity.getType()).toString())) {
+                continue;
+            }
+            double distance = nearest(player, entity, filter.grimEyeHeight());
+            if (distance > filter.range() || !filter.allowed().test(entity)
+                    || (!filter.throughWalls() && !player.canSee(entity))) {
+                continue;
+            }
+            // 最近优先时角度恒等，准心优先时保留原来的 0.5° 平局规则。
+            double angle = crosshair ? crosshairAngle(eye, look, entity.getBoundingBox()) : 0.0D;
+            boolean better = best == null || angle < bestAngle - 0.5D
                     || (angle <= bestAngle + 0.5D && distance < bestDistance);
             if (better) {
                 best = entity;
@@ -137,21 +130,21 @@ public final class TargetSelector {
     /**
      * 候选眼高里离实体碰撞箱最近的那个距离 —— 选目标 / 判定射程都用它。
      *
-     * @see #eyeHeights(ClientPlayerEntity, boolean)
+     * @see #eyeHeights(LivingEntity, boolean)
      */
-    public static double nearest(ClientPlayerEntity player, Entity entity) {
+    public static double nearest(LivingEntity player, Entity entity) {
         return nearest(player, entity, true);
     }
 
-    public static double nearest(ClientPlayerEntity player, Entity entity, boolean expandEyes) {
+    public static double nearest(LivingEntity player, Entity entity, boolean expandEyes) {
         return nearest(player, entity.getBoundingBox(), expandEyes);
     }
 
-    public static double nearest(ClientPlayerEntity player, Box box) {
+    public static double nearest(LivingEntity player, Box box) {
         return nearest(player, box, true);
     }
 
-    public static double nearest(ClientPlayerEntity player, Box box, boolean expandEyes) {
+    public static double nearest(LivingEntity player, Box box, boolean expandEyes) {
         Vec3d feet = player.getEntityPos();
         double best = Double.MAX_VALUE;
         for (double height : eyeHeights(player, expandEyes)) {
@@ -170,7 +163,7 @@ public final class TargetSelector {
      *               （潜行 1.27、游泳 0.4 …），和 Grim 的 {@code getPossibleEyeHeights()} 对齐；
      *               {@code false}：只有真实眼高，退回单眼口径
      */
-    private static double[] eyeHeights(ClientPlayerEntity player, boolean expand) {
+    private static double[] eyeHeights(LivingEntity player, boolean expand) {
         if (!expand) {
             return new double[]{player.getEyeHeight(player.getPose())};
         }
@@ -195,7 +188,7 @@ public final class TargetSelector {
      *   <li>{@code boxes} —— 两个碰撞箱之间的距离（比眼距小一大截）</li>
      * </ul>
      */
-    public static String describeDistances(ClientPlayerEntity player, Entity entity) {
+    public static String describeDistances(LivingEntity player, Entity entity) {
         Box box = entity.getBoundingBox();
         return String.format("eye=%.2f bestEye=%.2f boxes=%.2f",
                 reach(player.getEyePos(), entity),
@@ -211,26 +204,5 @@ public final class TargetSelector {
      */
     public static double reach(Vec3d eye, Entity entity) {
         return Math.sqrt(entity.getBoundingBox().squaredMagnitude(eye));
-    }
-
-    public static boolean valid(ClientPlayerEntity player, Entity entity, Filter filter) {
-        if (entity == player || entity.isRemoved()) {
-            return false;
-        }
-        if (filter.livingOnly() && !(entity instanceof net.minecraft.entity.LivingEntity)) {
-            return false;
-        }
-        if (entity instanceof net.minecraft.entity.LivingEntity living
-                && (living.isDead() || living.getHealth() <= 0.0F)) {
-            return false;
-        }
-        String id = Registries.ENTITY_TYPE.getId(entity.getType()).toString();
-        if (!filter.entityIds().contains(id)) {
-            return false;
-        }
-        if (nearest(player, entity, filter.grimEyeHeight()) > filter.range()) {
-            return false;
-        }
-        return filter.throughWalls() || player.canSee(entity);
     }
 }

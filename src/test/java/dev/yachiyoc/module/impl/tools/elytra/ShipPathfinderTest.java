@@ -52,7 +52,14 @@ public final class ShipPathfinderTest {
         var target = new Vec3d(6.5,8+skull.maxY,skull.getCenter().z-.22);
         var mount = new BlockPos(6,8,1);
         var deck = new Vec3d(6.5,11,7.5);
+        checkBowDetours();
+        // Standing on the bottom half of the first stair after a short jump.
+        var stair = new Vec3d(6.5,11.5,6.86);
+        var rejoined = search(blocks).path(stair,target,mount,Set.of());
+        assert !rejoined.isEmpty() && rejoined.getLast().equals(target) : "Lost the bow from the lower stair";
+        assert search(blocks).walkable(stair,rejoined.getFirst(),false);
         checkMiningRoute(blocks,bowHull,deck,target,mount);
+        checkMiningDetour(blocks,bowHull,deck,target,mount);
         checkFallLanding(blocks,target);
         var hull = blocks.entrySet().stream()
                 .flatMap(entry -> entry.getValue().stream().map(box -> box.offset(entry.getKey()))).toList();
@@ -104,6 +111,58 @@ public final class ShipPathfinderTest {
         assert search(blocks).path(a,b,null,Set.of()).get(1).z==1.5;
     }
 
+    private static void checkBowDetours() {
+        var solid = List.of(new Box(0,0,0,1,1,1));
+        for (Direction d : Direction.Type.HORIZONTAL) {
+            BlockPos origin = new BlockPos(-97,70,-23);
+            Direction side = d.rotateYClockwise();
+            BlockPos mount = origin.offset(d,4), skull = mount.offset(d);
+            Vec3d start = origin.up().toBottomCenterPos(), target = skull.up().toBottomCenterPos();
+            var blocks = new HashMap<BlockPos,List<Box>>();
+            for (int i=0; i<=5; i++) blocks.put(origin.offset(d,i),solid);
+            // A two-high obstruction forces the first move away from the direct line.
+            BlockPos wall = origin.offset(d);
+            blocks.put(wall.up(),solid);
+            blocks.put(wall.up(2),solid);
+            for (int i=0; i<=2; i++) blocks.put(origin.offset(d,i).offset(side),solid);
+            var mine = new ShipPathfinder(p -> blocks.getOrDefault(p,List.of()),p -> false);
+            var around = mine.path(start,target,mount,Set.of());
+            assert !around.isEmpty() && around.get(1).equals(origin.offset(side).up().toBottomCenterPos())
+                    && around.getLast().equals(target) : "Missed a walkable detour "+d+" "+around;
+            for (int i=1;i<around.size();i++)
+                assert search(blocks).passage(around.get(i-1),around.get(i),i==around.size()-1,Set.of());
+            var cutter = new ShipPathfinder(p -> blocks.getOrDefault(p,List.of()),p -> p.equals(wall.up()) || p.equals(wall.up(2)));
+            var direct = cutter.path(start,target,mount,Set.of());
+            assert direct.size()==6 && cutter.walkablePrefix(direct,true)==1 : direct;
+            assert !cutter.walkable(start,direct.get(1),false);
+            var badStep = new ShipPathfinder.Edge(start,direct.get(1));
+            var bypass = cutter.path(start,target,mount,Set.of(badStep));
+            assert !bypass.isEmpty() && !bypass.get(1).equals(badStep.to()) : bypass;
+            // The block under the player's center can be air while the feet still overlap the deck.
+            Vec3d outside = start.add(Vec3d.of(side.getOpposite().getVector()).multiply(.67));
+            var edge = search(blocks).path(outside,target,mount,Set.of());
+            assert !edge.isEmpty() && edge.getFirst().equals(start) : "Could not recenter from "+outside;
+            // The block behind the head is inaccessible. Approach from supported side blocks.
+            blocks.put(mount.up(),solid);
+            blocks.put(mount.up(2),solid);
+            for (int i=3; i<=5; i++) blocks.put(origin.offset(d,i).offset(side),solid);
+            var lateral = search(blocks).path(start,target,mount,Set.of());
+            assert !lateral.isEmpty() && lateral.get(lateral.size()-2).equals(skull.offset(side).up().toBottomCenterPos())
+                    : "No side approach to the head "+lateral;
+            blocks.remove(skull.offset(side));
+            assert search(blocks).path(start,target,mount,Set.of()).isEmpty();
+        }
+        var corner = new HashMap<BlockPos,List<Box>>();
+        corner.put(BlockPos.ORIGIN,solid);
+        corner.put(BlockPos.ORIGIN.east(),solid);
+        corner.put(new BlockPos(1,1,1),solid);
+        Vec3d at = new Vec3d(.5,1,.5), next = at.add(1,0,0);
+        assert search(corner).walkable(at,next,false);
+        assert !search(corner).walkable(at.add(0,0,.4),next,false) : "Would clip a corner after drift";
+        corner.put(BlockPos.ORIGIN.up().east(),solid);
+        assert !search(corner).walkable(at,next,false) : "Would walk through a new obstruction";
+    }
+
     private static void checkCabinExit(Map<BlockPos,List<Box>> blocks, Set<BlockPos> hull,
                                        BlockPos deck, Predicate<Box> clear) {
         assert ShipActions.supportBlock(ItemStack.EMPTY)==null;
@@ -153,6 +212,26 @@ public final class ShipPathfinderTest {
         assert !alternatives.sites().isEmpty() && Collections.disjoint(unreachable,alternatives.sites());
     }
 
+    private static void checkMiningDetour(Map<BlockPos,List<Box>> ship, Set<BlockPos> hull,
+                                          Vec3d deck, Vec3d target, BlockPos mount) {
+        var blocks = new HashMap<>(ship);
+        // A player-built walkway along one side of the real bow.
+        for (int z=0; z<=5; z++)
+            blocks.put(new BlockPos(7,Math.min(11,9+z),z),List.of(new Box(0,0,0,1,1,1)));
+        var denied = new HashSet<BlockPos>();
+        Predicate<BlockPos> canMine = p -> hull.contains(p) && !p.equals(mount) && !denied.contains(p);
+        var planner = new ShipPathfinder(p -> blocks.getOrDefault(p,List.of()),canMine);
+        var original = planner.path(deck,target,mount,Set.of());
+        int firstCut = planner.walkablePrefix(original,true);
+        assert firstCut>0 && firstCut<original.size() : original;
+        var failed = new ShipPathfinder.Edge(original.get(firstCut-1),original.get(firstCut));
+        assert planner.passage(failed.from(),failed.to(),false,denied) && !denied.isEmpty();
+        var rerouted = planner.path(failed.from(),target,mount,Set.of(failed));
+        assert !rerouted.isEmpty() && rerouted.getLast().equals(target)
+                && rerouted.stream().anyMatch(p -> p.x==7.5) : "Still trying to mine "+denied+" via "+rerouted;
+        assert planner.walkablePrefix(rerouted,true)==rerouted.size() : "Walkway needs no mining "+rerouted;
+    }
+
     private static void checkMiningRoute(Map<BlockPos,List<Box>> ship, Set<BlockPos> hull, Vec3d feet, Vec3d target, BlockPos mount) {
         var blocks=new HashMap<>(ship);
         int broken=0;
@@ -165,6 +244,8 @@ public final class ShipPathfinderTest {
             assert next.x==feet.x && next.z<feet.z && feet.y-next.y<=3 : path;
             var cuts=new LinkedHashSet<BlockPos>();
             assert planner.passage(feet,next,next.equals(target),cuts);
+            assert planner.walkable(feet,next,next.equals(target))==cuts.isEmpty();
+            assert (planner.walkablePrefix(path,true)>1)==cuts.isEmpty();
             if (cuts.isEmpty()) {
                 feet=next;
             } else {

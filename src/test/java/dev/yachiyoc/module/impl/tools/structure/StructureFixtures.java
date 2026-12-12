@@ -4,14 +4,16 @@ import com.mojang.authlib.yggdrasil.ServicesKeySet;
 import net.minecraft.Bootstrap;
 import net.minecraft.SharedConstants;
 import net.minecraft.registry.RegistryKeys;
+import net.minecraft.server.world.ServerWorld;
 import net.minecraft.util.ApiServices;
 import net.minecraft.world.World;
 import net.minecraft.world.chunk.ChunkStatus;
 import java.nio.file.Files;
 import java.util.*;
+import java.util.function.Consumer;
 
 public final class StructureFixtures {
-    public static void run() throws Exception {
+    private static PredictionServer openServer() throws Exception {
         SharedConstants.createGameVersion();
         Bootstrap.initialize();
         net.minecraft.registry.Registries.bootstrap();
@@ -25,7 +27,19 @@ public final class StructureFixtures {
             net.minecraft.registry.tag.TagGroupLoader.startReload(resources, shared).forEach(load -> load.apply());
         }
         var services = new ApiServices(null, ServicesKeySet.EMPTY, null, null, null);
-        try (var server = PredictionServer.open(42L, Map.of(), services)) {
+        return PredictionServer.open(42L, Map.of(), services);
+    }
+
+    public static void withWorld(Consumer<ServerWorld> checks) throws Exception {
+        try (var server = openServer()) {
+            checks.accept(server.getOverworld());
+        } finally {
+            net.minecraft.util.Util.shutdownExecutors();
+        }
+    }
+
+    public static void run() throws Exception {
+        try (var server = openServer()) {
             var end = server.getWorld(World.END);
             var ids = end.getRegistryManager().getOrThrow(RegistryKeys.STRUCTURE).getIds();
             if (ids.size() != 34) throw new AssertionError(ids);

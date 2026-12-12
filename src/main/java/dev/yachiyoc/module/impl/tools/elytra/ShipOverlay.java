@@ -37,6 +37,12 @@ final class ShipOverlay {
                 Vec3d from = client.player.getEntityPos().add(0,.08,0);
                 for (Vec3d point : walk) {
                     Vec3d to = point.add(0,.08,0);
+                    // Show the checked sweep: climb before crossing, descend after clearing the lip.
+                    if (Math.abs(from.y-to.y)>.01 && from.subtract(to).horizontalLength()>.01) {
+                        Vec3d corner = from.y<to.y ? new Vec3d(from.x,to.y,from.z) : new Vec3d(to.x,from.y,to.z);
+                        render.line(from,corner,FLOOR,2);
+                        from = corner;
+                    }
                     if (from.squaredDistanceTo(to) > .0001) render.line(from,to,FLOOR,2);
                     render.box(Box.of(to,.16,.10,.16),0x8855E6FF,NEXT,ShapeMode.BOTH);
                     from = to;

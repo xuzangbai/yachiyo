@@ -343,12 +343,31 @@ final class ShipActions {
 
     BlockHitResult hit(BlockPos pos) {
         var shape = mc.world.getBlockState(pos).getOutlineShape(mc.world, pos);
-        if (shape.isEmpty()) return null;
-        Vec3d center = shape.getBoundingBox().offset(pos).getCenter();
-        var result = mc.world.raycast(new RaycastContext(mc.player.getEyePos(), center,
+        if (shape.isEmpty() || !mc.player.canInteractWithBlockAt(pos,0)) return null;
+        return hitAt(pos,shape.getBoundingBox().offset(pos).getCenter());
+    }
+
+    BlockHitResult hullHit(BlockPos pos) {
+        var center = hit(pos);
+        if (center!=null || !mc.player.canInteractWithBlockAt(pos,0)) return center;
+        // A stair or the lip of the cut can hide the center but leave a face exposed.
+        var shape = mc.world.getBlockState(pos).getOutlineShape(mc.world,pos);
+        for (Box box : shape.getBoundingBoxes()) {
+            Vec3d middle=box.offset(pos).getCenter();
+            for (Direction d : Direction.values()) {
+                var point=middle.add(.48*d.getOffsetX()*box.getLengthX(),
+                        .48*d.getOffsetY()*box.getLengthY(),.48*d.getOffsetZ()*box.getLengthZ());
+                var hit=hitAt(pos,point);
+                if (hit!=null) return hit;
+            }
+        }
+        return null;
+    }
+
+    private BlockHitResult hitAt(BlockPos pos, Vec3d point) {
+        var result = mc.world.raycast(new RaycastContext(mc.player.getEyePos(), point,
                 RaycastContext.ShapeType.OUTLINE, RaycastContext.FluidHandling.NONE, mc.player));
-        return result.getType() == HitResult.Type.BLOCK && result.getBlockPos().equals(pos)
-                && mc.player.canInteractWithBlockAt(pos, 0) ? result : null;
+        return result.getType() == HitResult.Type.BLOCK && result.getBlockPos().equals(pos) ? result : null;
     }
 
     BlockPos surface(int x, int z) {
@@ -592,10 +611,13 @@ final class ShipActions {
 
     void mine(BlockPos pos) {
         var hit = hit(pos);
-        if (hit == null) return;
+        if (hit != null) mine(hit);
+    }
+
+    void mine(BlockHitResult hit) {
         if (!aimed(hit.getPos())) return;
         minedThisTick = true;
-        if (mc.interactionManager.updateBlockBreakingProgress(pos, hit.getSide())) mc.player.swingHand(Hand.MAIN_HAND);
+        if (mc.interactionManager.updateBlockBreakingProgress(hit.getBlockPos(), hit.getSide())) mc.player.swingHand(Hand.MAIN_HAND);
         sent();
     }
 }

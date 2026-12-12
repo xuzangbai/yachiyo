@@ -140,6 +140,7 @@ tasks.register('autoFillTest', JavaExec) {
 }
 
 tasks.named('test', Test) {
+    exclude 'dev/yachiyoc/combat/AuraTargetTest.class'
     exclude 'dev/yachiyoc/module/impl/tools/elytra/ShipPathfinderTest.class'
     exclude 'dev/yachiyoc/module/impl/tools/structure/StructureFinderTest.class'
     exclude 'dev/yachiyoc/module/impl/tools/structure/StructureFixtures.class'
@@ -151,6 +152,18 @@ tasks.named('test', Test) {
     exclude 'dev/yachiyoc/render/esp/SonarGeometryTest.class'
     exclude 'dev/yachiyoc/render/NameTagLayoutTest.class'
     exclude 'dev/yachiyoc/ui/loading/LoadingAnimationTest.class'
+}
+
+tasks.register('auraTargetTest', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'dev.yachiyoc.combat.AuraTargetTest'
+    def fixtureDir = layout.buildDirectory.dir('aura-fixture').get().asFile
+    workingDir fixtureDir
+    doFirst { fixtureDir.mkdirs() }
+    systemProperty 'fabric.development', 'true'
+    systemProperty 'fabric.classPathGroups', sourceSets.main.output.files.join(File.pathSeparator)
+    enableAssertions = true
 }
 
 tasks.register('structureFinderTest', JavaExec) {
@@ -182,6 +195,7 @@ tasks.register('shipPathfinderTest', JavaExec) {
 }
 
 tasks.named('check') {
+    dependsOn tasks.named('auraTargetTest')
     dependsOn tasks.named('shipPathfinderTest')
     dependsOn tasks.named('structureFinderTest')
     dependsOn tasks.named('shipRouteTest')

@@ -3,6 +3,7 @@ package dev.yachiyoc.module.impl.combat;
 import dev.yachiyoc.combat.AttackScheduler;
 import dev.yachiyoc.combat.GhostHand;
 import dev.yachiyoc.combat.GrimReach;
+import dev.yachiyoc.combat.NeutralMobFilter;
 import dev.yachiyoc.combat.TargetPriority;
 import dev.yachiyoc.combat.TargetSelector;
 import dev.yachiyoc.combat.WeaponCategory;
@@ -60,6 +61,11 @@ public final class Aura extends Module {
             add(new DoubleSetting("aura", "range", 3.0, 1.0, 6.0, 0.1));
     private final RegistryListSetting targets = add(new RegistryListSetting(
             "aura", "targets", RegistryKind.ENTITY_TARGET, DEFAULT_TARGETS));
+    private final BoolSetting filterNeutral = add(new BoolSetting("aura", "filter_neutral", true));
+    private final NeutralMobFilter neutralMobs = new NeutralMobFilter();
+    private final RegistryListSetting priorityTargets = add(new RegistryListSetting(
+            "aura", "priority_targets", RegistryKind.ENTITY_TARGET,
+            List.of("minecraft:shulker_bullet", "minecraft:fireball")));
     private final BoolSetting throughWalls =
             add(new BoolSetting("aura", "through_walls", false));
     /**
@@ -143,7 +149,8 @@ public final class Aura extends Module {
 
     public Aura() {
         super("aura", ModuleCategory.COMBAT, true);
-        group("targeting", range, targets, targetPriority, throughWalls, grimEyeHeight, reachMargin);
+        group("targeting", range, targets, filterNeutral, priorityTargets, targetPriority,
+                throughWalls, grimEyeHeight, reachMargin);
         group("attack", rotation, attackDelay, pauseEating);
         group("weapons", autoSwap, weaponType, switchMode, swapInventory, weaponCooldown);
         group("mace", maceSwap, maceFall, maceSpoof, maceSilent, maceSpoofHeight);
@@ -191,8 +198,8 @@ public final class Aura extends Module {
         maceSpoofHeight.visibleWhen(() -> autoSwap.get() && maceSwap.get() && maceSpoof.get());
         maceSpoofHeight.description(() -> net.minecraft.text.Text.translatable(
                 "setting.yachiyoc.aura.mace_spoof_height.description"));
-        for (Setting<?> setting : List.of(espEnabled, espStyle, espThroughWalls, espThickness, espSonarRadius,
-                espSonarPeriod, espSonarSpacing, espSonarSpokes, espHaloAmplitude)) {
+        for (Setting<?> setting : List.of(filterNeutral, priorityTargets, espEnabled, espStyle, espThroughWalls,
+                espThickness, espSonarRadius, espSonarPeriod, espSonarSpacing, espSonarSpokes, espHaloAmplitude)) {
             setting.description(() -> Text.translatable(setting.translationKey() + ".description"));
         }
         espStyle.visibleWhen(espEnabled::get);
@@ -213,6 +220,7 @@ public final class Aura extends Module {
     @Override
     public void onDisable() {
         espTarget = null;
+        neutralMobs.trackLocalPlayer(null);
         RotationManager.clearAim();
         ClientPlayerEntity player = MinecraftClient.getInstance().player;
         if (player != null) {
@@ -271,6 +279,8 @@ public final class Aura extends Module {
     }
 
     private void tick(MinecraftClient client) {
+        neutralMobs.trackLocalPlayer(enabled() && filterNeutral.get() && client.getServer() != null
+                && client.player != null ? client.player.getUuid() : null);
         // 注意：这里刻意不检查 currentScreen —— 开着背包/箱子/聊天/ClickGUI 时也要继续打。
         // 只在世界被暂停（单机暂停菜单、/tick freeze）时停手，否则请求会一直堆在集成服务端那边。
         if (!enabled() || client.player == null || client.world == null
@@ -281,11 +291,45 @@ public final class Aura extends Module {
         aimAndAttack(client, player);
     }
 
+    private Entity priorityTarget(ClientPlayerEntity player, List<Entity> nearby) {
+        if (priorityTargets.count() == 0) return null;
+        var filter = TargetSelector.Filter.priority(range.get(), Set.copyOf(priorityTargets.selected()),
+                grimEyeHeight.get());
+        return TargetSelector.findBest(player, nearby, filter);
+    }
+
+    // 延迟动作在下一次 Aura.tick 之前执行。中立生物消气或白名单实体进入范围时，取消排队的普通攻击。
+    private boolean canFinishAttack(MinecraftClient client, ClientPlayerEntity player, Entity target) {
+        if (!enabled() || client.player != player || client.world != target.getEntityWorld()) return false;
+        if (filterNeutral.get() && !neutralMobs.allows(target)) return false;
+        return priorityTargets.count() == 0 || priorityTarget(player, TargetSelector.nearby(player, range.get())) == null;
+    }
+
+    /** 弹射物可能在下一个 tick 就命中，直接用当前手持物出手，不等待换手或延迟旋转。 */
+    private void attackPriority(MinecraftClient client, ClientPlayerEntity player, Entity target) {
+        espTarget = target;
+        RotationManager.clearAim();
+        Vec3d direction = GrimReach.directionFor(player.getEyePos(), target.getBoundingBox(), range.get());
+        float[] angles = RotationManager.anglesTo(direction.x, direction.y, direction.z);
+        RotationManager.snapAim(player, angles[0], angles[1]);
+        try {
+            AttackScheduler.attackNow(client, player, target);
+        } finally {
+            RotationManager.snapAfterAttack(player, angles[0], angles[1]);
+        }
+    }
+
     private void aimAndAttack(MinecraftClient client, ClientPlayerEntity player) {
+        List<Entity> nearby = TargetSelector.nearby(player, range.get());
+        Entity priority = priorityTarget(player, nearby);
+        if (priority != null) {
+            attackPriority(client, player, priority);
+            return;
+        }
         boolean swap = autoSwap.get();
         WeaponSwitchMode mode = switchMode.get();
         if (pauseEating.get() && isConsuming(player)) {
-            // 吃 / 喝（只认消耗品）：整个光环停手 —— 不锁定目标、不转头、不出手，
+            // 吃 / 喝（只认消耗品）：暂停普通攻击 —— 不锁定目标、不转头、不出手，
             // 也不动玩家的手（这里刻意不 release：快捷栏换手的收尾会把选中格拨回去，
             // 那样会把正在吃的食物换掉，等于打断进食）。
             RotationManager.clearAim();
@@ -295,14 +339,15 @@ public final class Aura extends Module {
         }
         Entity target;
         if (cabinGuard != null) {
-            var filter = new TargetSelector.Filter(range.get(),Set.of("minecraft:shulker"),false,true,
-                    grimEyeHeight.get(),targetPriority.get());
-            target = cabinGuard.getBlockPos().equals(guardPosition) && TargetSelector.valid(player,cabinGuard,filter)
-                    ? cabinGuard : null;
+            var filter = new TargetSelector.Filter(range.get(), Set.of("minecraft:shulker"), false,
+                    grimEyeHeight.get(), targetPriority.get(), entity -> entity == cabinGuard);
+            target = cabinGuard.getBlockPos().equals(guardPosition)
+                    ? TargetSelector.findBest(player, nearby, filter) : null;
         } else {
-            target = TargetSelector.findBest(client, player,
+            target = TargetSelector.findBest(player, nearby,
                     new TargetSelector.Filter(range.get(), Set.copyOf(targets.selected()),
-                            throughWalls.get(), false, grimEyeHeight.get(), targetPriority.get()));
+                            throughWalls.get(), grimEyeHeight.get(), targetPriority.get(),
+                            entity -> !filterNeutral.get() || neutralMobs.allows(entity)));
         }
         if (target == null) {
             RotationManager.clearAim();
@@ -385,6 +430,10 @@ public final class Aura extends Module {
             return;
         }
         RotationManager.run(rotationMode, angles[0], angles[1], () -> {
+            if ((deferredAttack || rotationMode == RotationMode.MOVEMENT_POST)
+                    && !canFinishAttack(client, player, target)) {
+                return;
+            }
             try {
                 // 出手前先把「位置 + 瞄准角」立刻发给服务端，再出刀。
                 // SLM 的 LegacySnapRotManager#snapAt、Hachimi 的 MovementTracker#Mj 都是这一步：
