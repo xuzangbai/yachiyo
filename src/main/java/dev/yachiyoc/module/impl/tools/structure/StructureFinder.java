@@ -170,6 +170,12 @@ public final class StructureFinder extends Module {
         try { return Long.parseLong(seedText(mc)); } catch (NumberFormatException e) { throw failure("seed_needed"); }
     }
 
+    /** Client-thread identifier for resuming a pending result in the same world and seed. */
+    public UUID archiveId() {
+        var mc = MinecraftClient.getInstance();
+        return StructureArchive.id(source(mc).scope,seed(mc));
+    }
+
     /** Returns the saved hierarchy for the current world and seed, across all three dimensions. */
     public CompletableFuture<List<StructureResult>> history() {
         return archiveTask(archive -> List.copyOf(archive.load().structures().values()));
@@ -199,10 +205,12 @@ public final class StructureFinder extends Module {
     }
 
     /**
-     * Requests the next unseen structure in real-time mode. Coordinates are native to dimension.
+     * Requests the next unseen structure independently of the screen's mode and selection.
+     * Coordinates are native to the requested dimension.
      * Type accepts a registry ID, an empty string for all vanilla structures, end_city/with_ship,
      * end_city/no_ship, or end_ship for the ship itself.
      * Successful futures complete after Xaero export and atomic history commit. Requests are serialized.
+     * From the client thread, cancel the returned future to stop only this search.
      */
     public CompletableFuture<List<StructureResult>> requestNext(RegistryKey<World> dimension, BlockPos origin, String type) {
         return requestNext(dimension, origin, type, 1);
@@ -237,6 +245,9 @@ public final class StructureFinder extends Module {
             var types = StructureFilter.choices(dim).stream().filter(selected::contains).toList();
             if (!types.isEmpty()) filters.put(dim, StructureFilter.of(types));
         }
+        if (filters.isEmpty()) return CompletableFuture.failedFuture(failure("none_selected"));
+        if ((count > 0) != (mode.get() == Mode.REALTIME))
+            return CompletableFuture.failedFuture(failure("mode_mismatch"));
         return submit(filters, origin.toImmutable(), count);
     }
 
@@ -244,8 +255,6 @@ public final class StructureFinder extends Module {
         var mc = MinecraftClient.getInstance();
         if (!mc.isOnThread()) return mc.submit(() -> submit(filters, origin, count)).thenCompose(f -> f);
         try {
-            if (filters.isEmpty()) throw failure("none_selected");
-            if ((count > 0) != (mode.get() == Mode.REALTIME)) throw failure("mode_mismatch");
             if (Math.abs((long)origin.getX()) >= StructureSearch.WORLD_EDGE || Math.abs((long)origin.getZ()) >= StructureSearch.WORLD_EDGE)
                 throw failure("origin_invalid");
             if (!StructureFilter.DIMENSIONS.containsAll(filters.keySet())) throw failure("dimension_invalid");
@@ -265,14 +274,16 @@ public final class StructureFinder extends Module {
             }
             var services = mc.getApiServices();
             var minimap = mc.runDirectory.toPath().resolve("xaero/minimap");
+            var request = new CompletableFuture<List<StructureResult>>();
             Runnable check = () -> {
-                if (generation.get() != ticket) throw new CancellationException();
+                if (request.isCancelled() || generation.get() != ticket) throw new CancellationException();
             };
-            return CompletableFuture.supplyAsync(() -> {
+            return request.completeAsync(() -> {
                 check.run();
                 try {
                     var archive = new StructureArchive(directory, src.scope, seed);
                     var known = archive.load();
+                    check.run();
                     var results = new ArrayList<StructureResult>();
                     var sim = prediction(new Context(src.scope, seed, generators, ticket), services);
                     try {
@@ -317,6 +328,7 @@ public final class StructureFinder extends Module {
                         }
                         exported.join();
                         for (var result : results) known.remember(result);
+                        check.run();
                         archive.save(known);
                     }
                     return List.copyOf(results);

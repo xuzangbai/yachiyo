@@ -14,9 +14,14 @@ final class ExpeditionLog {
     record Placed(String kind, int x, int y, int z, String item, int before, String name) {}
     enum Clear { ROUTE, QUEUE, STOPS, HEADS, ALL }
     static final class Trip {
+        // All routes saved before the source selector came from Xaero.
+        ShipRoute.Source routeSource = ShipRoute.Source.XAERO;
         List<ShipRoute.Point> route = List.of();
         ShipRoute.Point origin;
         int next;
+        // Finder caches the result as soon as it is returned. Keep the unfinished
+        // leg separately so switching modes also preserves the manual itinerary.
+        RealtimeRoute.Leg live;
         Placed placed;
         // Null identifies legacy journals that only stored the route cursor.
         Set<Long> visited;
@@ -29,7 +34,8 @@ final class ExpeditionLog {
         private Map<Long,Direction> sternDirections = new HashMap<>();
         private transient Set<ShipRoute.Point> handledStops;
 
-        void plan(List<ShipRoute.Point> points, ShipRoute.Point start, boolean revisit) {
+        void plan(List<ShipRoute.Point> points, ShipRoute.Point start, boolean revisit, ShipRoute.Source source) {
+            routeSource = source;
             route = points;
             origin = start;
             next = 0;
@@ -41,6 +47,17 @@ final class ExpeditionLog {
 
         Set<ShipRoute.Point> excludedHeads() {
             return revisitHeads == null ? completedHeads : revisitHeads;
+        }
+
+        boolean handledShip(ShipRoute.Point center) {
+            if (visited.contains(center.column())) return true;
+            for (var stern : Direction.Type.HORIZONTAL) {
+                var head = ShipRoute.shipHead(center,stern);
+                if (!completedHeads.contains(head)) continue;
+                var recorded = sternDirections.get(BlockPos.asLong(head.x(),head.y(),head.z()));
+                if (recorded == null || recorded == stern) return true;
+            }
+            return false;
         }
 
         void recordHead(ShipRoute.Point head) {
@@ -152,27 +169,42 @@ final class ExpeditionLog {
         return trip;
     }
 
+    Trip replan(String world, List<ShipRoute.Point> points, ShipRoute.Point start, boolean revisit,
+                ShipRoute.Source source) throws IOException {
+        Trip previous = trip(world);
+        Trip updated = JSON.fromJson(JSON.toJsonTree(previous),Trip.class);
+        updated.plan(points,start,revisit,source);
+        return replace(world,previous,updated);
+    }
+
     Trip clear(String world, Clear what) throws IOException {
         Trip previous = trip(world);
-        // Keep the live preview and cached journal intact if the atomic save fails.
-        if (what == Clear.ALL) worlds.remove(world);
-        else {
-            Trip updated = JSON.fromJson(JSON.toJsonTree(previous),Trip.class);
-            switch (what) {
-                case ROUTE -> updated.plan(List.of(),null,false);
-                case QUEUE -> {
-                    updated.pendingHeads.clear();
-                    updated.activeHead = null;
-                }
-                case STOPS -> updated.visited.clear();
-                case HEADS -> {
-                    updated.completedHeads.clear();
-                    if (updated.revisitHeads != null) updated.revisitHeads.clear();
-                    updated.sternDirections.clear();
-                }
+        if (what == Clear.ALL) return replace(world,previous,null);
+        Trip updated = JSON.fromJson(JSON.toJsonTree(previous),Trip.class);
+        switch (what) {
+            case ROUTE -> {
+                updated.plan(List.of(),null,false,updated.routeSource);
+                updated.live = null;
             }
-            worlds.put(world,updated);
+            case QUEUE -> {
+                updated.pendingHeads.clear();
+                updated.activeHead = null;
+                if (updated.live != null) updated.live = updated.live.withHead(null);
+            }
+            case STOPS -> updated.visited.clear();
+            case HEADS -> {
+                updated.completedHeads.clear();
+                if (updated.revisitHeads != null) updated.revisitHeads.clear();
+                updated.sternDirections.clear();
+            }
         }
+        return replace(world,previous,updated);
+    }
+
+    // Keep the live preview and cached journal intact if the atomic save fails.
+    private Trip replace(String world, Trip previous, Trip updated) throws IOException {
+        if (updated == null) worlds.remove(world);
+        else worlds.put(world,updated);
         try { save(); }
         catch (IOException | RuntimeException e) {
             worlds.put(world,previous);

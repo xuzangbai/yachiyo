@@ -19,13 +19,22 @@ final class ShipOverlay {
     private Vec3d[] vertices = {};
     private Box[] legBounds = {};
 
-    void draw(MinecraftClient client, ExpeditionLog.Trip trip, Vec3d landing, Vec3d lock, List<Vec3d> walk,
+    void draw(MinecraftClient client, ExpeditionLog.Trip trip, RealtimeRoute.Leg live, Vec3d landing, Vec3d lock, List<Vec3d> walk,
               FlightPreview flight) {
-        if (trip == null && landing == null && walk.isEmpty() && (flight == null || flight.forward.points.isEmpty())) return;
+        if (trip == null && live == null && landing == null && walk.isEmpty() && (flight == null || flight.forward.points.isEmpty())) return;
         boolean previous = render.throughWalls();
         render.throughWalls(true);
         try {
             if (trip != null && trip.route != null && !trip.route.isEmpty()) drawRoute(client,trip);
+            if (live != null) {
+                var camera = render.cameraPos();
+                var to = center(live.center());
+                double range = Math.max(96,client.options.getViewDistance().getValue()*16.0);
+                drawLeg(center(live.origin()),to,camera,range,NEXT,2.5f);
+                if (camera.squaredDistanceTo(to) <= range*range)
+                    render.box(Box.of(to,1,1,1),0x4455E6FF,NEXT,ShapeMode.BOTH);
+                drawMarker(camera,to,Text.translatable("elytra.yachiyoc.live_marker",Math.round(camera.distanceTo(to))));
+            }
             if (landing != null) drawLanding(landing,lock);
             if (flight != null) {
                 for (int i=1;i<flight.route.size();i++)
@@ -89,15 +98,18 @@ final class ShipOverlay {
                 drawLeg(from,to,camera,range,color,i == trip.next ? 2.5f : 1.5f);
             }
             if (visible.contains(to)) render.box(Box.of(to,1,1,1),(color & 0xFFFFFF) | 0x44000000,color,ShapeMode.BOTH);
-            if (i == trip.next) {
-                Vec3d offset = to.subtract(camera);
-                double distance = offset.length();
-                double labelDistance = Math.min(distance,64);
-                Vec3d anchor = distance > 64 ? camera.add(offset.multiply(64/distance)) : to;
-                render.text(Text.translatable("elytra.yachiyoc.route_marker",i+1,route.size(),Math.round(distance)),
-                        anchor.add(0,Math.max(1,labelDistance*0.025),0),Math.max(1,(float)labelDistance/16),NEXT,true,true);
-            }
+            if (i == trip.next) drawMarker(camera,to,Text.translatable("elytra.yachiyoc.route_marker",
+                    i+1,route.size(),Math.round(camera.distanceTo(to))));
         }
+    }
+
+    private void drawMarker(Vec3d camera, Vec3d to, Text label) {
+        Vec3d offset = to.subtract(camera);
+        double distance = offset.length();
+        double labelDistance = Math.min(distance,64);
+        Vec3d anchor = distance > 64 ? camera.add(offset.multiply(64/distance)) : to;
+        render.text(label,anchor.add(0,Math.max(1,labelDistance*0.025),0),
+                Math.max(1,(float)labelDistance/16),NEXT,true,true);
     }
 
     private static Vec3d center(ShipRoute.Point point) {

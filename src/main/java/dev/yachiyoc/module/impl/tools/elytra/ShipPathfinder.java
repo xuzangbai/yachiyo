@@ -43,6 +43,13 @@ final class ShipPathfinder {
         return false;
     }
 
+    // A crouching player can advance while any part of the footprint remains
+    // supported within step height. Probe the next tap, including on thin rods.
+    boolean canSneakForward(Vec3d feet, Vec3d axis) {
+        Vec3d next = feet.add(axis.multiply(.08));
+        return !clear(new Box(next.x-.30,next.y-.60,next.z-.30,next.x+.30,next.y,next.z+.30));
+    }
+
     private static Box body(Vec3d p) {
         return new Box(p.x-.30,p.y+.001,p.z-.30,p.x+.30,p.y+1.80,p.z+.30);
     }

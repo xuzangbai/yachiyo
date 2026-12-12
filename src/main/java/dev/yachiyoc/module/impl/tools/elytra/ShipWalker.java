@@ -157,7 +157,8 @@ final class ShipWalker {
         if (++stalled>45 || grounded && player.horizontalCollision && stalled>10) return retry(true);
         Vec3d from=index==0 ? to : path.get(index-1);
         boolean skull=mount!=null && index==path.size()-1;
-        if (feet.y<Math.min(from.y,to.y)-.35 || gap>1.65) return retry(false);
+        if (feet.y<Math.min(from.y,to.y)-.35 || gap>1.65
+                || grounded && unexpectedDrop(from,to,feet)) return retry(false);
         // Validate the actual approach, including the first recentering move. Drift
         // at a corner must never authorize cutting an extra block off the route.
         if (grounded && !terrain.walkable(feet,to,skull)) {
@@ -180,8 +181,7 @@ final class ShipWalker {
             return retry(true);
         }
 
-        boolean edge=grounded && terrain.nearEdge(feet,velocity,to.subtract(feet));
-        Input input=steer(from,to,feet,velocity,grounded,edge);
+        Input input=steer(from,to,feet,velocity,grounded,terrain);
         boolean forward=input.aim.horizontalLength()>.035;
         if (forward) actions.yaw(feet.add(input.aim));
         keys(forward,atSkull || input.sneak,input.jump);
@@ -192,13 +192,19 @@ final class ShipWalker {
         return from.y==at.y && at.y==next.y && at.subtract(from).dotProduct(next.subtract(at))>.99;
     }
 
-    static Input steer(Vec3d from,Vec3d to,Vec3d feet,Vec3d velocity,boolean grounded,boolean edge) {
+    // Rejoin from a rod above the planned route, but allow a normal step
+    // down when recentering on a lower stair at the start of a path.
+    static boolean unexpectedDrop(Vec3d from,Vec3d to,Vec3d feet) {
+        return feet.y>to.y+.6 && feet.y>from.y+.001;
+    }
+
+    static Input steer(Vec3d from,Vec3d to,Vec3d feet,Vec3d velocity,boolean grounded,ShipPathfinder terrain) {
         Vec3d aim=to.subtract(feet);
         if (!grounded) return new Input(aim.subtract(velocity.multiply(4,0,4)),false,false);
         if (to.y-feet.y>.6) return new Input(aim,false,true);
         if (from.y-to.y>.6 && feet.y>to.y+.6) {
-            // At .8 the rear of the player's hitbox clears the edge. Coast after each tap
-            // even if the server still reports ground contact for another tick.
+            // Coast once clear of a full block. A narrower support can end
+            // sooner, so use the current footprint to time the uncrouched tap.
             Vec3d axis=new Vec3d(to.x-from.x,0,to.z-from.z).normalize();
             Vec3d offset=feet.subtract(from);
             double along=offset.dotProduct(axis);
@@ -206,10 +212,11 @@ final class ShipWalker {
             if (along>=.80) return new Input(Vec3d.ZERO,false,false);
             if (lateral.horizontalLength()>.045)
                 return new Input(lateral.negate().subtract(velocity.multiply(1.1,0,1.1)),true,false);
-            if (along<.72) return new Input(axis,true,false);
+            if (terrain.canSneakForward(feet,axis)) return new Input(axis,true,false);
             if (velocity.horizontalLength()>.025) return new Input(Vec3d.ZERO,false,false);
             return new Input(axis,false,false);
         }
+        boolean edge=terrain.nearEdge(feet,velocity,aim);
         if (aim.subtract(velocity.multiply(2,0,2)).horizontalLength()<.12)
             return new Input(Vec3d.ZERO,edge,false);
         return new Input(aim.subtract(velocity.multiply(1.1,0,1.1)),edge,false);

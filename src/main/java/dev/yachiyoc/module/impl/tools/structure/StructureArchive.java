@@ -24,10 +24,14 @@ final class StructureArchive {
     private record Location(StructureResult.Position position, StructureResult.Position ship) {}
     private record Positions(int version, String world, long seed, Map<String, Map<String, List<Location>>> dimensions) {}
 
+    static UUID id(String scope, long seed) {
+        return UUID.nameUUIDFromBytes(("1.21.11/" + scope + "/" + seed).getBytes(StandardCharsets.UTF_8));
+    }
+
     StructureArchive(Path directory, String scope, long seed) {
         this.scope = scope;
         this.seed = seed;
-        var id = UUID.nameUUIDFromBytes(("1.21.11/" + scope + "/" + seed).getBytes(StandardCharsets.UTF_8));
+        var id = id(scope,seed);
         file = directory.resolve(id + ".json");
         positionsFile = directory.resolve(id + ".positions.json");
     }

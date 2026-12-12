@@ -1,5 +1,6 @@
 package dev.yachiyoc.module.impl.tools.elytra;
 
+import dev.yachiyoc.module.impl.tools.structure.StructureResult;
 import net.minecraft.util.math.Direction;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -7,6 +8,7 @@ import java.nio.file.Path;
 import java.util.*;
 
 final class ShipRoute {
+    enum Source { XAERO, STRUCTURE_JSON, REALTIME }
     enum Algorithm { BALANCED, NEAREST, CHRISTOFIDES }
     record Point(int x, int y, int z) {
         double distance(Point b) { return Math.hypot((double) x - b.x, (double) z - b.z); }
@@ -17,6 +19,30 @@ final class ShipRoute {
     // ship template this is 14 blocks aft and four blocks above the dragon head.
     static Point shipCenter(Point head, Direction stern) {
         return new Point(head.x()+14*stern.getOffsetX(),head.y()+4,head.z()+14*stern.getOffsetZ());
+    }
+
+    static Point shipHead(Point center, Direction stern) {
+        return new Point(center.x()-14*stern.getOffsetX(),center.y()-4,center.z()-14*stern.getOffsetZ());
+    }
+
+    private static void addPoint(Map<Long, Point> points, Point point) {
+        if (Math.abs((long)point.x()) > 30_000_000 || Math.abs((long)point.z()) > 30_000_000) return;
+        points.putIfAbsent(point.column(), point);
+    }
+
+    static List<Point> fromStructures(List<StructureResult> results) {
+        Map<Long, Point> points = new LinkedHashMap<>();
+        for (var result : results) {
+            if (!"minecraft:the_end".equals(result.dimension())) continue;
+            // The same ship can be archived independently and as part of its city.
+            var ship = switch (result.structure()) {
+                case "minecraft:end_ship" -> result.position();
+                case "minecraft:end_city" -> result.ship();
+                default -> null;
+            };
+            if (ship != null) addPoint(points, new Point(ship.x(), ship.y(), ship.z()));
+        }
+        return new ArrayList<>(points.values());
     }
 
     static List<Point> read(Path source) throws IOException {
@@ -37,9 +63,8 @@ final class ShipRoute {
                 if (f.length > 8 && f[8].equals("1") || f[1].equals("gui.xaero_deathpoint")) continue;
                 try {
                     int x = Integer.parseInt(f[3]), z = Integer.parseInt(f[5]);
-                    if (Math.abs((long)x) > 30_000_000 || Math.abs((long)z) > 30_000_000) continue;
                     int y = f[4].equals("~") ? 80 : Integer.parseInt(f[4]);
-                    points.putIfAbsent(((long)x << 32) ^ (z & 0xffffffffL), new Point(x, y, z));
+                    addPoint(points, new Point(x, y, z));
                 } catch (NumberFormatException ignored) { }
             }
         }

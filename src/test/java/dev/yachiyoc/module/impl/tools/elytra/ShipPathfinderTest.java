@@ -1,5 +1,10 @@
 package dev.yachiyoc.module.impl.tools.elytra;
 
+import dev.yachiyoc.config.ConfigData;
+import dev.yachiyoc.module.ModuleRegistry;
+import dev.yachiyoc.module.setting.DoubleSetting;
+import dev.yachiyoc.module.setting.EnumSetting;
+import dev.yachiyoc.module.setting.Setting;
 import net.minecraft.Bootstrap;
 import net.minecraft.SharedConstants;
 import net.minecraft.block.BlockState;
@@ -32,18 +37,27 @@ public final class ShipPathfinderTest {
         if (!ShipPathfinderTest.class.desiredAssertionStatus()) throw new IllegalStateException();
         SharedConstants.createGameVersion();
         Bootstrap.initialize();
+        checkRealtimeSettings();
         Map<BlockPos,List<Box>> blocks = new HashMap<>();
         Map<BlockPos,BlockState> bow = new HashMap<>();
         Set<BlockPos> chests = new HashSet<>();
         Set<BlockPos> bowHull = new HashSet<>();
         try (var in = ShipPathfinderTest.class.getResourceAsStream("/data/minecraft/structure/end_city/ship.nbt")) {
             var ship = NbtIo.readCompressed(Objects.requireNonNull(in),NbtSizeTracker.ofUnlimitedBytes());
+            var size = ship.getListOrEmpty("size");
+            var center = new BlockBox(0,0,0,size.getInt(0,0)-1,size.getInt(1,0)-1,size.getInt(2,0)-1).getCenter();
+            var waypoint = new ShipRoute.Point(center.getX(),center.getY(),center.getZ());
             var palette = ship.getListOrEmpty("palette");
             for (var entry : ship.getListOrEmpty("blocks")) {
                 var block = (NbtCompound)entry;
                 var pos = block.getListOrEmpty("pos");
                 var p = new BlockPos(pos.getInt(0,0),pos.getInt(1,0),pos.getInt(2,0));
                 var state = NbtHelper.toBlockState(Registries.BLOCK,palette.getCompoundOrEmpty(block.getInt("state",0)));
+                if (state.isOf(Blocks.DRAGON_WALL_HEAD)) {
+                    var stern = state.get(net.minecraft.block.WallSkullBlock.FACING).getOpposite();
+                    assert ShipRoute.shipHead(waypoint,stern).equals(new ShipRoute.Point(p.getX(),p.getY(),p.getZ()))
+                            : "Real-time ship center " + center + " missed dragon head " + p;
+                }
                 if (state.isOf(Blocks.CHEST)) chests.add(p);
                 if (p.getZ()<=2 && Math.abs(p.getX()-6)<=1 && !state.isAir()) bow.put(p,state);
                 blocks.put(p,state.getCollisionShape(EmptyBlockView.INSTANCE,p).getBoundingBoxes());
@@ -100,13 +114,13 @@ public final class ShipPathfinderTest {
         assert !terrain.nearEdge(ledge.add(0,0,1),north.multiply(.1),north);
         assert terrain.nearEdge(ledge,north.multiply(.1),north);
         assert terrain.nearEdge(ledge.add(.3,0,1),Vec3d.ZERO,north);
-        assert !ShipWalker.steer(deck,deck.add(north),deck,Vec3d.ZERO,true,false).sneak();
-        assert ShipWalker.steer(deck,deck.add(north),deck,Vec3d.ZERO,true,true).sneak();
+        assert !ShipWalker.steer(deck,deck.add(north),deck,Vec3d.ZERO,true,terrain).sneak();
+        assert ShipWalker.steer(ledge,ledge.add(north),ledge,Vec3d.ZERO,true,terrain).sneak();
         assert ShipWalker.straight(ledge.add(0,0,2),ledge.add(0,0,1),ledge);
         assert !ShipWalker.straight(ledge.add(0,0,1),ledge,target);
         assert !ShipWalker.straight(ledge.add(0,0,1),ledge,ledge.add(1,0,0));
         assert search(blocks).path(deck,target,mount,Set.of(new ShipPathfinder.Edge(ledge,target))).isEmpty();
-        checkDescent();
+        checkDescent(blocks.get(new BlockPos(6,9,4)));
         assert !search(blocks).path(new Vec3d(6.5,8,2.5),target,mount,Set.of()).isEmpty();
         blocks.remove(new BlockPos(6,8,0));
         assert search(blocks).path(deck,target,mount,Set.of()).isEmpty();
@@ -125,6 +139,33 @@ public final class ShipPathfinderTest {
         assert search(blocks).path(a,b,null,Set.of()).isEmpty();
         for (int x=0;x<=3;x++) blocks.put(new BlockPos(x,0,1),solid);
         assert search(blocks).path(a,b,null,Set.of()).get(1).z==1.5;
+    }
+
+    private static void checkRealtimeSettings() {
+        var registry = new ModuleRegistry();
+        var module = new AutoElytra();
+        registry.register(module);
+        var settings = new HashMap<String,Setting<?>>();
+        for (var setting : module.settings()) settings.put(setting.id(),setting);
+        var mode = (EnumSetting<?>)settings.get("route_source");
+        var limit = (DoubleSetting)settings.get("ship_limit");
+        assert mode.get() == ShipRoute.Source.XAERO && !limit.isVisible() && limit.get() == 0;
+        mode.cycle();
+        assert mode.get() == ShipRoute.Source.STRUCTURE_JSON && settings.get("calculate").isVisible();
+        mode.cycle();
+        assert mode.get() == ShipRoute.Source.REALTIME && limit.isVisible();
+        for (String name : List.of("algorithm","source","revisit","calculate"))
+            assert !settings.get(name).isVisible() : name;
+        limit.startEditing();
+        limit.backspace();
+        limit.typeChar('3');
+        limit.commit();
+        var config = new ConfigData();
+        registry.save(config);
+        mode.reset();
+        limit.reset();
+        registry.load(config);
+        assert mode.get() == ShipRoute.Source.REALTIME && limit.get() == 3;
     }
 
     private static void checkBowDetours() {
@@ -274,6 +315,17 @@ public final class ShipPathfinderTest {
             }
         }
         assert feet.equals(target) && broken>0;
+        // Rejoin from the lip of the real bow rod after the route's actual cuts.
+        var cleared = new ShipPathfinder(p -> blocks.getOrDefault(p,List.of()),p -> false);
+        Vec3d rod = new Vec3d(6.5,10,4.5), lip = rod.add(0,0,-.39);
+        var resumed = cleared.path(lip,target,mount,Set.of());
+        assert resumed.size()>1 && resumed.getFirst().equals(rod) && resumed.getLast().equals(target)
+                && cleared.walkablePrefix(resumed,true)==resumed.size() : "Lost the skull from the rod "+resumed;
+        Vec3d next = resumed.get(1);
+        assert !ShipWalker.unexpectedDrop(rod,next,lip);
+        assert cleared.walkable(lip,next,false);
+        var leave = ShipWalker.steer(rod,next,lip,Vec3d.ZERO,true,cleared);
+        assert !leave.sneak() && leave.aim().z<0 : "Could not step off the vanilla bow rod";
         assert new ShipPathfinder(p -> ship.getOrDefault(p,List.of()),p -> false)
                 .path(new Vec3d(6.5,11,7.5),target,mount,Set.of()).isEmpty();
     }
@@ -952,19 +1004,41 @@ public final class ShipPathfinderTest {
         assert avoided && rejoined && body.getCenter().z >= 90 : "Did not return to the waypoint after the tower";
     }
 
-    private static void checkDescent() {
+    private static void checkDescent(List<Box> bowRod) {
+        var solid = List.of(new Box(0,0,0,1,1,1));
+        var full = search(Map.of(BlockPos.ORIGIN,solid));
+        Vec3d start = BlockPos.ORIGIN.up().toBottomCenterPos();
         for (Direction direction : Direction.Type.HORIZONTAL) {
             Vec3d axis = Vec3d.of(direction.getVector());
             Vec3d side = Vec3d.of(direction.rotateYClockwise().getVector());
-            Vec3d target = axis.multiply(.97).add(0,-4.25,0);
-            var align = ShipWalker.steer(Vec3d.ZERO,target,axis.multiply(.74).add(side.multiply(.1)),Vec3d.ZERO,true,true);
+            Vec3d target = start.add(axis.multiply(.97)).add(0,-4.25,0);
+            var align = ShipWalker.steer(start,target,start.add(axis.multiply(.74)).add(side.multiply(.1)),Vec3d.ZERO,true,full);
             assert align.sneak() && align.aim().dotProduct(side)<0;
-            var step = ShipWalker.steer(Vec3d.ZERO,target,axis.multiply(.74),Vec3d.ZERO,true,true);
+            var step = ShipWalker.steer(start,target,start.add(axis.multiply(.74)),Vec3d.ZERO,true,full);
             assert !step.sneak() && step.aim().dotProduct(axis)>0;
-            var coast = ShipWalker.steer(Vec3d.ZERO,target,axis.multiply(.81),axis.multiply(.1),true,true);
+            var coast = ShipWalker.steer(start,target,start.add(axis.multiply(.81)),axis.multiply(.1),true,full);
             assert coast.aim().horizontalLength()==0;
-            var brake = ShipWalker.steer(Vec3d.ZERO,target,axis.multiply(.86).add(0,-.2,0),axis.multiply(.1),false,true);
+            var brake = ShipWalker.steer(start,target,start.add(axis.multiply(.86)).add(0,-.2,0),axis.multiply(.1),false,full);
             assert brake.aim().dotProduct(axis)<0 && !brake.jump();
+
+            // The vanilla bow rod sits on a full block, one level above the next floor.
+            BlockPos mount = BlockPos.ORIGIN.down().offset(direction);
+            var blocks = Map.of(BlockPos.ORIGIN,solid,BlockPos.ORIGIN.up(),bowRod,mount,solid,mount.offset(direction),solid);
+            var terrain = new ShipPathfinder(p -> blocks.getOrDefault(p,List.of()),p -> false);
+            Vec3d rod = start.add(0,1,0), next = mount.up().toBottomCenterPos(), skull = next.add(axis);
+            Vec3d lip = rod.add(axis.multiply(.39));
+            assert ShipWalker.unexpectedDrop(start,next,lip);
+            assert !ShipWalker.unexpectedDrop(start,start,start.add(0,.5,0));
+            assert terrain.path(lip,skull,mount,Set.of()).equals(List.of(rod,next,skull));
+            assert terrain.walkable(lip,next,false);
+            assert ShipWalker.steer(rod,next,rod,Vec3d.ZERO,true,terrain).sneak();
+            assert ShipWalker.steer(rod,next,lip.add(side.multiply(.10)),Vec3d.ZERO,true,terrain).sneak();
+            var leave = ShipWalker.steer(rod,next,lip,Vec3d.ZERO,true,terrain);
+            assert !leave.sneak() && leave.aim().dotProduct(axis)>0 && !leave.jump() : "Stuck on end rod "+direction;
+            // Landing on the wider base must reactivate crouching until its own edge.
+            assert ShipWalker.steer(rod,next,start.add(axis.multiply(.54)),Vec3d.ZERO,true,terrain).sneak();
+            assert !ShipWalker.steer(rod,next,start.add(axis.multiply(.74)),Vec3d.ZERO,true,terrain).sneak();
+            assert !terrain.walkable(lip,next.add(side),false) : "Missing floor must not permit a drop";
         }
     }
 

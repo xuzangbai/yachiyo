@@ -1,7 +1,12 @@
 package dev.yachiyoc.module.impl.tools.elytra;
 
+import dev.yachiyoc.module.impl.tools.elytra.RealtimeRoute.Status;
+import dev.yachiyoc.module.impl.tools.elytra.ShipRoute.Source;
+import dev.yachiyoc.module.impl.tools.structure.StructureResult;
+import dev.yachiyoc.module.impl.tools.structure.StructureResult.Position;
 import java.nio.file.*;
 import java.util.*;
+import java.util.concurrent.CompletableFuture;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Direction;
 
@@ -38,6 +43,7 @@ public final class ShipRouteTest {
             Files.writeString(journal,"{\"world\":{\"route\":[{\"x\":10,\"y\":81,\"z\":0}],\"next\":1}}");
             var log = new ExpeditionLog(temp);
             var trip = log.trip("world");
+            if (trip.routeSource != Source.XAERO) throw new AssertionError("Legacy routes came from Xaero");
             if (!trip.visited.contains(new ShipRoute.Point(10,81,0).column()) || !log.trip("other").visited.isEmpty())
                 throw new AssertionError("completed stops must survive migration and be world-specific");
             if (!trip.excludedHeads().isEmpty()) throw new AssertionError("legacy stops are not head coordinates");
@@ -45,7 +51,7 @@ public final class ShipRouteTest {
             var second = new ShipRoute.Point(first.x(),83,first.z());
             trip.recordHead(first);
             trip.recordHead(first);
-            trip.plan(balanced,start,false);
+            trip.plan(balanced,start,false,Source.XAERO);
             log.save();
             log = new ExpeditionLog(temp);
             trip = log.trip("world");
@@ -53,7 +59,7 @@ public final class ShipRouteTest {
                 throw new AssertionError("restart or replanning lost completed stops or heads");
             if (!log.trip("other").excludedHeads().isEmpty())
                 throw new AssertionError("head history leaked across worlds");
-            trip.plan(balanced,start,true);
+            trip.plan(balanced,start,true,Source.XAERO);
             if (!trip.excludedHeads().isEmpty()) throw new AssertionError("explicit revisit should allow old heads");
             trip.recordHead(second);
             log.save();
@@ -61,15 +67,136 @@ public final class ShipRouteTest {
             trip = log.trip("world");
             if (!trip.excludedHeads().equals(Set.of(second)))
                 throw new AssertionError("restart lost current revisit progress");
-            trip.plan(balanced,start,false);
+            trip.plan(balanced,start,false,Source.XAERO);
             log.save();
             if (!new ExpeditionLog(temp).trip("world").excludedHeads().equals(Set.of(first,second)))
                 throw new AssertionError("revisit erased history or merged different heights");
             System.out.println("Dragon head history migration, restart, isolation and revisit passed");
+            checkStructureRoute(temp);
+            checkRealtimeRoute(temp);
+            checkRealtimeResume(temp);
             checkShipQueue(temp);
             checkCollectedWaypoints(temp);
             checkDataManagement(temp);
         } finally { Files.deleteIfExists(journal); Files.deleteIfExists(file); Files.deleteIfExists(temp); }
+    }
+
+    private static void checkStructureRoute(Path temp) throws Exception {
+        String end = "minecraft:the_end";
+        var city = new Position(40,80,-24);
+        var ship = new Position(86,104,-15);
+        var other = new Position(-346,91,248);
+        var stops = ShipRoute.fromStructures(List.of(
+                new StructureResult(end,"minecraft:end_city",2,-2,city,ship,false,List.of()),
+                new StructureResult(end,"minecraft:end_ship",2,-2,ship,null,false,List.of()),
+                new StructureResult(end,"minecraft:end_ship",-22,15,other,null,false,List.of()),
+                new StructureResult(end,"minecraft:end_city",4,9,city,null,false,List.of()),
+                new StructureResult("minecraft:overworld","minecraft:end_ship",2,-2,city,null,false,List.of()),
+                new StructureResult(end,"minecraft:shipwreck",2,-2,city,null,false,List.of()),
+                new StructureResult(end,"minecraft:end_ship",4,9,new Position(86,115,-15),null,false,List.of()),
+                new StructureResult(end,"minecraft:end_ship",3,2,new Position(Integer.MIN_VALUE,90,0),null,false,List.of())));
+        var first = new ShipRoute.Point(86,104,-15);
+        var second = new ShipRoute.Point(-346,91,248);
+        if (!stops.equals(List.of(first,second))) throw new AssertionError("Incorrect ship centers: " + stops);
+        var log = new ExpeditionLog(temp);
+        var trip = log.trip("sources");
+        trip.plan(List.of(first),first,false,Source.XAERO);
+        trip.advanceIfEmpty();
+        stops.removeIf(p -> trip.visited.contains(p.column()));
+        log.replan("sources",ShipRoute.plan(first,stops,ShipRoute.Algorithm.BALANCED),first,false,Source.STRUCTURE_JSON);
+        var restored = new ExpeditionLog(temp).trip("sources");
+        if (restored.routeSource != Source.STRUCTURE_JSON || !restored.route.equals(List.of(second))
+                || !restored.visited.contains(first.column()))
+            throw new AssertionError("Source change lost progress or restored the previous route");
+        System.out.println("Structure finder ship centers, deduplication, shared visits and route source reload passed");
+    }
+
+    private static List<StructureResult> shipAt(ShipRoute.Point p) {
+        return List.of(new StructureResult("minecraft:the_end","minecraft:end_ship",p.x() >> 4,p.z() >> 4,
+                new Position(p.x(),p.y(),p.z()),null,false,List.of()));
+    }
+
+    private static void checkRealtimeRoute(Path temp) throws Exception {
+        var trip = new ExpeditionLog(temp).trip("realtime");
+        var start = new BlockPos(20,88,60);
+        var first = new ShipRoute.Point(130,94,-200);
+        var second = new ShipRoute.Point(-370,101,14);
+        var visited = new ShipRoute.Point(30,95,40);
+        var old = new ShipRoute.Point(-146,112,-85);
+        trip.visited.add(visited.column());
+        trip.recordHead(new ShipRoute.Point(-160,108,-85),Direction.EAST);
+        var delayed = new CompletableFuture<List<StructureResult>>();
+        var replies = List.of(delayed,CompletableFuture.completedFuture(shipAt(visited)),
+                CompletableFuture.completedFuture(shipAt(old)),CompletableFuture.completedFuture(shipAt(second)));
+        var calls = new ArrayList<BlockPos>();
+        var archive = UUID.randomUUID();
+        var route = new RealtimeRoute(trip,() -> 2,() -> archive,origin -> {
+            calls.add(origin);
+            return replies.get(calls.size()-1);
+        });
+        if (route.poll(start) != Status.WAITING || route.poll(start.east()) != Status.WAITING
+                || !calls.equals(List.of(start)) || trip.live != null)
+            throw new AssertionError("A pending search must not block, retarget or request another ship");
+        delayed.complete(shipAt(first));
+        var arrival = new BlockPos(128,97,-203);
+        if (route.poll(start.east()) != Status.READY || route.poll(arrival) != Status.READY || calls.size()!=1
+                || !trip.live.equals(new RealtimeRoute.Leg(archive,new ShipRoute.Point(20,88,60),first,null)))
+            throw new AssertionError("Lost the search origin or requested a ship before finishing this one");
+        route.finish();
+        if (!trip.visited.contains(first.column()) || route.poll(arrival) != Status.WAITING
+                || route.poll(arrival) != Status.WAITING || route.completed()!=1 || trip.live != null)
+            throw new AssertionError("A visited stop or previously handled bow consumed the quota");
+        if (route.poll(arrival) != Status.READY || !trip.live.center().equals(second)
+                || !calls.equals(List.of(start,arrival,arrival,arrival)))
+            throw new AssertionError("The next ship must be requested from the current position");
+        route.finish();
+        if (route.poll(arrival) != Status.LIMIT || route.completed()!=2 || trip.live != null || calls.size()!=4)
+            throw new AssertionError("Searched past the last allowed ship");
+
+        var pending = new CompletableFuture<List<StructureResult>>();
+        var interrupted = new RealtimeRoute(trip,() -> 0,() -> archive,p -> pending);
+        if (interrupted.poll(start) != Status.WAITING) throw new AssertionError("Expected an outstanding search");
+        interrupted.cancel();
+        if (!pending.isCancelled() || trip.live != null) throw new AssertionError("Did not cancel the original request");
+        var committed = new CompletableFuture<List<StructureResult>>();
+        var closing = new RealtimeRoute(trip,() -> 0,() -> archive,p -> committed);
+        closing.poll(start);
+        committed.complete(shipAt(new ShipRoute.Point(92,98,146)));
+        if (!closing.cancel() || trip.live == null || closing.completed()!=0)
+            throw new AssertionError("Lost the result committed just before the module was disabled");
+        var changedSeed = UUID.randomUUID();
+        var corrected = new RealtimeRoute(trip,() -> 0,() -> changedSeed,p -> CompletableFuture.completedFuture(List.of()));
+        if (corrected.poll(start) != Status.EMPTY || trip.live != null)
+            throw new AssertionError("Resumed a target from the wrong world seed");
+    }
+
+    private static void checkRealtimeResume(Path temp) throws Exception {
+        var log = new ExpeditionLog(temp);
+        var manual = List.of(new ShipRoute.Point(7,95,9),new ShipRoute.Point(45,98,-22));
+        var center = new ShipRoute.Point(250,91,414);
+        var leg = new RealtimeRoute.Leg(UUID.randomUUID(),new ShipRoute.Point(30,110,80),center,ShipRoute.shipHead(center,Direction.NORTH));
+        log.trip("live-resume").live = leg;
+        var trip = log.replan("live-resume",manual,manual.getFirst(),false,Source.STRUCTURE_JSON);
+        trip.advanceIfEmpty();
+        trip.enqueue(List.of(manual.getLast()));
+        trip.selectHead(manual.getFirst());
+        log.save();
+        var restored = new ExpeditionLog(temp).trip("live-resume");
+        var unlimited = new RealtimeRoute(restored,() -> 0,leg::archive,p -> CompletableFuture.completedFuture(
+                p.equals(BlockPos.ORIGIN) ? List.of() : shipAt(new ShipRoute.Point(p.getX()+100,88,50))));
+        if (unlimited.poll(BlockPos.ORIGIN) != Status.READY || !leg.equals(restored.live))
+            throw new AssertionError("Reload discarded the unfinished ship or queried Finder again");
+        unlimited.finish();
+        for (int i=1; i<=5; i++) {
+            if (unlimited.poll(new BlockPos(i*100,90,50)) != Status.READY)
+                throw new AssertionError("Zero must allow another search after ship " + i);
+            unlimited.finish();
+        }
+        if (unlimited.poll(BlockPos.ORIGIN) != Status.EMPTY || unlimited.completed()!=6 || restored.live!=null
+                || !restored.visited.contains(center.column()) || restored.routeSource != Source.STRUCTURE_JSON
+                || !restored.route.equals(manual) || restored.next!=1 || !manual.getLast().equals(restored.activeHead))
+            throw new AssertionError("An empty result must preserve both the quota and the manual itinerary");
+        System.out.println("Real-time requests, ship quota, cancellation and manual route coexistence passed");
     }
 
     private static void checkDataManagement(Path temp) throws Exception {
@@ -78,7 +205,7 @@ public final class ShipRouteTest {
         var first = new ShipRoute.Point(1,80,2);
         var second = new ShipRoute.Point(30,90,40);
         var box = new ExpeditionLog.Placed("CARGO",3,80,4,"minecraft:shulker_box",1,"cargo");
-        trip.plan(List.of(first,second),first,true);
+        trip.plan(List.of(first,second),first,true,Source.XAERO);
         trip.advanceIfEmpty();
         trip.recordHead(first);
         trip.enqueue(List.of(second));
@@ -114,6 +241,18 @@ public final class ShipRouteTest {
             throw new AssertionError("full reset must only remove the selected world");
         var unavailable = new ExpeditionLog(temp.resolve("missing-directory"));
         unavailable.trip("manage").recordHead(first);
+        var previous = unavailable.trip("manage");
+        previous.plan(List.of(first),first,true,Source.XAERO);
+        previous.enqueue(List.of(second));
+        previous.selectHead(first);
+        try {
+            unavailable.replan("manage",List.of(second),first,false,Source.STRUCTURE_JSON);
+            throw new AssertionError("Replanning in a missing directory unexpectedly succeeded");
+        } catch (java.io.IOException expected) {
+            if (unavailable.trip("manage") != previous || previous.routeSource != Source.XAERO
+                    || !previous.route.equals(List.of(first)) || !second.equals(previous.activeHead))
+                throw new AssertionError("Failed source change replaced the saved trip or dropped the active ship");
+        }
         try {
             unavailable.clear("manage",ExpeditionLog.Clear.HEADS);
             throw new AssertionError("save in missing directory unexpectedly succeeded");
@@ -131,7 +270,7 @@ public final class ShipRouteTest {
         var first = new ShipRoute.Point(5,80,0);
         var far = new ShipRoute.Point(-60,80,0);
         var near = new ShipRoute.Point(12,80,0);
-        trip.plan(List.of(stop),stop,false);
+        trip.plan(List.of(stop),stop,false,Source.XAERO);
         trip.enqueue(List.of(far,first,first));
         if (!first.equals(trip.selectHead(stop))) throw new AssertionError("first ship should follow waypoint");
         trip.enqueue(List.of(near));
@@ -153,10 +292,10 @@ public final class ShipRouteTest {
         trip.recordHead(far);
         if (!trip.advanceIfEmpty() || trip.next!=1 || !trip.visited.contains(stop.column()))
             throw new AssertionError("last ship must finish the waypoint");
-        trip.plan(List.of(stop),stop,true);
+        trip.plan(List.of(stop),stop,true,Source.XAERO);
         trip.enqueue(List.of(first,far));
         trip.selectHead(stop);
-        trip.plan(List.of(stop),stop,false);
+        trip.plan(List.of(stop),stop,false,Source.XAERO);
         if (trip.activeHead!=null || !trip.pendingHeads.isEmpty() || trip.enqueue(List.of(first,far)))
             throw new AssertionError("new route inherited stale queue or lost history");
         System.out.println("Ship queue ordering, locking, restart, deduplication and waypoint completion passed");
@@ -172,7 +311,7 @@ public final class ShipRouteTest {
         var eastCenter = new ShipRoute.Point(-146,112,-85);
         var other = new ShipRoute.Point(eastCenter.x()+1,eastCenter.y(),eastCenter.z());
         var stops = List.of(start,northCenter,other,eastCenter);
-        trip.plan(stops,start,false);
+        trip.plan(stops,start,false,Source.XAERO);
         trip.enqueue(List.of(northBow,eastBow));
         trip.recordHead(northBow,Direction.NORTH);
         if (trip.advanceIfEmpty() || trip.next!=0) throw new AssertionError("Abandoned the remaining ship");
@@ -183,28 +322,28 @@ public final class ShipRouteTest {
             throw new AssertionError("Flew back to the ship already collected at the next waypoint");
         if (!trip.advanceIfEmpty() || trip.next!=stops.size() || !trip.visited.contains(eastCenter.column()))
             throw new AssertionError("Failed to skip the nonconsecutive ship at the end of the route");
-        trip.plan(stops,start,true);
+        trip.plan(stops,start,true,Source.XAERO);
         trip.advanceIfEmpty();
         if (trip.next!=1) throw new AssertionError("Old ship history blocked an explicit revisit");
         trip.recordHead(northBow,Direction.NORTH);
         if (!trip.skipHandledStops() || trip.next!=2) throw new AssertionError("Lost progress inside this revisit");
 
         var westCenter = new ShipRoute.Point(eastBow.x()-14,eastBow.y()+4,eastBow.z());
-        trip.plan(List.of(eastCenter,westCenter),start,false);
+        trip.plan(List.of(eastCenter,westCenter),start,false,Source.XAERO);
         if (!trip.skipHandledStops() || trip.next!=1) throw new AssertionError("Ignored recorded ship orientation");
 
         // An older journal has bow coordinates but no facing. Resolve only exact,
         // unambiguous template matches; an adjacent ship or a different Y stays on the route.
         trip = log.trip("old-queue");
-        trip.plan(List.of(start,northCenter,eastCenter,westCenter),start,false);
+        trip.plan(List.of(start,northCenter,eastCenter,westCenter),start,false,Source.XAERO);
         trip.recordHead(northBow);
         trip.recordHead(eastBow);
         if (!trip.advanceIfEmpty() || trip.next!=2) throw new AssertionError("Ambiguous legacy waypoint was skipped");
         var above = new ShipRoute.Point(northCenter.x(),northCenter.y()+1,northCenter.z());
-        trip.plan(List.of(northBow,northCenter,above),start,false);
+        trip.plan(List.of(northBow,northCenter,above),start,false,Source.XAERO);
         if (!trip.skipHandledStops() || trip.next!=2) throw new AssertionError("Incorrect bow or height matching");
         trip=log.clear("old-queue",ExpeditionLog.Clear.HEADS);
-        trip.plan(List.of(northCenter),start,false);
+        trip.plan(List.of(northCenter),start,false,Source.XAERO);
         if (trip.skipHandledStops()) throw new AssertionError("Cleared head history still suppressed a ship");
     }
 
