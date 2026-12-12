@@ -9,6 +9,7 @@ import dev.yachiyoc.combat.GhostHand;
 import dev.yachiyoc.mixin.ClientPlayerInteractionManagerAccessor;
 import dev.yachiyoc.mixin.ClientWorldAccessor;
 import dev.yachiyoc.mixin.LocalFireworkAccess;
+import dev.yachiyoc.net.ServerMovementState;
 import net.minecraft.block.*;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.component.DataComponentTypes;
@@ -22,6 +23,9 @@ import net.minecraft.screen.slot.SlotActionType;
 import net.minecraft.util.Hand;
 import net.minecraft.util.hit.*;
 import net.minecraft.util.math.*;
+import net.minecraft.util.shape.VoxelShape;
+import net.minecraft.util.shape.VoxelShapes;
+import net.minecraft.world.BlockView;
 import net.minecraft.world.Heightmap;
 import net.minecraft.world.RaycastContext;
 import net.minecraft.world.chunk.ChunkStatus;
@@ -32,6 +36,7 @@ import java.util.HashMap;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.function.Function;
 import java.util.function.Predicate;
 
 final class ShipActions {
@@ -562,16 +567,59 @@ final class ShipActions {
         return best;
     }
 
+    private static final double[] FACE_CENTER = {0};
+    private static final double[] SUPPORT_OFFSETS = {0, .44, -.44};
+
     BlockHitResult placementHit(BlockPos target) {
+        var player = mc.player;
+        Vec3d eyes = player.getEyePos();
+        return placementHit(target,FACE_CENTER,
+                pos -> !mc.world.isAir(pos) && player.canInteractWithBlockAt(pos,0),
+                point -> mc.world.raycast(new RaycastContext(eyes,point,RaycastContext.ShapeType.OUTLINE,
+                        RaycastContext.FluidHandling.NONE,player)));
+    }
+
+    BlockHitResult supportHit(BlockPos head) {
+        var player = mc.player;
+        return supportHit(mc.world,head,player.getEyePos(),ShapeContext.of(player),
+                pos -> player.canInteractWithBlockAt(pos,0));
+    }
+
+    static BlockHitResult supportHit(BlockView world, BlockPos head, Vec3d eyes, ShapeContext context,
+                                     Predicate<BlockPos> inReach) {
+        return placementHit(head.down(),SUPPORT_OFFSETS,
+                pos -> !pos.equals(head) && !world.getBlockState(pos).isReplaceable() && inReach.test(pos),
+                point -> supportRay(world,head,eyes,point,context));
+    }
+
+    // Ignore only the head being collected, both when choosing a face and when checking the final aim.
+    static BlockHitResult supportRay(BlockView world, BlockPos head, Vec3d eyes, Vec3d end, ShapeContext context) {
+        return world.raycast(new RaycastContext(eyes,end,RaycastContext.ShapeType.OUTLINE,
+                RaycastContext.FluidHandling.NONE,context) {
+            @Override public VoxelShape getBlockShape(BlockState state, BlockView view, BlockPos pos) {
+                if (head.equals(pos) && isDragonHead(state)) return VoxelShapes.empty();
+                return super.getBlockShape(state,view,pos);
+            }
+        });
+    }
+
+    private static BlockHitResult placementHit(BlockPos target, double[] offsets, Predicate<BlockPos> usable,
+                                               Function<Vec3d,BlockHitResult> raycast) {
         for (Direction dir : new Direction[]{Direction.DOWN,Direction.NORTH,Direction.SOUTH,Direction.EAST,Direction.WEST,Direction.UP}) {
             BlockPos base = target.offset(dir);
-            if (mc.world.isAir(base)) continue;
+            if (!usable.test(base)) continue;
             Direction face = dir.getOpposite();
             Vec3d side = base.toCenterPos().add(Vec3d.of(face.getVector()).multiply(0.499));
-            var ray = mc.world.raycast(new RaycastContext(mc.player.getEyePos(), side,
-                    RaycastContext.ShapeType.OUTLINE, RaycastContext.FluidHandling.NONE, mc.player));
-            if (ray.getType() == HitResult.Type.BLOCK && ray.getBlockPos().equals(base) && ray.getSide() == face
-                && mc.player.canInteractWithBlockAt(base, 0)) return ray;
+            for (double v : offsets) for (double u : offsets) {
+                Vec3d point = switch (face.getAxis()) {
+                    case X -> side.add(0,v,u);
+                    case Y -> side.add(u,0,v);
+                    case Z -> side.add(u,v,0);
+                };
+                var ray = raycast.apply(point);
+                if (ray.getType() == HitResult.Type.BLOCK && ray.getBlockPos().equals(base) && ray.getSide() == face)
+                    return ray;
+            }
         }
         return null;
     }
@@ -581,6 +629,24 @@ final class ShipActions {
         face(point);
         return Math.abs(MathHelper.wrapDegrees(yaw - mc.player.getYaw())) < 3
                 && Math.abs(pitch - mc.player.getPitch()) < 3;
+    }
+
+    BlockHitResult aimedSupport(BlockPos head, BlockHitResult previous, BlockHitResult hit) {
+        var player = mc.player;
+        boolean rotationSent = ServerMovementState.hasSnapshot(player)
+                && !ServerMovementState.rotationDiffers(player.getYaw(),player.getPitch());
+        Vec3d eyes = player.getEyePos();
+        Vec3d look = Vec3d.fromPolar(ServerMovementState.pitch(),ServerMovementState.yaw());
+        var actual = supportRay(mc.world,head,eyes,eyes.add(look.multiply(player.getBlockInteractionRange())),ShapeContext.of(player));
+        return aimedSupport(previous,hit,actual,rotationSent);
+    }
+
+    static BlockHitResult aimedSupport(BlockHitResult previous, BlockHitResult hit, HitResult actual, boolean rotationSent) {
+        if (previous == null || !rotationSent || !previous.getBlockPos().equals(hit.getBlockPos())
+                || previous.getSide() != hit.getSide()) return null;
+        if (!(actual instanceof BlockHitResult ray) || ray.getType() != HitResult.Type.BLOCK
+                || !ray.getBlockPos().equals(hit.getBlockPos()) || ray.getSide() != hit.getSide()) return null;
+        return ray;
     }
 
     boolean click(BlockHitResult hit) {

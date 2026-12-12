@@ -88,6 +88,7 @@ public final class AutoElytra extends Module {
             p -> world.getChunkManager().isChunkLoaded(MathHelper.floor(p.x)>>4,MathHelper.floor(p.z)>>4));
     private boolean takeoffJump;
     private Block supportBlock;
+    private BlockHitResult supportAim;
     private BlockPos cutColumn, cutting, climbStep;
     private Vec3d recoveryLanding;
     private BlockPos cabinFloor;
@@ -1017,7 +1018,11 @@ public final class AutoElytra extends Module {
             if (!ShipWalker.still(true,mc.player.isSneaking(),mc.player.getVelocity())) groundTicks = 0;
             else groundTicks++;
             if (groundTicks < 5) return;
-            a.watch(head.down()); supportBlock = null; change(Phase.SUPPORT); return;
+            a.watch(head.down());
+            supportBlock = null;
+            supportAim = null;
+            change(Phase.SUPPORT);
+            return;
         }
         groundTicks = 0;
         BlockPos mount = state.isOf(Blocks.DRAGON_WALL_HEAD)
@@ -1084,14 +1089,25 @@ public final class AutoElytra extends Module {
             }
             change(Phase.BREAK_HEAD); return;
         }
-        if (age % 12 != 1 || !a.canRetryPlacement()) return;
+        if ((supportAim == null && age % 12 != 1) || !a.canRetryPlacement()) return;
         Block block = a.findSupport();
         if (block == null) { fail("no_support"); return; }
-        if (!a.equipMatching(stack -> ShipActions.supportBlock(stack)==block)) return;
+        if (!a.equipMatching(stack -> ShipActions.supportBlock(stack)==block)) {
+            supportAim = null;
+            return;
+        }
         if (!world.getBlockState(below).isReplaceable()) { fail("no_site"); return; }
-        BlockHitResult hit = a.placementHit(below);
-        if (hit == null) hit = new BlockHitResult(head.toCenterPos().add(0,-0.5,0),Direction.DOWN,head,false);
-        if (a.click(hit)) { supportBlock = block; a.sent(); }
+        BlockHitResult hit = a.supportHit(head);
+        if (hit == null) { fail("no_site"); return; }
+        // START_CLIENT_TICK runs before vanilla sends the new view angles.
+        BlockHitResult actual = a.aimedSupport(head,supportAim,hit);
+        if (actual == null) {
+            a.face(hit.getPos());
+            supportAim = hit;
+            return;
+        }
+        supportAim = null;
+        if (a.interact(actual)) { supportBlock = block; a.sent(); }
     }
 
     private boolean climbOut() {

@@ -142,6 +142,7 @@ tasks.register('autoFillTest', JavaExec) {
 tasks.named('test', Test) {
     exclude 'dev/yachiyoc/combat/AuraTargetTest.class'
     exclude 'dev/yachiyoc/module/impl/tools/elytra/ShipPathfinderTest.class'
+    exclude 'dev/yachiyoc/module/impl/tools/elytra/ShipPathfinderTest$*.class'
     exclude 'dev/yachiyoc/module/impl/tools/structure/StructureFinderTest.class'
     exclude 'dev/yachiyoc/module/impl/tools/structure/StructureFixtures.class'
     exclude 'dev/yachiyoc/module/impl/tools/elytra/ShipRouteTest.class'

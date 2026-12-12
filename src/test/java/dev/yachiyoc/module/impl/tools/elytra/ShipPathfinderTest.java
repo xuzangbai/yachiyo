@@ -2,13 +2,22 @@ package dev.yachiyoc.module.impl.tools.elytra;
 
 import net.minecraft.Bootstrap;
 import net.minecraft.SharedConstants;
+import net.minecraft.block.BlockState;
 import net.minecraft.block.Blocks;
+import net.minecraft.block.ShapeContext;
+import net.minecraft.block.entity.BlockEntity;
+import net.minecraft.fluid.FluidState;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
 import net.minecraft.nbt.*;
 import net.minecraft.registry.Registries;
+import net.minecraft.util.BlockRotation;
+import net.minecraft.util.hit.BlockHitResult;
+import net.minecraft.util.hit.HitResult;
 import net.minecraft.util.math.*;
+import net.minecraft.world.BlockView;
 import net.minecraft.world.EmptyBlockView;
+import net.minecraft.world.RaycastContext;
 import java.io.IOException;
 import java.util.*;
 import java.util.function.Predicate;
@@ -24,6 +33,7 @@ public final class ShipPathfinderTest {
         SharedConstants.createGameVersion();
         Bootstrap.initialize();
         Map<BlockPos,List<Box>> blocks = new HashMap<>();
+        Map<BlockPos,BlockState> bow = new HashMap<>();
         Set<BlockPos> bowHull = new HashSet<>();
         try (var in = ShipPathfinderTest.class.getResourceAsStream("/data/minecraft/structure/end_city/ship.nbt")) {
             var ship = NbtIo.readCompressed(Objects.requireNonNull(in),NbtSizeTracker.ofUnlimitedBytes());
@@ -33,6 +43,7 @@ public final class ShipPathfinderTest {
                 var pos = block.getListOrEmpty("pos");
                 var p = new BlockPos(pos.getInt(0,0),pos.getInt(1,0),pos.getInt(2,0));
                 var state = NbtHelper.toBlockState(Registries.BLOCK,palette.getCompoundOrEmpty(block.getInt("state",0)));
+                if (p.getZ()<=2 && Math.abs(p.getX()-6)<=1 && !state.isAir()) bow.put(p,state);
                 blocks.put(p,state.getCollisionShape(EmptyBlockView.INSTANCE,p).getBoundingBoxes());
                 if (Registries.BLOCK.getId(state.getBlock()).getPath().startsWith("purpur_")
                         || state.isOf(net.minecraft.block.Blocks.END_ROD)) bowHull.add(p);
@@ -72,6 +83,7 @@ public final class ShipPathfinderTest {
         checkTakeoff();
         checkAirborneShipArrival(BlockPos.ofFloored(deck), clearOfHull);
         checkBowSafety(blocks,target);
+        checkSupportAim(bow);
         checkReturnFlights(deck,target,clearOfHull);
         checkCruiseAvoidance();
         var path = search(blocks).path(deck,target,mount,Set.of());
@@ -433,6 +445,79 @@ public final class ShipPathfinderTest {
         }
         assert !ShipLanding.offBow(head.getY(),head.toBottomCenterPos()) : "The placed support is safe";
         assert ShipLanding.offBow(head.getY(),head.down(30).toBottomCenterPos());
+    }
+
+    private record Bow(Map<BlockPos,BlockState> blocks) implements BlockView {
+        public BlockEntity getBlockEntity(BlockPos pos) { return null; }
+        public BlockState getBlockState(BlockPos pos) { return blocks.getOrDefault(pos,Blocks.AIR.getDefaultState()); }
+        public FluidState getFluidState(BlockPos pos) { return getBlockState(pos).getFluidState(); }
+        public int getBottomY() { return 0; }
+        public int getHeight() { return 256; }
+
+        BlockHitResult ray(Vec3d eyes, Vec3d end) {
+            return raycast(new RaycastContext(eyes,end,RaycastContext.ShapeType.OUTLINE,
+                    RaycastContext.FluidHandling.NONE,ShapeContext.absent()));
+        }
+
+        BlockHitResult support(BlockPos head, Vec3d eyes) {
+            return ShipActions.supportHit(this,head,eyes,ShapeContext.absent(),p -> true);
+        }
+    }
+
+    private static void checkSupportAim(Map<BlockPos,BlockState> template) {
+        var origin = new BlockPos(6,8,0);
+        var head = new BlockPos(-36,78,21);
+        for (BlockRotation rotation : BlockRotation.values()) {
+            var bow = new Bow(new HashMap<>());
+            template.forEach((p,state) -> bow.blocks.put(head.add(p.subtract(origin).rotate(rotation)),state.rotate(rotation)));
+            Direction aft = rotation.rotate(Direction.SOUTH);
+            BlockPos target = head.down(), pillar = target.offset(aft);
+            assert bow.getBlockState(pillar).isOf(Blocks.PURPUR_PILLAR);
+            var skull = bow.getBlockState(head).getCollisionShape(bow,head).getBoundingBox().offset(head);
+            var eyes = skull.getCenter().withAxis(Direction.Axis.Y,skull.maxY+1.27)
+                    .subtract(Vec3d.of(aft.getVector()).multiply(.22));
+            var center = pillar.toCenterPos().subtract(Vec3d.of(aft.getVector()).multiply(.499));
+            var blocked = bow.ray(eyes,center);
+            assert blocked.getBlockPos().equals(head) : "The skull hides the center of the pillar face";
+            var corner = center.add(0,.44,0).add(Vec3d.of(aft.rotateYClockwise().getVector()).multiply(.44));
+            var exposed = bow.ray(eyes,corner);
+            assert exposed.getBlockPos().equals(pillar) && exposed.getSide()==aft.getOpposite();
+            assert ShipActions.supportRay(bow,head,eyes,corner,ShapeContext.absent()).getPos().equals(exposed.getPos());
+            assert ShipActions.supportHit(bow,head,eyes,ShapeContext.absent(),p -> false)==null : "Out of reach";
+            for (int dx=-19; dx<=19; dx++) {
+                for (int dz=-19; dz<=19; dz++) {
+                    if (dx*dx+dz*dz>=400) continue;
+                    var eye = eyes.add(dx/100.0,0,dz/100.0);
+                    var hit = bow.support(head,eye);
+                    assert hit != null && hit.getBlockPos().equals(pillar) && hit.getSide()==aft.getOpposite()
+                            : "Missed the pillar behind the skull from "+eye+" on "+rotation;
+                    assert hit.getPos().distanceTo(center)<.02 : "The hidden face center should be usable";
+                    var delta = hit.getPos().subtract(eye);
+                    float yaw = (float)Math.toDegrees(Math.atan2(-delta.x,delta.z));
+                    float pitch = (float)-Math.toDegrees(Math.atan2(delta.y,delta.horizontalLength()));
+                    var end = eye.add(Vec3d.fromPolar(pitch,yaw).multiply(4.5));
+                    var actual = ShipActions.supportRay(bow,head,eye,end,ShapeContext.absent());
+                    assert actual.getType()==HitResult.Type.BLOCK && actual.getBlockPos().offset(actual.getSide()).equals(target)
+                            : "View missed the planned face from "+eye+" on "+rotation+" aiming at "+hit+" but hit "+actual;
+                    assert actual.getPos().distanceTo(hit.getPos())<.005 : "Sent view and click point disagree";
+                    assert ShipActions.aimedSupport(null,hit,actual,true)==null : "The first tick must only aim";
+                    assert ShipActions.aimedSupport(hit,hit,actual,false)==null : "Rotation has not been sent";
+                    assert ShipActions.aimedSupport(hit,hit,blocked,true)==null : "The skull must not be the anchor";
+                    assert ShipActions.aimedSupport(blocked,hit,actual,true)==null : "Changed target needs a new aim tick";
+                    assert ShipActions.aimedSupport(hit,hit,actual.withSide(Direction.UP),true)==null;
+                    assert ShipActions.aimedSupport(hit,hit,actual,true)==actual : "Use the intersection with the sent view";
+                }
+            }
+            var original = bow.blocks.put(head,Blocks.STONE.getDefaultState());
+            assert bow.support(head,eyes)==null : "A solid block cannot be ignored in place of a skull";
+            bow.blocks.put(head,original);
+            bow.blocks.remove(pillar);
+            assert bow.support(head,eyes)==null : "The skull alone cannot serve as a support";
+            var other = target.offset(aft.getOpposite());
+            bow.blocks.put(other,Blocks.END_STONE.getDefaultState());
+            var alternate = bow.support(head,eyes);
+            assert alternate != null && alternate.getBlockPos().equals(other) && alternate.getSide()==aft;
+        }
     }
 
     private static void checkReturnFlights(Vec3d deck, Vec3d skull, Predicate<Box> clear) {
