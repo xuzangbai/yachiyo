@@ -1,8 +1,12 @@
 package dev.yachiyoc.module.impl.tools.elytra;
 
+import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Box;
 import net.minecraft.util.math.Vec3d;
 
+import java.util.ArrayList;
+import java.util.Iterator;
+import java.util.List;
 import java.util.function.Predicate;
 
 final class ShipTakeoff {
@@ -11,6 +15,51 @@ final class ShipTakeoff {
     private static final double LAUNCH_CLEARANCE = 12;
 
     record Course(float yaw, float pitch) {}
+
+    /** Search outwards in small batches. Baritone can choose any reachable site in a batch. */
+    static final class SiteSearch {
+        private final BlockPos origin;
+        private final Iterator<BlockPos> remaining;
+        private final List<BlockPos> sites = new ArrayList<>();
+        private int walkingTicks;
+
+        SiteSearch(BlockPos origin) {
+            this.origin = origin;
+            remaining = BlockPos.iterateOutwards(origin,16,12,16).iterator();
+        }
+
+        boolean searching() { return sites.size() < 8 && remaining.hasNext() && walkingTicks == 0; }
+
+        void scan(Predicate<BlockPos> standable, Predicate<Box> clear, Vec3d destination, float climbPitch) {
+            int probes = 0;
+            for (int i=0; i<512 && probes<4 && searching(); i++) {
+                BlockPos at = remaining.next();
+                if (at.equals(origin) || at.getY()<origin.getY()-3 || !standable.test(at)) continue;
+                probes++;
+                Vec3d feet = at.toBottomCenterPos();
+                Vec3d delta = destination.subtract(feet);
+                float yaw = (float)Math.toDegrees(Math.atan2(-delta.x,delta.z));
+                Box body = Box.of(feet.add(0,.9,0),.6,1.8,.6);
+                // Probe on a separate instance so speculative sites never become the real launch.
+                if (new ShipTakeoff(clear).choose(body,Vec3d.ZERO,yaw,climbPitch,true) != null)
+                    sites.add(at.toImmutable());
+            }
+        }
+
+        List<BlockPos> sites() { return sites; }
+
+        void reject(BlockPos site) {
+            sites.remove(site);
+            walkingTicks = 0;
+        }
+
+        boolean walkTimedOut() {
+            if (++walkingTicks <= 180) return false;
+            sites.clear();
+            walkingTicks = 0;
+            return true;
+        }
+    }
 
     private final Predicate<Box> clear;
     private Course course;

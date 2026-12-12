@@ -10,9 +10,15 @@ final class ShipPathfinder {
     record Edge(Vec3d from, Vec3d to) {}
     private record Visit(Vec3d at, double cost, double estimate) {}
     private final Function<BlockPos,List<Box>> shapes;
+    private final Predicate<BlockPos> mineable;
     private final Map<BlockPos,List<Box>> cache = new HashMap<>();
 
-    ShipPathfinder(Function<BlockPos,List<Box>> shapes) { this.shapes = shapes; }
+    ShipPathfinder(Function<BlockPos,List<Box>> shapes) { this(shapes,null); }
+
+    ShipPathfinder(Function<BlockPos,List<Box>> shapes, Predicate<BlockPos> mineable) {
+        this.shapes = shapes;
+        this.mineable = mineable;
+    }
 
     private List<Box> boxes(BlockPos p) {
         return cache.computeIfAbsent(p, k -> shapes.apply(k).stream().map(b -> b.offset(k)).toList());
@@ -48,20 +54,35 @@ final class ShipPathfinder {
                 if (b.maxY < low || b.maxY > high || x < b.minX-.05 || x > b.maxX+.05
                         || z < b.minZ-.05 || z > b.maxZ+.05) continue;
                 Vec3d p = new Vec3d(x,b.maxY,z);
-                if (!result.contains(p) && clear(body(p))) result.add(p);
+                if (!result.contains(p) && (mineable != null || clear(body(p)))) result.add(p);
             }
         }
         return result;
     }
 
-    boolean passable(Vec3d from, Vec3d to, boolean skull) {
+    // Collect only the hull blocks intersecting this step. Both supporting blocks
+    // must survive cutting, including a partial stair that also intersects the body.
+    boolean passage(Vec3d from, Vec3d to, boolean skull, Set<BlockPos> cuts) {
         double dy = to.y-from.y;
-        if (dy > 1 || dy < (skull ? -4.75 : -1)) return false;
+        if (dy > 1 || dy < (mineable != null ? -3 : skull ? -4.75 : -1)) return false;
         if (floors(to.x,to.z,to.y-.01,to.y+.01).isEmpty()) return false;
         double top = dy > .6 ? from.y+1.26 : Math.max(from.y,to.y);
         Vec3d a = new Vec3d(from.x,top,from.z), b = new Vec3d(to.x,top,to.z);
-        return clear(body(from).union(body(a))) && clear(body(a).union(body(b)))
-                && clear(body(b).union(body(to)));
+        Box up=body(from).union(body(a)), across=body(a).union(body(b)), down=body(b).union(body(to));
+        if (mineable == null) return clear(up) && clear(across) && clear(down);
+        BlockPos startFloor=BlockPos.ofFloored(from.add(0,-.001,0)), endFloor=BlockPos.ofFloored(to.add(0,-.001,0));
+        Box sweep=up.union(across).union(down);
+        for (BlockPos cell : BlockPos.iterate(BlockPos.ofFloored(sweep.minX,sweep.minY-1,sweep.minZ),
+                BlockPos.ofFloored(sweep.maxX,sweep.maxY,sweep.maxZ))) {
+            BlockPos pos=cell.toImmutable();
+            for (Box box : boxes(pos)) {
+                if (!box.intersects(up) && !box.intersects(across) && !box.intersects(down)) continue;
+                if (pos.equals(startFloor) || pos.equals(endFloor) || !mineable.test(pos)) return false;
+                cuts.add(pos);
+                break;
+            }
+        }
+        return true;
     }
 
     List<Vec3d> path(Vec3d feet, Vec3d target, BlockPos mount, Set<Edge> blocked) {
@@ -101,15 +122,18 @@ final class ShipPathfinder {
             }
             for (Direction d : Direction.Type.HORIZONTAL) {
                 double nx=p.x+d.getOffsetX(), nz=p.z+d.getOffsetZ();
+                if (mineable!=null && (Math.abs(nx-target.x)>Math.abs(p.x-target.x)
+                        || Math.abs(nz-target.z)>Math.abs(p.z-target.z))) continue;
                 if (Math.abs(nx-target.x)>12 || Math.abs(nz-target.z)>12) continue;
                 if (mount!=null && Math.floor(nx)==Math.floor(target.x) && Math.floor(nz)==Math.floor(target.z)) continue;
-                next.addAll(floors(nx,nz,p.y-1,p.y+1));
+                next.addAll(floors(nx,nz,p.y-(mineable!=null ? 3 : 1),p.y+1));
             }
             for (Vec3d q : next) {
                 boolean skull = mount!=null && q.equals(target);
-                if (Math.abs(q.y-target.y)>6 || blocked.contains(new Edge(p,q)) || !passable(p,q,skull)) continue;
+                Set<BlockPos> cuts=mineable == null ? Set.of() : new LinkedHashSet<>();
+                if (Math.abs(q.y-target.y)>6 || blocked.contains(new Edge(p,q)) || !passage(p,q,skull,cuts)) continue;
                 double cost=v.cost+1+Math.abs(q.y-p.y)*.35+(q.y-p.y>.6 ? .4 : 0)
-                        +(skull && p.y-q.y>1 ? 24 : 0);
+                        +(skull && p.y-q.y>1 ? 24 : 0)+cuts.size()*2;
                 if (cost>=costs.getOrDefault(q,Double.POSITIVE_INFINITY)) continue;
                 parent.put(q,p);
                 costs.put(q,cost);

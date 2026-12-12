@@ -2,6 +2,9 @@ package dev.yachiyoc.module.impl.tools.elytra;
 
 import net.minecraft.Bootstrap;
 import net.minecraft.SharedConstants;
+import net.minecraft.block.Blocks;
+import net.minecraft.item.ItemStack;
+import net.minecraft.item.Items;
 import net.minecraft.nbt.*;
 import net.minecraft.registry.Registries;
 import net.minecraft.util.math.*;
@@ -21,6 +24,7 @@ public final class ShipPathfinderTest {
         SharedConstants.createGameVersion();
         Bootstrap.initialize();
         Map<BlockPos,List<Box>> blocks = new HashMap<>();
+        Set<BlockPos> bowHull = new HashSet<>();
         try (var in = ShipPathfinderTest.class.getResourceAsStream("/data/minecraft/structure/end_city/ship.nbt")) {
             var ship = NbtIo.readCompressed(Objects.requireNonNull(in),NbtSizeTracker.ofUnlimitedBytes());
             var palette = ship.getListOrEmpty("palette");
@@ -30,6 +34,8 @@ public final class ShipPathfinderTest {
                 var p = new BlockPos(pos.getInt(0,0),pos.getInt(1,0),pos.getInt(2,0));
                 var state = NbtHelper.toBlockState(Registries.BLOCK,palette.getCompoundOrEmpty(block.getInt("state",0)));
                 blocks.put(p,state.getCollisionShape(EmptyBlockView.INSTANCE,p).getBoundingBoxes());
+                if (Registries.BLOCK.getId(state.getBlock()).getPath().startsWith("purpur_")
+                        || state.isOf(net.minecraft.block.Blocks.END_ROD)) bowHull.add(p);
                 boolean mast = ShipLanding.mast(new BlockPos(6,11,7),Direction.SOUTH,p,state);
                 assert mast == (!state.isAir() && p.getY()>=11 && p.getZ()>=12 && p.getZ()<=16)
                         : "Unexpected mast classification at "+p+" "+state;
@@ -46,14 +52,20 @@ public final class ShipPathfinderTest {
         var target = new Vec3d(6.5,8+skull.maxY,skull.getCenter().z-.22);
         var mount = new BlockPos(6,8,1);
         var deck = new Vec3d(6.5,11,7.5);
+        checkMiningRoute(blocks,bowHull,deck,target,mount);
+        checkFallLanding(blocks,target);
         var hull = blocks.entrySet().stream()
                 .flatMap(entry -> entry.getValue().stream().map(box -> box.offset(entry.getKey()))).toList();
         Predicate<Box> clearOfHull = area -> hull.stream().noneMatch(area::intersects);
+        checkCabinExit(blocks,bowHull,BlockPos.ofFloored(deck),clearOfHull);
+        checkLaunchSearch();
         var shipTakeoff = new ShipTakeoff(clearOfHull);
         var deckBody = new Box(6.2,11,7.2,6.8,12.8,7.8);
         assert shipTakeoff.choose(deckBody, Vec3d.ZERO, 180, -65, true) != null : "No departure from the vanilla deck";
         checkTakeoff();
         checkAirborneShipArrival(BlockPos.ofFloored(deck), clearOfHull);
+        checkBowSafety(blocks,target);
+        checkReturnFlights(deck,target,clearOfHull);
         checkCruiseAvoidance();
         var path = search(blocks).path(deck,target,mount,Set.of());
         System.out.println("Vanilla ship route " + path);
@@ -90,6 +102,118 @@ public final class ShipPathfinderTest {
         assert search(blocks).path(a,b,null,Set.of()).isEmpty();
         for (int x=0;x<=3;x++) blocks.put(new BlockPos(x,0,1),solid);
         assert search(blocks).path(a,b,null,Set.of()).get(1).z==1.5;
+    }
+
+    private static void checkCabinExit(Map<BlockPos,List<Box>> blocks, Set<BlockPos> hull,
+                                       BlockPos deck, Predicate<Box> clear) {
+        assert ShipActions.supportBlock(ItemStack.EMPTY)==null;
+        assert ShipActions.supportBlock(new ItemStack(Items.DIAMOND_SWORD))==null;
+        assert ShipActions.supportBlock(new ItemStack(Items.SHULKER_BOX))==null;
+        assert ShipActions.supportBlock(new ItemStack(Items.END_STONE))==Blocks.END_STONE;
+        assert ShipActions.supportBlock(new ItemStack(Items.PURPUR_PILLAR))==Blocks.PURPUR_PILLAR;
+        Predicate<BlockPos> standable = at -> blocks.getOrDefault(at.down(),List.of()).stream()
+                .anyMatch(b -> b.maxY==1 && b.getLengthX()==1 && b.getLengthZ()==1)
+                && clear.test(Box.of(at.toBottomCenterPos().add(0,.9,0),.6,1.8,.6));
+        BlockPos roof = new BlockPos(6,7,8);
+        assert hull.contains(roof) && hull.contains(deck.down());
+        for (BlockPos opening : List.of(roof,roof.east(),roof.west())) {
+            var sites = ShipActions.deckSites(opening,deck,hull::contains,standable);
+            assert sites.contains(deck) && sites.size()>1 : sites;
+            assert sites.stream().allMatch(p -> p.getY()>opening.getY() && standable.test(p)
+                    && !p.equals(opening.up())) : sites;
+        }
+        var search = new ShipTakeoff.SiteSearch(roof.down(3));
+        while (search.searching()) search.scan(standable,clear,deck.toBottomCenterPos(),-65);
+        assert search.sites().stream().anyMatch(p -> p.getY()>roof.getY()) : search.sites();
+    }
+
+    private static void checkLaunchSearch() {
+        BlockPos start = new BlockPos(0,70,0), low = start.east(), open = start.east(4);
+        Box ceiling = new Box(-2,72,-2,3,74,3);
+        Predicate<Box> clear = box -> !ceiling.intersects(box);
+        var search = new ShipTakeoff.SiteSearch(start);
+        Set<BlockPos> supported = Set.of(start,low,open);
+        Vec3d target = new Vec3d(0,130,100);
+        int scans = 0;
+        while (search.searching()) {
+            search.scan(supported::contains,clear,target,-65);
+            assert ++scans<100 : "Launch search never finished";
+        }
+        assert search.sites().equals(List.of(open)) : search.sites();
+        search.reject(open);
+        assert !search.searching() && search.sites().isEmpty();
+
+        var alternatives = new ShipTakeoff.SiteSearch(start);
+        while (alternatives.searching()) alternatives.scan(p -> p.getY()==70,clear,target,-65);
+        Set<BlockPos> unreachable = Set.copyOf(alternatives.sites());
+        assert !unreachable.isEmpty();
+        for (int tick=0;tick<180;tick++) assert !alternatives.walkTimedOut();
+        assert alternatives.walkTimedOut() && alternatives.searching();
+        while (alternatives.searching()) alternatives.scan(p -> p.getY()==70,clear,target,-65);
+        assert !alternatives.sites().isEmpty() && Collections.disjoint(unreachable,alternatives.sites());
+    }
+
+    private static void checkMiningRoute(Map<BlockPos,List<Box>> ship, Set<BlockPos> hull, Vec3d feet, Vec3d target, BlockPos mount) {
+        var blocks=new HashMap<>(ship);
+        int broken=0;
+        for (int tick=0;tick<32 && !feet.equals(target);tick++) {
+            ShipPathfinder planner=new ShipPathfinder(p -> blocks.getOrDefault(p,List.of()),
+                    p -> hull.contains(p) && !p.equals(mount));
+            var path=planner.path(feet,target,mount,Set.of());
+            assert path.size()>1 : "No direct mining route from "+feet;
+            Vec3d next=path.get(1);
+            assert next.x==feet.x && next.z<feet.z && feet.y-next.y<=3 : path;
+            var cuts=new LinkedHashSet<BlockPos>();
+            assert planner.passage(feet,next,next.equals(target),cuts);
+            if (cuts.isEmpty()) {
+                feet=next;
+            } else {
+                Vec3d eye=feet.add(0,1.27,0); // Sneaking on the narrow beam.
+                var cut=cuts.stream().filter(p -> visibleCut(blocks,eye,p)).findFirst().orElseThrow(
+                        () -> new AssertionError("Cannot reach any hull obstruction from "+eye+": "+cuts));
+                assert hull.contains(cut) && !cut.equals(mount);
+                blocks.remove(cut);
+                broken++;
+            }
+        }
+        assert feet.equals(target) && broken>0;
+        assert new ShipPathfinder(p -> ship.getOrDefault(p,List.of()),p -> false)
+                .path(new Vec3d(6.5,11,7.5),target,mount,Set.of()).isEmpty();
+    }
+
+    private static boolean visibleCut(Map<BlockPos,List<Box>> blocks, Vec3d eye, BlockPos cut) {
+        Vec3d center=blocks.get(cut).stream().reduce(Box::union).orElseThrow().offset(cut).getCenter();
+        if (eye.distanceTo(center)>4.5) return false;
+        for (var entry : blocks.entrySet()) {
+            if (entry.getKey().equals(cut)) continue;
+            for (Box box : entry.getValue()) if (box.offset(entry.getKey()).raycast(eye,center).isPresent()) return false;
+        }
+        return true;
+    }
+
+    private static void checkFallLanding(Map<BlockPos,List<Box>> blocks, Vec3d skull) {
+        for (var target : List.of(skull,new Vec3d(3.5,5,-2.5))) {
+            boolean bow=target.equals(skull);
+            double drop=bow ? 13-skull.y : 4;
+            Vec3d feet=target.add(0,drop-.08,bow ? .13 : 0), velocity=new Vec3d(0,-.155,bow ? -.08 : 0);
+            Box body=Box.of(feet.add(0,.9,0),.6,1.8,.6);
+            Vec3d floor=ShipLanding.floorBelow(body,0,p -> bow ? blocks.getOrDefault(p,List.of())
+                    : p.equals(BlockPos.ofFloored(target).down()) ? List.of(new Box(0,0,0,1,1,1)) : List.of());
+            assert floor!=null && floor.y==target.y : floor;
+            assert ShipLanding.damaging(.08,feet.y-floor.y,3,1);
+            double fallen=.08;
+            for (int tick=0;tick<60 && feet.y>floor.y;tick++) {
+                if (velocity.y>-.5) fallen=Math.min(fallen,1);
+                Vec3d aim=ShipLanding.glideAim(target,velocity).subtract(feet).multiply(1,0,1).normalize();
+                velocity=FlightAvoidance.glide(velocity,aim,.08,1,0);
+                feet=feet.add(velocity);
+                fallen-=velocity.y;
+                assert feet.subtract(target).horizontalLength()<.21;
+            }
+            assert feet.y<=floor.y && !ShipLanding.damaging(fallen,0,3,1);
+        }
+        assert !ShipLanding.damaging(.5,2.5,3,1);
+        assert ShipLanding.floorBelow(new Box(0,8,0,1,10,1),0,p -> List.of())==null;
     }
 
     private static void checkTakeoff() {
@@ -198,37 +322,117 @@ public final class ShipPathfinderTest {
     }
 
     private static void checkAirborneShipArrival(BlockPos deck, Predicate<Box> clear) {
-        double eyeHeight = .4;
         Box body = new Box(1.2, 363.68, .2, 1.8, 364.28, .8).offset(deck.getX(), 0, deck.getZ());
         Vec3d velocity = new Vec3d(0, -.4, 1.2);
         var takeoff = new ShipTakeoff(clear);
         assert takeoff.canJoinCruise(body, velocity, 90, 10, false)
                 : "Opening the wings above the ship must release takeoff immediately";
+        checkTouchdown(deck.toBottomCenterPos(),20,clear,body,velocity);
+    }
+
+    private static void checkBowSafety(Map<BlockPos,List<Box>> blocks, Vec3d skull) {
+        assert ShipWalker.onSkull(skull.add(.08,0,.05),skull);
+        assert !ShipWalker.onSkull(skull.add(.24,0,0),skull);
+        assert !ShipWalker.onSkull(skull.add(0,-.75,0),skull);
+        Vec3d resting = new Vec3d(0,-.0784,0);
+        assert ShipWalker.still(true,true,resting);
+        assert !ShipWalker.still(true,false,resting);
+        assert !ShipWalker.still(false,true,resting);
+        assert !ShipWalker.still(true,true,resting.add(.035,0,0));
+        assert !ShipWalker.still(true,true,new Vec3d(0,.3,0));
+
+        BlockPos head=BlockPos.ofFloored(skull);
+        Box falling=Box.of(skull.add(0,3,0),.6,.6,.6);
+        Vec3d floor=ShipLanding.floorBelow(falling,head.getY()-2,p -> blocks.getOrDefault(p,List.of()));
+        assert !ShipLanding.offBow(head.getY(),floor) : "Interrupted a planned drop onto the skull";
+        for (Direction side : new Direction[]{Direction.NORTH,Direction.EAST,Direction.WEST}) {
+            Box displaced=falling.offset(Vec3d.of(side.getVector()).multiply(1.2));
+            floor=ShipLanding.floorBelow(displaced,head.getY()-2,p -> blocks.getOrDefault(p,List.of()));
+            assert ShipLanding.offBow(head.getY(),floor) : "Failed to recover over the void";
+        }
+        assert !ShipLanding.offBow(head.getY(),head.toBottomCenterPos()) : "The placed support is safe";
+        assert ShipLanding.offBow(head.getY(),head.down(30).toBottomCenterPos());
+    }
+
+    private static void checkReturnFlights(Vec3d deck, Vec3d skull, Predicate<Box> clear) {
+        Vec3d sliding = new Vec3d(1.4,-.1,0);
+        Vec3d past = new Vec3d(2,1.5,0);
+        assert ShipLanding.missed(past,sliding,false,true,true,false,true);
+        assert !ShipLanding.missed(past,sliding.negate(),false,true,true,false,true);
+        assert ShipLanding.missed(past,sliding,true,false,true,false,false);
+        assert !ShipLanding.missed(past,Vec3d.ZERO,true,false,true,false,false);
+        assert ShipLanding.missed(new Vec3d(7,0,0),Vec3d.ZERO,true,false,false,false,false);
+        assert ShipLanding.missed(new Vec3d(1,-2,0),new Vec3d(0,-.3,0),false,false,true,false,false);
+        assert !ShipLanding.missed(new Vec3d(1,4,0),Vec3d.ZERO,true,false,true,true,false);
+        assert ShipLanding.missed(new Vec3d(1,-8,0),Vec3d.ZERO,true,false,true,true,false);
+        assert !ShipLanding.readyToDescend(15,true,false);
+        assert !ShipLanding.readyToDescend(15,false,true);
+        assert !ShipLanding.readyToDescend(8,false,false);
+
+        checkReturnFlight(deck,20,clear,past,sliding,16);
+        Vec3d supply = new BlockPos(-54,70,231).toBottomCenterPos();
+        checkReturnFlight(supply,35,box -> box.minY>=supply.getY(),past,sliding,30);
+        // Knockback below the bow requires opening and boosting before climbing back.
+        checkReturnFlight(skull,20,clear,new Vec3d(0,-1.5,-2),new Vec3d(0,-.28,-.35),0);
+    }
+
+    private static void checkReturnFlight(Vec3d site, double offset, Predicate<Box> clear, Vec3d displacement,
+                                          Vec3d velocity, int burn) {
+        Box body=Box.of(site.add(displacement).add(0,.3,0),.6,.6,.6);
+        var avoidance=new FlightAvoidance(clear);
+        for (int tick=0;tick<150;tick++) {
+            if (ShipLanding.readyToDescend(body.minY-site.y,burn>0,avoidance.followingRoute())) {
+                checkTouchdown(site,offset,clear,body,velocity);
+                return;
+            }
+            Vec3d delta=site.subtract(body.getCenter());
+            float yaw=(float)Math.toDegrees(Math.atan2(-delta.x,delta.z));
+            var course=avoidance.steerLaunch(new FlightAvoidance.Motion(body,velocity,.08,burn>0,burn==0),
+                    new FlightAvoidance.Course(yaw,-70,true),null,null,site);
+            if (course.boost() && burn==0) burn=24;
+            Vec3d look=Vec3d.fromPolar(course.pitch(),course.yaw());
+            velocity=FlightAvoidance.glide(velocity,Vec3d.fromPolar(0,course.yaw()),.08,
+                    look.horizontalLengthSquared(),Math.max(0,look.y));
+            assert clear.test(body.stretch(velocity)) : "Hit terrain returning to "+site;
+            body=body.offset(velocity);
+            if (burn>0) {
+                velocity=velocity.lerp(look.multiply(1.7),.5);
+                burn--;
+            }
+        }
+        throw new AssertionError("Failed to climb for a new approach to "+site);
+    }
+
+    private static void checkTouchdown(Vec3d deck, double offset, Predicate<Box> clear, Box body, Vec3d velocity) {
+        double eyeHeight = .4;
 
         var avoidance = new FlightAvoidance(clear);
         boolean low = false;
         for (int tick = 0; tick < 1800; tick++) {
             Vec3d eyes = body.getCenter().withAxis(Direction.Axis.Y, body.minY + eyeHeight);
-            double horizontal = eyes.subtract(deck.toBottomCenterPos()).horizontalLength();
-            low |= ShipLanding.enterLow(horizontal, eyes.y, deck.getY(), 20);
-            Vec3d delta = ShipLanding.lock(deck, low ? 0 : 20, eyes.y).subtract(eyes);
+            double horizontal = eyes.subtract(deck).horizontalLength();
+            Vec3d relative = eyes.subtract(deck).add(0,-eyeHeight,0);
+            assert !ShipLanding.missed(relative,velocity,false,true,low,false,false)
+                    : "Unnecessary second approach at "+relative+" toward "+deck;
+            low |= ShipLanding.enterLow(horizontal, eyes.y, deck.getY(), offset);
+            Vec3d delta = ShipLanding.lock(deck, low ? 0 : offset, eyes.y).subtract(eyes);
             float yaw = (float) Math.toDegrees(Math.atan2(-delta.x, delta.z));
             float pitch = (float) -Math.toDegrees(Math.atan2(delta.y, delta.horizontalLength()));
             var course = avoidance.steer(new FlightAvoidance.Motion(body, velocity, .08, false, false),
                     new FlightAvoidance.Course(yaw, pitch, false),
-                    new FlightAvoidance.Landing(deck.toBottomCenterPos(), 20, low, eyeHeight));
+                    new FlightAvoidance.Landing(deck, offset, low, eyeHeight));
             Vec3d look = Vec3d.fromPolar(course.pitch(), course.yaw());
             velocity = FlightAvoidance.glide(velocity, Vec3d.fromPolar(0, course.yaw()), .08,
                     look.horizontalLengthSquared(), Math.max(0, look.y));
             body = body.offset(velocity);
             if (body.minY <= deck.getY()) {
-                assert low && body.getCenter().subtract(deck.toBottomCenterPos()).horizontalLength() <= 1.25
+                assert low && body.getCenter().subtract(deck).horizontalLength() <= 1.25
                         : "Missed the ship landing cell";
                 Box resting = body.offset(0, deck.getY() - body.minY, 0);
-                assert clear.test(resting) && !clear.test(resting.offset(0, -.01, 0)) : "No deck beneath player";
+                assert clear.test(resting) && !clear.test(resting.offset(0, -.01, 0)) : "No deck beneath player at "+deck;
                 return;
             }
-            assert clear.test(body) : "Hit the ship before reaching the deck";
+            assert clear.test(body) : "Hit the ship before reaching "+deck+" at "+body;
         }
         throw new AssertionError("Still circling above the ship after the takeoff timeout");
     }

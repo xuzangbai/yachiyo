@@ -5,7 +5,6 @@ import dev.yachiyoc.render.RenderApi;
 import dev.yachiyoc.render.ShapeMode;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.text.Text;
-import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Box;
 import net.minecraft.util.math.Vec3d;
 
@@ -20,7 +19,7 @@ final class ShipOverlay {
     private Vec3d[] vertices = {};
     private Box[] legBounds = {};
 
-    void draw(MinecraftClient client, ExpeditionLog.Trip trip, BlockPos landing, Vec3d lock, List<Vec3d> walk,
+    void draw(MinecraftClient client, ExpeditionLog.Trip trip, Vec3d landing, Vec3d lock, List<Vec3d> walk,
               FlightPreview flight) {
         if (trip == null && landing == null && walk.isEmpty() && (flight == null || flight.forward.points.isEmpty())) return;
         boolean previous = render.throughWalls();
@@ -116,8 +115,8 @@ final class ShipOverlay {
                 Math.max(0.07f,render.billboardPixelSize(b)*pixels),color);
     }
 
-    private void drawLanding(BlockPos landing, Vec3d lock) {
-        Vec3d floor = landing.toBottomCenterPos().add(0,0.035,0);
+    private void drawLanding(Vec3d landing, Vec3d lock) {
+        Vec3d floor = landing.add(0,0.035,0);
         render.box(Box.of(lock,1.25,0.42,1.25),0x32FFBF56,LOCK,ShapeMode.BOTH);
         render.line(lock,floor,LOCK,2);
         render.box(Box.of(floor,1.8,0.07,1.8),0x7075F099,FLOOR,ShapeMode.BOTH);

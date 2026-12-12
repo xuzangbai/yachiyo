@@ -33,6 +33,7 @@ final class ShipService {
     private int groundedTicks;
     private boolean returnToContainer;
     Item item;
+    private ItemStack plannedContainer;
     int before, age, synced = -1, sourceSlot, sourceCount, destinationCount, repairAge;
     boolean checkTransfer, repairing, recovery;
     String problem;
@@ -67,7 +68,7 @@ final class ShipService {
             mc.player.closeHandledScreen();
         synced = -1;
     }
-    void interruptedByLift() {
+    void interruptedByFall() {
         close();
         if (step == Step.INVENTORY || step == Step.OPEN || step == Step.REOPEN) change(Step.REOPEN);
         returnToContainer = step == Step.REOPEN || step == Step.PLACE || step == Step.BREAK;
@@ -142,8 +143,9 @@ final class ShipService {
                     slot = a.find(s -> s.isOf(Items.ENDER_CHEST));
                     if (slot < 0 || a.find(this::silkPick) < 0) { stop("ender_tools"); break; }
                 }
-                item = mc.player.getInventory().getStack(slot).getItem();
-                if (!a.equip(slot)) break;
+                plannedContainer = mc.player.getInventory().getStack(slot).copy();
+                item = plannedContainer.getItem();
+                if (!a.equipMatching(this::matchesPlannedContainer)) break;
                 pos = a.placeSite();
                 if (pos == null) {
                     if (siteOrigin == null) siteOrigin = mc.player.getBlockPos();
@@ -154,7 +156,7 @@ final class ShipService {
                     change(Step.MOVE_SITE);
                     break;
                 }
-                placedName = kind == Kind.ENDER ? null : mc.player.getMainHandStack().getName().getString();
+                placedName = kind == Kind.ENDER ? null : plannedContainer.getName().getString();
                 packed = null;
                 before = a.count(this::matchesBox);
                 owner.trip.placed = new ExpeditionLog.Placed(kind.name(),pos.getX(),pos.getY(),pos.getZ(),Registries.ITEM.getId(item).toString(),before,placedName);
@@ -175,13 +177,14 @@ final class ShipService {
                     change(Step.OPEN);
                     break;
                 }
-                if (age % 20 == 1 && mc.world.isAir(pos) && mc.player.getMainHandStack().isOf(item)) {
+                if (age % 20 == 1 && mc.world.isAir(pos) && a.canRetryPlacement()) {
                     if (!a.safeContainerSite(pos) || mc.player.getBoundingBox().expand(0.25,0,0.25).intersects(new net.minecraft.util.math.Box(pos))) {
-                        if (a.canRetryPlacement() && a.count(this::matchesBox) >= before) {
+                        if (a.count(this::matchesBox) >= before) {
                             owner.trip.placed = null; owner.persist(); change(Step.PLAN);
                         }
                         break;
                     }
+                    if (!a.equipMatching(this::matchesPlannedContainer)) break;
                     var hit = a.placementHit(pos);
                     if (hit != null && a.click(hit)) a.sent();
                 }
@@ -227,6 +230,9 @@ final class ShipService {
         return s.isIn(ItemTags.PICKAXES) && s.getEnchantments().getEnchantments().stream().anyMatch(e -> e.matchesKey(Enchantments.SILK_TOUCH));
     }
     boolean isContainer(BlockState state) { return state.getBlock().asItem() == item; }
+    private boolean matchesPlannedContainer(ItemStack stack) {
+        return ItemStack.areItemsAndComponentsEqual(plannedContainer,stack);
+    }
     private boolean matchesBox(ItemStack s) {
         return s.isOf(item) && (placedName == null || placedName.equals(s.getName().getString()));
     }

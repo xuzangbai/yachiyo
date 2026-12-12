@@ -5,6 +5,8 @@ import baritone.api.pathing.goals.Goal;
 import baritone.api.pathing.goals.GoalBlock;
 import baritone.api.pathing.goals.GoalComposite;
 import baritone.api.pathing.goals.GoalNear;
+import dev.yachiyoc.combat.GhostHand;
+import dev.yachiyoc.mixin.ClientPlayerInteractionManagerAccessor;
 import dev.yachiyoc.mixin.ClientWorldAccessor;
 import dev.yachiyoc.mixin.LocalFireworkAccess;
 import net.minecraft.block.*;
@@ -50,8 +52,15 @@ final class ShipActions {
     private BlockPos pending;
     private int actionSequence = -1, acknowledged = -1;
     private BlockState reported;
+    boolean minedThisTick;
 
     ShipActions(MinecraftClient mc) { this.mc = mc; }
+
+    void sneak(boolean pressed) {
+        var key = mc.options.sneakKey;
+        // In toggle mode each press flips the state and releases are ignored.
+        if (key.isPressed() != pressed) key.setPressed(pressed || mc.options.getSneakToggled().getValue());
+    }
 
     void walk(BlockPos pos, int radius) {
         restorePathSettings();
@@ -60,12 +69,26 @@ final class ShipActions {
     }
 
     void walkInCabin(BlockPos pos) {
+        walkInCabin(new GoalBlock(pos));
+    }
+
+    void walkToAny(List<BlockPos> sites, boolean protectedPath) {
+        var goal = new GoalComposite(sites.stream().map(GoalBlock::new).toArray(Goal[]::new));
+        if (protectedPath) walkInCabin(goal);
+        else {
+            restorePathSettings();
+            stopPickup();
+            setWalkGoal(goal);
+        }
+    }
+
+    private void walkInCabin(Goal goal) {
         // The shortest unprotected path can break the block holding the treasure frame.
         var breaking = BaritoneAPI.getSettings().allowBreak;
         if (breaking.value) { breaking.value = false; restoreBreaking = true; }
         var placing = BaritoneAPI.getSettings().allowPlace;
         if (placing.value) { placing.value = false; restorePlacing = true; }
-        stopPickup(); setWalkGoal(pos,0);
+        stopPickup(); setWalkGoal(goal);
     }
 
     private void restorePathSettings() {
@@ -273,6 +296,30 @@ final class ShipActions {
         return false; // observe the new hotbar contents before using the item
     }
 
+    boolean equipMatching(Predicate<ItemStack> matches) {
+        if (mc.player.currentScreenHandler != mc.player.playerScreenHandler) return false;
+        if (matches.test(mc.player.getMainHandStack())) return true;
+        if (GhostHand.silentBusy(mc.player)) return false;
+        if (!equip(find(matches)) || !matches.test(mc.player.getMainHandStack())) return false;
+        // A direct hotbar switch by another module can leave vanilla's cached
+        // slot pointing at our block. Let interactBlock sync the selection again.
+        ((ClientPlayerInteractionManagerAccessor)mc.interactionManager).yachiyoc$setLastSelectedSlot(-1);
+        return true;
+    }
+
+    static Block supportBlock(ItemStack stack) {
+        if (stack.isEmpty() || !(stack.getItem() instanceof BlockItem item)) return null;
+        Block block = item.getBlock();
+        return block == Blocks.END_STONE || block == Blocks.COBBLESTONE || block == Blocks.NETHERRACK
+                || block == Blocks.DIRT || block == Blocks.STONE || block == Blocks.PURPUR_BLOCK
+                || block == Blocks.PURPUR_PILLAR ? block : null;
+    }
+
+    Block findSupport() {
+        int slot = find(stack -> supportBlock(stack) != null);
+        return slot < 0 ? null : supportBlock(mc.player.getInventory().getStack(slot));
+    }
+
     static boolean looseWing(ItemStack s) {
         return s.isOf(Items.ELYTRA) && !s.hasEnchantments() && !s.contains(DataComponentTypes.CUSTOM_NAME);
     }
@@ -427,7 +474,7 @@ final class ShipActions {
         return null;
     }
 
-    private boolean clearSpace(BlockPos at) {
+    boolean clearSpace(BlockPos at) {
         BlockPos floor = at.down();
         return mc.world.isAir(at) && mc.world.isAir(at.up())
                 && mc.world.getBlockState(floor).isSideSolidFullSquare(mc.world, floor, Direction.UP);
@@ -454,6 +501,16 @@ final class ShipActions {
             if (clearSpace(at)) return at;
         }
         return null;
+    }
+
+    static List<BlockPos> deckSites(BlockPos opening, BlockPos deck, Predicate<BlockPos> hull, Predicate<BlockPos> clearSpace) {
+        var sites = new ArrayList<BlockPos>();
+        for (BlockPos at : BlockPos.iterateOutwards(opening.up(),4,1,4)) {
+            if (at.getY() < opening.getY()+1 || at.getX()==opening.getX() && at.getZ()==opening.getZ()) continue;
+            if (hull.test(at.down()) && clearSpace.test(at)) sites.add(at.toImmutable());
+        }
+        if (deck != null && deck.getY()>opening.getY() && clearSpace.test(deck) && !sites.contains(deck)) sites.add(deck);
+        return sites;
     }
 
     BlockPos cabinEntrance(BlockPos cabin, Direction aft) {
@@ -537,6 +594,7 @@ final class ShipActions {
         var hit = hit(pos);
         if (hit == null) return;
         if (!aimed(hit.getPos())) return;
+        minedThisTick = true;
         if (mc.interactionManager.updateBlockBreakingProgress(pos, hit.getSide())) mc.player.swingHand(Hand.MAIN_HAND);
         sent();
     }

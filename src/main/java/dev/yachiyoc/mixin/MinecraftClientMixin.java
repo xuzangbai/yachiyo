@@ -1,6 +1,8 @@
 package dev.yachiyoc.mixin;
 
+import dev.yachiyoc.YachiyoC;
 import dev.yachiyoc.module.impl.render.HandView;
+import dev.yachiyoc.module.impl.tools.elytra.AutoElytra;
 import dev.yachiyoc.platform.MinecraftClientAccessor;
 import dev.yachiyoc.ui.home.YachiyoHomeScreen;
 import net.minecraft.client.MinecraftClient;
@@ -52,5 +54,13 @@ public abstract class MinecraftClientMixin implements MinecraftClientAccessor {
         HandView hand = HandView.activeBalloon();
         // A handled press also suppresses vanilla's held-button block breaking on this tick.
         if (hand != null && hand.attackBalloon((MinecraftClient) (Object) this)) cir.setReturnValue(true);
+    }
+
+    @Inject(method = "handleBlockBreaking", at = @At("HEAD"), cancellable = true)
+    private void yachiyoc$preserveShipMining(boolean breaking, CallbackInfo ci) {
+        // The expedition already advanced mining this tick. Vanilla's unpressed
+        // attack key would abort it before the next tick on multi-hit hull blocks.
+        var modules = YachiyoC.modules();
+        if (modules != null && modules.byId("auto_elytra") instanceof AutoElytra ship && ship.minedThisTick()) ci.cancel();
     }
 }
