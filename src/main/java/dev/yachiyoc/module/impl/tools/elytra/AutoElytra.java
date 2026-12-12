@@ -5,6 +5,8 @@ import dev.yachiyoc.module.ModuleCategory;
 import dev.yachiyoc.module.setting.*;
 import dev.yachiyoc.platform.Chat;
 import dev.yachiyoc.render.Render3DCallbacks;
+import dev.yachiyoc.ui.ShipStockScreen;
+import dev.yachiyoc.module.impl.tools.elytra.ShipStock.HeadRoute;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
@@ -39,8 +41,7 @@ import java.util.concurrent.CompletableFuture;
 public final class AutoElytra extends Module {
     private static final String ID = "auto_elytra";
     private enum Flight { ROCKET_GLIDE, PITCH40 }
-    private enum HeadRoute { CLIMB_AND_GLIDE, MINE_THROUGH }
-    private enum Phase { START, TAKEOFF, CRUISE, RETURN, LAND, FRAME, COLLECT, SERVICE, HEAD, SUPPORT, BREAK_HEAD, PICK_HEAD, EXIT }
+    private enum Phase { START, TAKEOFF, CRUISE, RETURN, LAND, FRAME, COLLECT, CHESTS, SERVICE, HEAD, SUPPORT, BREAK_HEAD, PICK_HEAD, EXIT }
     private final EnumSetting<ShipRoute.Algorithm> algorithm = add(new EnumSetting<>(ID,"algorithm",ShipRoute.Algorithm.class,ShipRoute.Algorithm.BALANCED));
     private final StringSetting source = add(new StringSetting(ID,"source",""));
     private final BoolSetting revisit = add(new BoolSetting(ID,"revisit",false));
@@ -53,12 +54,9 @@ public final class AutoElytra extends Module {
     private final DoubleSetting rocketInterval = add(new DoubleSetting(ID,"rocket_interval",0.5,0,10,0.1));
     private final DoubleSetting shipLandingHeight = number("landing_height",20,0,256);
     private final DoubleSetting supplyLandingHeight = number("supply_landing_height",35,0,256);
-    final DoubleSetting minDur = number("durability",40,5,95), minRocket = number("rockets",32,1,256),
-            minFood = number("food",16,0,192), minTotem = number("totems",1,0,10), minXp = number("xp",0,0,192);
-    final StringSetting cargoName = add(new StringSetting(ID,"cargo_name","鞘翅盒子")),
-            supplyName = add(new StringSetting(ID,"supply_name","补给盒"));
-    final BoolSetting heads = add(new BoolSetting(ID,"heads",false));
-    private final EnumSetting<HeadRoute> headRoute = add(new EnumSetting<>(ID,"head_route",HeadRoute.class,HeadRoute.CLIMB_AND_GLIDE));
+    final ShipStock stock = new ShipStock();
+    ShipLoot loot;
+    private ShipChests chests;
     private final ExpeditionLog log = new ExpeditionLog(FabricLoader.getInstance().getConfigDir());
     private final ShipOverlay overlay = new ShipOverlay();
     private final FlightPreview flightPreview = new FlightPreview();
@@ -111,8 +109,13 @@ public final class AutoElytra extends Module {
         group("elytra_route",calculate,source,algorithm,revisit,showRoute);
         group("elytra_flight",flight,high,low,climbAngle,rocketInterval,angle,shipLandingHeight,supplyLandingHeight,showLanding,showFlightPaths);
         showFlightPaths.description(() -> label("flight_path_colors"));
-        group("elytra_stock",minRocket,minFood,minTotem,minXp,minDur,cargoName,supplyName,heads,headRoute);
-        headRoute.visibleWhen(heads::get);
+        var editor = add(new ButtonSetting(ID,"stock_editor",() -> ShipStockScreen.open(stock),() -> label("edit")));
+        editor.description(() -> label("stock_hint"));
+        group("elytra_stock",editor);
+        for (var setting : stock.settings) group("elytra_stock",add(setting));
+        stock.headRoute.visibleWhen(stock.heads::get);
+        stock.loot.visibleWhen(stock.chests::get);
+        stock.threshold.description(() -> label("batch_hint"));
         group("elytra_data",
                 add(new ButtonSetting(ID,"open_data",this::openData,() -> label("open"))),
                 add(new ButtonSetting(ID,"data_summary",this::showData,() -> label("view"))),
@@ -270,7 +273,8 @@ public final class AutoElytra extends Module {
         if (calculating || trip.route == null || trip.next < 0 || trip.next >= trip.route.size()) { fail("need_route"); return; }
         if (!FabricLoader.getInstance().isModLoaded("baritone-meteor") && !FabricLoader.getInstance().isModLoaded("baritone")) { fail("baritone"); return; }
         if (high.get() <= low.get()+20) { fail("heights"); return; }
-        if (cargoName.get().isBlank() || supplyName.get().isBlank() || cargoName.get().equals(supplyName.get())) { fail("names"); return; }
+        if (!stock.validNames()) { fail("names"); return; }
+        loot = new ShipLoot(stock);
         world = mc.world; a = new ShipActions(mc); walker = new ShipWalker(a); service = new ShipService(this,a);
         climbing = true; pitchUp = false; atShip = false;
         head = deck = bay = null; land = null; frame = null;
@@ -297,11 +301,12 @@ public final class AutoElytra extends Module {
             a.stopWalking();
             if (mc.player != null && mc.world == world) {
                 if (service != null) service.close();
+                if (chests != null) chests.close();
                 if (mc.interactionManager != null && (cutting != null || phase == Phase.BREAK_HEAD || service != null && service.step == ShipService.Step.BREAK))
                     mc.interactionManager.cancelBlockBreaking();
             }
         }
-        walker = null; a = null; world = null; phase = null; service = null;
+        walker = null; a = null; world = null; phase = null; service = null; chests = null; loot = null;
     }
     void persist() { try { log.save(); } catch (IOException e) { throw new UncheckedIOException(e); } }
     void fail(String key,Object... args) {
@@ -324,8 +329,9 @@ public final class AutoElytra extends Module {
         phase = p; age = groundTicks = 0;
         departure = null;
         if (p == Phase.CRUISE) plannedCruisePitch = mc.player.getPitch();
-        if (guard != null && p != Phase.FRAME && p != Phase.COLLECT) guard.reset();
+        if (guard != null && !inCabin()) guard.reset();
     }
+    private boolean inCabin() { return phase == Phase.FRAME || phase == Phase.COLLECT || phase == Phase.CHESTS; }
     private void tick(MinecraftClient client) {
         if (previewWorld != client.world && (client.world == null || client.player != null)) {
             previewWorld = client.world;
@@ -361,8 +367,8 @@ public final class AutoElytra extends Module {
                 case TAKEOFF, RETURN -> takeoff();
                 case CRUISE -> cruise();
                 case LAND -> descend();
-                case FRAME -> visitFrame();
-                case COLLECT -> visitFrame();
+                case FRAME, COLLECT -> visitFrame();
+                case CHESTS -> visitChests();
                 case SERVICE -> { if (service.tick()) afterService(); }
                 case HEAD -> reachHead();
                 case SUPPORT, BREAK_HEAD -> workOnHead();
@@ -377,7 +383,7 @@ public final class AutoElytra extends Module {
     private Vec3d liftLanding() {
         BlockPos anchor = (phase == Phase.SERVICE && mc.player.isOnGround()) ? mc.player.getBlockPos()
                 : atShip && deck != null ? deck : phase == Phase.LAND ? BlockPos.ofFloored(land) : mc.player.getBlockPos();
-        if ((phase == Phase.FRAME || phase == Phase.COLLECT) && cutColumn != null)
+        if (inCabin() && cutColumn != null)
             anchor = horizontal(cutColumn) < 1 ? cutColumn : mc.player.getBlockPos();
         if (phase == Phase.SERVICE && service.pos != null && anchor.getSquaredDistance(service.pos) > 36)
             anchor = service.pos;
@@ -440,6 +446,7 @@ public final class AutoElytra extends Module {
             a.stopWalking(); releaseJump(); walker.stop(); releaseLedge();
             mc.interactionManager.cancelBlockBreaking();
             if (phase == Phase.SERVICE) service.interruptedByFall();
+            if (chests != null) chests.close();
         }
         if (!lifted && player.isOnGround()) {
             releaseJump(); releaseLedge(); recoveryLanding = null; groundTicks = 0;
@@ -489,8 +496,8 @@ public final class AutoElytra extends Module {
         Chat.info(label("queued_ship",p.x(),p.y(),p.z(),trip.pendingHeads.size()-1));
     }
     private double horizontal(BlockPos pos) { return Math.hypot(pos.getX()+0.5-mc.player.getX(),pos.getZ()+0.5-mc.player.getZ()); }
-    private boolean needsService() { return a.durability() < minDur.get() || service.shortage(false) != null
-            || a.find(ShipActions::looseWing) >= 0 || a.find(s -> service.cargo(s) && !service.room(s)) >= 0; }
+    private boolean needsService() { return a.durability() < stock.minDur.get() || service.shortage(false) != null
+            || service.storage() != null; }
     private void start() {
         if (!mc.player.getEquippedStack(EquipmentSlot.CHEST).isOf(Items.ELYTRA)) {
             int wing = a.find(s -> s.isOf(Items.ELYTRA) && s.getDamage() < s.getMaxDamage()-1);
@@ -794,6 +801,7 @@ public final class AutoElytra extends Module {
     private void landingTimedOut() {
         releaseJump();
         if (landingAtBow) skipHead();
+        else if (atShip && trip.activeHead == null) fail("timeout","LAND");
         else if (atShip) {
             Chat.info(label("timeout","LAND"));
             trip.recordHead(point(head),aft);
@@ -804,6 +812,7 @@ public final class AutoElytra extends Module {
 
     private void descend() {
         if (atShip && !landingAtBow && age % 10 == 1 && a.blockedAbove(deck)) {
+            if (trip.activeHead == null) { fail("no_site"); return; }
             skipBlockedShip(head);
             return;
         }
@@ -832,7 +841,7 @@ public final class AutoElytra extends Module {
                 return;
             }
             if (++groundTicks >= 10) {
-                if (atShip) change(Phase.FRAME); else beginService();
+                if (atShip && trip.activeHead != null) change(Phase.FRAME); else beginService();
             }
             return;
         }
@@ -881,9 +890,10 @@ public final class AutoElytra extends Module {
         if (guard.engage(a,cabinFloor)) { releaseLedge(); return; }
         if (received) {
             a.stopWalking(); releaseLedge();
-            returningToDeck = true;
-            lastClimbProgress = 0;
-            change(Phase.EXIT);
+            if (stock.chests.get() && stock.loot.count() > 0) {
+                chests = new ShipChests(a,stock,loot,bay,aft);
+                change(Phase.CHESTS);
+            } else exitCabin();
             return;
         }
         if (wingDrop != null) { releaseLedge(); a.followDrop(wingDrop); return; }
@@ -897,6 +907,20 @@ public final class AutoElytra extends Module {
         mc.player.swingHand(Hand.MAIN_HAND);
         lastFrameHit=mc.player.age; frameHits++;
         if (phase!=Phase.COLLECT) change(Phase.COLLECT);
+    }
+
+    private void visitChests() {
+        if (mc.player.currentScreenHandler == mc.player.playerScreenHandler && guard.engage(a,cabinFloor)) return;
+        if (!chests.tick()) return;
+        if (chests.skipped) Chat.info(label("chest_skipped"));
+        chests = null;
+        exitCabin();
+    }
+
+    private void exitCabin() {
+        returningToDeck = true;
+        lastClimbProgress = 0;
+        change(Phase.EXIT);
     }
 
     private void openShaft() {
@@ -981,12 +1005,13 @@ public final class AutoElytra extends Module {
             if (!resumePastHandledStops()) change(mc.player.isGliding() ? Phase.TAKEOFF : Phase.START);
             return;
         }
-        finishShip();
+        if (trip.activeHead == null) change(Phase.EXIT);
+        else finishShip();
     }
     private void finishShip() {
         a.stopWalking(); walker.stop(); bowFlights = 0; trackingHeadDrop = landingAtBow = false;
-        activeHeadRoute = headRoute.get();
-        if (heads.get() && ShipActions.isDragonHead(world.getBlockState(head))) change(Phase.HEAD);
+        activeHeadRoute = stock.headRoute.get();
+        if (stock.heads.get() && ShipActions.isDragonHead(world.getBlockState(head))) change(Phase.HEAD);
         else finishHead();
     }
 
@@ -994,6 +1019,15 @@ public final class AutoElytra extends Module {
         walker.stop();
         trip.recordHead(point(head),aft);
         persist();
+        // The isolated block under the head has no safe box site or walkable path back.
+        // Return to the original roof, even when this was the final stop on the route.
+        if (phase == Phase.PICK_HEAD && service.needsMisc() && horizontal(head) < 4) {
+            deck = a.shipDeck(head,bay);
+            if (deck == null || a.blockedAbove(deck)) { fail("no_site"); return; }
+            beginLanding(deck,true);
+            returnToLanding();
+            return;
+        }
         change(Phase.EXIT);
     }
 
@@ -1240,6 +1274,8 @@ public final class AutoElytra extends Module {
         if (deck != null && top != null && top.getY() >= mc.player.getY()+1) {
             a.walk(deck,0); return;
         }
+        // A head can finish the batch on the very last ship of a route.
+        if (mc.player.isOnGround() && service.needsMisc()) { beginService(); return; }
         a.stopWalking(); advance();
     }
     private boolean resumePastHandledStops() {
@@ -1273,10 +1309,13 @@ public final class AutoElytra extends Module {
     }
 
     public void attackedBy(ShulkerEntity shulker) {
-        if (phase == Phase.FRAME || phase == Phase.COLLECT) guard.attackedBy(shulker);
+        if (inCabin()) guard.attackedBy(shulker);
     }
     public void block(BlockPos pos,BlockState state) { if (a != null) a.update(pos,state); }
     public void acknowledged(int sequence) { if (a != null) a.ack(sequence); }
-    public void contents(int syncId) { if (service != null) service.received(syncId); }
+    public void contents(int syncId) {
+        if (chests != null) chests.received(syncId);
+        else if (phase == Phase.SERVICE) service.received(syncId);
+    }
     public boolean minedThisTick() { return enabled() && a != null && a.minedThisTick; }
 }

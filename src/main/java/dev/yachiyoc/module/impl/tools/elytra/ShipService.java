@@ -10,7 +10,6 @@ import net.minecraft.registry.Registries;
 import net.minecraft.registry.tag.ItemTags;
 import net.minecraft.screen.*;
 import net.minecraft.screen.slot.SlotActionType;
-import net.minecraft.util.Hand;
 import net.minecraft.util.collection.DefaultedList;
 import net.minecraft.util.math.BlockPos;
 import java.util.HashSet;
@@ -20,13 +19,15 @@ import java.util.function.Predicate;
 /** One portable container on the ground at a time. Reopen after each quick-move
  * to read a fresh server inventory, even when the server accepts a predicted click silently. */
 final class ShipService {
-    enum Kind { SUPPLY, CARGO, ENDER }
+    enum Kind { SUPPLY, CARGO, MISC, ENDER }
     enum Step { PLAN, MOVE_SITE, PLACE, OPEN, INVENTORY, REOPEN, BREAK, PICKUP }
     final AutoElytra owner;
+    private final ShipStock stock;
+    private final ShipLoot loot;
     final ShipActions a;
     final net.minecraft.client.MinecraftClient mc;
     Step step = Step.PLAN;
-    Kind kind;
+    Kind kind, wanted;
     BlockPos pos;
     private BlockPos siteOrigin, walkingTo;
     private final Set<BlockPos> triedSites = new HashSet<>();
@@ -34,10 +35,10 @@ final class ShipService {
     private boolean returnToContainer;
     Item item;
     private ItemStack plannedContainer;
-    int before, age, synced = -1, sourceSlot, sourceCount, destinationCount, repairAge;
-    boolean checkTransfer, repairing, recovery;
+    int before, age, synced = -1, repairAge;
+    boolean repairing, recovery;
     String problem;
-    ItemStack sourceStack;
+    ShipTransfer transfer;
     int swapButton = -1;
     ItemStack swappedStack;
     String placedName;
@@ -46,7 +47,9 @@ final class ShipService {
 
     ShipService(AutoElytra owner, ShipActions a) {
         this.owner = owner; this.a = a; mc = a.mc;
-        repairing = a.durability() < owner.minDur.get();
+        stock = owner.stock;
+        loot = owner.loot;
+        repairing = a.durability() < stock.minDur.get();
         var old = owner.trip.placed;
         if (old != null) {
             kind = Kind.valueOf(old.kind());
@@ -73,47 +76,72 @@ final class ShipService {
         if (step == Step.INVENTORY || step == Step.OPEN || step == Step.REOPEN) change(Step.REOPEN);
         returnToContainer = step == Step.REOPEN || step == Step.PLACE || step == Step.BREAK;
     }
-    boolean box(ItemStack s) { return s.getItem() instanceof BlockItem b && b.getBlock() instanceof ShulkerBoxBlock; }
-    boolean cargo(ItemStack s) {
-        if (!box(s)) return false;
-        if (s.contains(DataComponentTypes.CUSTOM_NAME)) return s.getName().getString().contains(owner.cargoName.get());
-        return !holds(s, stack -> !stack.isOf(Items.ELYTRA));
+    static Kind classify(ShipStock stock,ItemStack s) {
+        if (!(s.getItem() instanceof BlockItem b && b.getBlock() instanceof ShulkerBoxBlock)) return null;
+        if (s.contains(DataComponentTypes.CUSTOM_NAME)) {
+            String name = s.getName().getString();
+            boolean misc = name.contains(stock.miscName.get().strip());
+            boolean cargo = name.contains(stock.cargoName.get().strip());
+            boolean supply = name.contains(stock.supplyName.get().strip());
+            if ((misc ? 1 : 0) + (cargo ? 1 : 0) + (supply ? 1 : 0) != 1) return null;
+            return misc ? Kind.MISC : cargo ? Kind.CARGO : Kind.SUPPLY;
+        }
+        // An empty, unnamed box is still reserved for elytras.
+        if (!holds(s,stack -> !stack.isOf(Items.ELYTRA))) return Kind.CARGO;
+        return holds(s,stack -> ShipStock.food(stack) || stack.isOf(Items.FIREWORK_ROCKET)
+                || stack.isOf(Items.TOTEM_OF_UNDYING) || stack.isOf(Items.EXPERIENCE_BOTTLE)) ? Kind.SUPPLY : null;
     }
-    boolean supply(ItemStack s) {
-        if (!box(s)) return false;
-        if (s.contains(DataComponentTypes.CUSTOM_NAME)) return s.getName().getString().contains(owner.supplyName.get());
-        return holds(s, stack -> food(stack) || stack.isOf(Items.FIREWORK_ROCKET)
-                || stack.isOf(Items.TOTEM_OF_UNDYING) || stack.isOf(Items.EXPERIENCE_BOTTLE));
-    }
-    boolean room(ItemStack s) {
+    static boolean room(ItemStack s) {
         int used = 0;
         for (var ignored : s.getOrDefault(DataComponentTypes.CONTAINER, ContainerComponent.DEFAULT).iterateNonEmpty()) used++;
         return used < 27;
     }
-    boolean holds(ItemStack s, Predicate<ItemStack> test) {
+    private static boolean holds(ItemStack s, Predicate<ItemStack> test) {
         for (var stack : s.getOrDefault(DataComponentTypes.CONTAINER, ContainerComponent.DEFAULT).iterateNonEmpty())
             if (test.test(stack)) return true;
         return false;
     }
-    static boolean food(ItemStack s) {
-        return s.isOf(Items.GOLDEN_CARROT) || s.isOf(Items.BREAD) || s.isOf(Items.COOKED_BEEF) || s.isOf(Items.COOKED_PORKCHOP);
-    }
     Predicate<ItemStack> shortage(boolean repairing) {
-        if (a.carried(s -> s.isOf(Items.FIREWORK_ROCKET)) < owner.minRocket.get()) return s -> s.isOf(Items.FIREWORK_ROCKET);
-        if (a.carried(ShipService::food) < owner.minFood.get()) return ShipService::food;
-        if (a.carried(s -> s.isOf(Items.TOTEM_OF_UNDYING)) < owner.minTotem.get()) return s -> s.isOf(Items.TOTEM_OF_UNDYING);
-        if (a.carried(s -> s.isOf(Items.EXPERIENCE_BOTTLE)) < Math.max(repairing ? 1 : 0,owner.minXp.get().intValue())) return s -> s.isOf(Items.EXPERIENCE_BOTTLE);
+        if (a.carried(s -> s.isOf(Items.FIREWORK_ROCKET)) < stock.minRocket.get()) return s -> s.isOf(Items.FIREWORK_ROCKET);
+        if (a.carried(ShipStock::food) < stock.minFood.get()) return ShipStock::food;
+        if (a.carried(s -> s.isOf(Items.TOTEM_OF_UNDYING)) < stock.minTotem.get()) return s -> s.isOf(Items.TOTEM_OF_UNDYING);
+        if (a.carried(s -> s.isOf(Items.EXPERIENCE_BOTTLE)) < Math.max(repairing ? 1 : 0,stock.minXp.get().intValue())) return s -> s.isOf(Items.EXPERIENCE_BOTTLE);
         return null;
     }
 
-    private boolean needsCargo() {
-        return a.find(ShipActions::looseWing) >= 0 || a.find(s -> cargo(s) && !room(s)) >= 0;
+    static boolean merges(ItemStack stack,ItemStack incoming) {
+        return stack.getCount() < stack.getMaxCount() && ItemStack.areItemsAndComponentsEqual(stack,incoming);
+    }
+
+    private boolean canUseContents(ItemStack box, Kind purpose) {
+        if (purpose == Kind.SUPPLY) return need != null && holds(box,need);
+        return room(box) || purpose == Kind.MISC && loot.next(mc.player.getInventory()::getStack,
+                incoming -> holds(box,s -> merges(s,incoming))) >= 0;
+    }
+
+    private boolean usable(ItemStack box,Kind purpose) {
+        return classify(stock,box) == purpose && canUseContents(box,purpose);
+    }
+
+    private boolean full(ItemStack box,Kind purpose) {
+        return classify(stock,box) == purpose && !canUseContents(box,purpose);
+    }
+
+    boolean needsMisc() {
+        if (!stock.heads.get() && (!stock.chests.get() || stock.loot.count() == 0)) return false;
+        return loot.next(mc.player.getInventory()::getStack,s -> true) >= 0
+                || a.find(s -> full(s,Kind.MISC)) >= 0;
+    }
+
+    Kind storage() {
+        if (a.find(ShipActions::looseWing) >= 0 || a.find(s -> full(s,Kind.CARGO)) >= 0) return Kind.CARGO;
+        return needsMisc() ? Kind.MISC : null;
     }
     boolean tick() {
         age++;
         if (age > 600 && step != Step.PLAN) { stop("operation_timeout"); return false; }
         if (returnToContainer) {
-            if (!mc.player.canInteractWithBlockAt(pos,0) || isContainer(mc.world.getBlockState(pos)) && a.hit(pos) == null) {
+            if (!mc.player.canInteractWithBlockAt(pos,0) || isContainer(mc.world.getBlockState(pos)) && a.hullHit(pos) == null) {
                 a.walk(pos,1); return false;
             }
             a.stopWalking(); returnToContainer = false;
@@ -128,16 +156,13 @@ final class ShipService {
                 if (a.durability() >= 98) repairing = false;
                 need = shortage(repairing);
                 if (need == null && repairing) { repair(); break; }
-                if (need == null && !needsCargo()) return true;
-                int slot;
-                if (need != null) {
-                    slot = a.find(s -> supply(s) && holds(s, need));
-                    kind = Kind.SUPPLY;
-                } else {
-                    slot = a.find(s -> cargo(s) && room(s));
-                    kind = Kind.CARGO;
-                    if (a.find(ShipActions::looseWing) < 0) slot = -1;
-                }
+                wanted = need != null ? Kind.SUPPLY : storage();
+                if (wanted == null) return true;
+                kind = wanted;
+                // Keep filling an open misc. box before starting a spare.
+                int slot = wanted == Kind.MISC ? a.find(s -> usable(s,wanted) && holds(s,stack -> true)) : -1;
+                if (slot < 0) slot = a.find(s -> usable(s,wanted));
+                if (wanted != Kind.SUPPLY && a.find(s -> full(s,wanted)) >= 0) slot = -1;
                 if (slot < 0) {
                     kind = Kind.ENDER;
                     slot = a.find(s -> s.isOf(Items.ENDER_CHEST));
@@ -197,7 +222,8 @@ final class ShipService {
                     break;
                 }
                 if (age % 10 == 2) {
-                    var hit = a.hit(pos);
+                    // A low deck beam can obscure the center while the lower face remains visible.
+                    var hit = a.hullHit(pos);
                     if (hit != null) a.click(hit);
                 }
             }
@@ -207,19 +233,20 @@ final class ShipService {
                 if (!isContainer(mc.world.getBlockState(pos))) break;
                 int pick = a.find(kind == Kind.ENDER ? this::silkPick : s -> s.isIn(ItemTags.PICKAXES));
                 if (kind == Kind.ENDER && pick < 0) { stop("ender_tools"); break; }
-                if (pick < 0 || a.equip(pick)) a.mine(pos);
+                var hit = a.hullHit(pos);
+                if (hit != null && (pick < 0 || a.equip(pick))) a.mine(hit);
             }
             case PICKUP -> {
                 if (!mc.world.getChunkManager().isChunkLoaded(pos.getX()>>4,pos.getZ()>>4)) break;
                 if (recovery && isContainer(mc.world.getBlockState(pos))) {
-                    if (a.hit(pos) == null) { a.walk(pos,2); break; }
+                    if (a.hullHit(pos) == null) { a.walk(pos,2); break; }
                     a.stopWalking(); recovery = false; a.watch(pos); change(Step.BREAK); break;
                 }
                 if (mc.world.isAir(pos) && a.count(this::matchesBox) >= before && a.find(this::matchesContents) >= 0) {
                     a.stopWalking(); owner.trip.placed = null; owner.persist(); recovery = false;
                     if (problem != null) stop(problem);
                     else change(Step.PLAN);
-                } else if (!a.pickUp(pos,this::matchesDroppedBox) && age > 15 && a.hit(pos) == null
+                } else if (!a.pickUp(pos,this::matchesDroppedBox) && age > 15 && a.hullHit(pos) == null
                         && !mc.player.getBlockPos().isWithinDistance(pos,3)) a.walk(pos,1);
             }
         }
@@ -274,26 +301,32 @@ final class ShipService {
     private void inventory() {
         var h = mc.player.currentScreenHandler;
         if (!correctScreen(h) || h.syncId != synced) { stop("missing_container"); return; }
-        if (checkTransfer) {
-            var now = h.getSlot(sourceSlot).getStack();
+        if (transfer != null) {
             if (swapButton >= 0) {
-                if (!ItemStack.areEqual(now,swappedStack) || !ItemStack.areEqual(sourceStack,
+                if (!ItemStack.areEqual(h.getSlot(transfer.slot()).getStack(),swappedStack) || !ItemStack.areEqual(transfer.source(),
                         h.getSlot(h.slots.size()-9+swapButton).getStack())) problem = "no_space";
                 swapButton = -1;
             } else {
-                int left = ItemStack.areItemsAndComponentsEqual(now, sourceStack) ? now.getCount() : 0;
-                int moved = sourceCount - left;
-                if (moved <= 0 || destinationTotal(h) - destinationCount < moved) problem = "no_space";
+                int moved = transfer.confirmed(h);
+                if (moved == 0) problem = "no_space";
+                else if (kind == Kind.MISC) loot.packed(transfer.source(),moved);
             }
-            checkTransfer = false;
+            transfer = null;
         }
         int slot = -1;
         if (problem == null) {
             need = shortage(repairing);
             if (kind == Kind.CARGO) slot = first(h,27,h.slots.size(),ShipActions::looseWing);
             if (kind == Kind.CARGO && first(h,0,27,ItemStack::isEmpty) < 0) slot = -1;
+            if (kind == Kind.MISC) slot = miscSlot(h,loot);
             if (kind == Kind.SUPPLY && need != null) slot = first(h,0,27,need);
-            if (kind == Kind.ENDER) slot = exchange(h);
+            if (kind == Kind.ENDER) {
+                var action = exchange(h,mc.player.getInventory().getSelectedSlot(),wanted,need,
+                        s -> full(s,wanted),s -> usable(s,wanted));
+                slot = action.slot();
+                swapButton = action.swapButton();
+                problem = action.problem();
+            }
         }
         if (slot < 0) {
             if (kind != Kind.ENDER) {
@@ -311,11 +344,7 @@ final class ShipService {
             close(); a.watch(pos); change(Step.BREAK);
             return;
         }
-        sourceSlot = slot;
-        sourceStack = h.getSlot(slot).getStack().copy();
-        sourceCount = sourceStack.getCount();
-        destinationCount = destinationTotal(h);
-        checkTransfer = true;
+        transfer = ShipTransfer.start(h,slot);
         if (swapButton >= 0) {
             swappedStack = h.getSlot(h.slots.size()-9+swapButton).getStack().copy();
             mc.interactionManager.clickSlot(h.syncId, slot, swapButton, SlotActionType.SWAP, mc.player);
@@ -324,45 +353,31 @@ final class ShipService {
         change(Step.REOPEN);
     }
 
-    private int destinationTotal(ScreenHandler h) {
-        int from = sourceSlot < 27 ? 27 : 0;
-        int end = sourceSlot < 27 ? h.slots.size() : 27;
-        int total = 0;
-        for (int i = from; i < end; i++) {
-            var stack = h.getSlot(i).getStack();
-            if (ItemStack.areItemsAndComponentsEqual(stack, sourceStack)) total += stack.getCount();
-        }
-        return total;
+    static int miscSlot(ScreenHandler h, ShipLoot loot) {
+        int index = loot.next(i -> h.getSlot(27+i).getStack(),
+                s -> first(h,0,27,inside -> inside.isEmpty() || merges(inside,s)) >= 0);
+        return index < 0 ? -1 : index+27;
     }
 
-    private int exchange(ScreenHandler h) {
-        int deposit = first(h,27,h.slots.size(),s -> cargo(s) && !room(s)
-                || supply(s) && need != null && !holds(s,need));
-        if (deposit >= 0 && first(h,0,27,ItemStack::isEmpty) >= 0) return deposit;
-        if (deposit >= 0) {
-            int replacement = need == null ? first(h,0,27,s -> cargo(s) && room(s))
-                    : first(h,0,27,s -> supply(s) && holds(s,need) || need.test(s));
-            if (replacement >= 0) {
-                int hotbarStart = h.slots.size()-9;
-                // First put the outgoing box on the hotbar if needed. Both swaps
-                // are observed through separate authoritative inventory snapshots.
-                swapButton = deposit >= hotbarStart ? deposit-hotbarStart : mc.player.getInventory().getSelectedSlot();
-                return deposit >= hotbarStart ? replacement : deposit;
-            }
+    record Exchange(int slot, int swapButton, String problem) {}
+
+    static Exchange exchange(ScreenHandler h,int hotbar,Kind wanted,Predicate<ItemStack> need,
+                             Predicate<ItemStack> outgoing,Predicate<ItemStack> usable) {
+        if (wanted == Kind.SUPPLY && need == null) return new Exchange(-1,-1,null);
+        int deposit = first(h,27,h.slots.size(),outgoing);
+        if (deposit >= 0 && first(h,0,27,ItemStack::isEmpty) >= 0) return new Exchange(deposit,-1,null);
+        if (deposit < 0 && first(h,27,h.slots.size(),usable) >= 0) return new Exchange(-1,-1,null);
+        int replacement = wanted == Kind.SUPPLY ? first(h,0,27,need) : -1;
+        if (replacement < 0) replacement = first(h,0,27,usable);
+        if (deposit >= 0 && replacement >= 0) {
+            int hotbarStart = h.slots.size()-9;
+            // First put the outgoing box on the hotbar if needed. Both swaps
+            // are observed through separate authoritative inventory snapshots.
+            return deposit >= hotbarStart ? new Exchange(replacement,deposit-hotbarStart,null)
+                    : new Exchange(deposit,hotbar,null);
         }
-        if (need != null && a.find(s -> supply(s) && holds(s,need)) < 0) {
-            int take = first(h,0,27,need);
-            if (take < 0) take = first(h,0,27,s -> supply(s) && holds(s,need));
-            if (take < 0) problem = "no_stock";
-            return take;
-        }
-        if (need == null && a.find(s -> cargo(s) && room(s)) < 0) {
-            int take = first(h,0,27,s -> cargo(s) && room(s));
-            if (take < 0) problem = "no_stock";
-            return take;
-        }
-        if (deposit >= 0) problem = "no_space";
-        return -1;
+        if (replacement >= 0) return new Exchange(replacement,-1,null);
+        return new Exchange(-1,-1,wanted == Kind.MISC ? "no_misc" : "no_stock");
     }
 
     private boolean spaceAfterWithdrawal(ItemStack incoming) {
@@ -379,7 +394,7 @@ final class ShipService {
         return empty >= required + (canStackChest ? 0 : 1);
     }
 
-    private int first(ScreenHandler h,int from,int to,Predicate<ItemStack> test) {
+    private static int first(ScreenHandler h,int from,int to,Predicate<ItemStack> test) {
         for (int i=from;i<to;i++) if (test.test(h.getSlot(i).getStack())) return i;
         return -1;
     }

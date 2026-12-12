@@ -355,14 +355,18 @@ final class ShipActions {
     BlockHitResult hullHit(BlockPos pos) {
         var center = hit(pos);
         if (center!=null || !mc.player.canInteractWithBlockAt(pos,0)) return center;
-        // A stair or the lip of the cut can hide the center but leave a face exposed.
         var shape = mc.world.getBlockState(pos).getOutlineShape(mc.world,pos);
+        return exposedFace(pos,shape,point -> hitAt(pos,point));
+    }
+
+    // A stair, beam or the lip of the cut can hide the center but leave a face exposed.
+    static BlockHitResult exposedFace(BlockPos pos,VoxelShape shape,Function<Vec3d,BlockHitResult> visible) {
         for (Box box : shape.getBoundingBoxes()) {
             Vec3d middle=box.offset(pos).getCenter();
             for (Direction d : Direction.values()) {
                 var point=middle.add(.48*d.getOffsetX()*box.getLengthX(),
                         .48*d.getOffsetY()*box.getLengthY(),.48*d.getOffsetZ()*box.getLengthZ());
-                var hit=hitAt(pos,point);
+                var hit=visible.apply(point);
                 if (hit!=null) return hit;
             }
         }

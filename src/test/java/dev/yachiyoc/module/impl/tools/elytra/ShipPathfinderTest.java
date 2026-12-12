@@ -34,6 +34,7 @@ public final class ShipPathfinderTest {
         Bootstrap.initialize();
         Map<BlockPos,List<Box>> blocks = new HashMap<>();
         Map<BlockPos,BlockState> bow = new HashMap<>();
+        Set<BlockPos> chests = new HashSet<>();
         Set<BlockPos> bowHull = new HashSet<>();
         try (var in = ShipPathfinderTest.class.getResourceAsStream("/data/minecraft/structure/end_city/ship.nbt")) {
             var ship = NbtIo.readCompressed(Objects.requireNonNull(in),NbtSizeTracker.ofUnlimitedBytes());
@@ -43,6 +44,7 @@ public final class ShipPathfinderTest {
                 var pos = block.getListOrEmpty("pos");
                 var p = new BlockPos(pos.getInt(0,0),pos.getInt(1,0),pos.getInt(2,0));
                 var state = NbtHelper.toBlockState(Registries.BLOCK,palette.getCompoundOrEmpty(block.getInt("state",0)));
+                if (state.isOf(Blocks.CHEST)) chests.add(p);
                 if (p.getZ()<=2 && Math.abs(p.getX()-6)<=1 && !state.isAir()) bow.put(p,state);
                 blocks.put(p,state.getCollisionShape(EmptyBlockView.INSTANCE,p).getBoundingBoxes());
                 if (Registries.BLOCK.getId(state.getBlock()).getPath().startsWith("purpur_")
@@ -52,6 +54,8 @@ public final class ShipPathfinderTest {
                         : "Unexpected mast classification at "+p+" "+state;
             }
         }
+        ShipStockChecks.verify(chests);
+        checkBoxUnderBeam();
         var skull = blocks.get(new BlockPos(6,8,0)).getFirst();
         for (Direction aft:Direction.Type.HORIZONTAL) {
             BlockPos roof=new BlockPos(25,88,-12), mast=roof.offset(aft,7);
@@ -462,6 +466,19 @@ public final class ShipPathfinderTest {
         BlockHitResult support(BlockPos head, Vec3d eyes) {
             return ShipActions.supportHit(this,head,eyes,ShapeContext.absent(),p -> true);
         }
+    }
+
+    private static void checkBoxUnderBeam() {
+        var box = new BlockPos(1,136,0);
+        var beam = box.west().up();
+        var deck = new Bow(Map.of(box,Blocks.SHULKER_BOX.getDefaultState(),beam,Blocks.PURPUR_PILLAR.getDefaultState()));
+        var eyes = new Vec3d(.115,137.62,1.594);
+        assert deck.ray(eyes,box.toCenterPos()).getBlockPos().equals(beam);
+        var hit = ShipActions.exposedFace(box,deck.getBlockState(box).getOutlineShape(deck,box),point -> {
+            var ray = deck.ray(eyes,point);
+            return ray.getType() == HitResult.Type.BLOCK && ray.getBlockPos().equals(box) ? ray : null;
+        });
+        assert hit != null : "The reachable lower face of a supply box was missed";
     }
 
     private static void checkSupportAim(Map<BlockPos,BlockState> template) {

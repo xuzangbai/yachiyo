@@ -8,6 +8,7 @@ import net.minecraft.client.gl.RenderPipelines;
 import net.minecraft.client.render.VertexFormats;
 import net.minecraft.client.gl.UniformType;
 import net.minecraft.client.gui.DrawContext;
+import net.minecraft.item.ItemStack;
 import net.minecraft.util.Identifier;
 import dev.yachiyoc.ui.Theme;
 import dev.yachiyoc.ui.UiStyle;
@@ -231,6 +232,10 @@ public final class Render2D {
             }
         }
         unscissor(ctx);
+    }
+
+    public static void item(DrawContext ctx, ItemStack stack, int x, int y) {
+        ctx.drawItem(stack,x,y);
     }
 
     public static void fill(DrawContext ctx, float x, float y, float width, float height, int color) {
