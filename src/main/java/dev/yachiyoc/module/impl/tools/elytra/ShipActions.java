@@ -489,6 +489,33 @@ final class ShipActions {
         return state.isOf(Blocks.DRAGON_HEAD) || state.isOf(Blocks.DRAGON_WALL_HEAD);
     }
 
+    record Bow(BlockPos head, Direction aft) {
+        BlockPos room() { return head.offset(aft,7).down(3); }
+    }
+
+    // The head itself is gone. A journal entry survives a restart. Without one,
+    // require the vanilla mount, roof ridge and both treasure chests in one orientation.
+    Bow serviceBow(ExpeditionLog.Trip trip) {
+        if (!mc.player.isOnGround()) return null;
+        var feet = mc.player.getSteppingPos().up();
+        if (!mc.world.isAir(feet)) return null;
+        return serviceBow(feet,trip.recordedStern(feet),this::hull,p -> mc.world.getBlockState(p).isOf(Blocks.CHEST));
+    }
+
+    static Bow serviceBow(BlockPos feet,Direction recorded,Predicate<BlockPos> hull,Predicate<BlockPos> chest) {
+        Bow match = null;
+        for (Direction dir : Direction.Type.HORIZONTAL) {
+            if (recorded != null && recorded != dir) continue;
+            var bow = new Bow(feet,dir);
+            if (!hull.test(bow.room().up(5))) continue;
+            if (recorded == null && (!hull.test(feet.offset(dir))
+                    || !ShipChests.positions(bow.room(),dir).stream().allMatch(chest))) continue;
+            if (match != null) return null;
+            match = bow;
+        }
+        return match;
+    }
+
     BlockPos shipDeck(BlockPos head, BlockPos bay) {
         if (!mc.world.getChunkManager().isChunkLoaded(bay.getX() >> 4,bay.getZ() >> 4)) return null;
         // The vanilla roof ridge is five blocks above the frame. A heightmap would

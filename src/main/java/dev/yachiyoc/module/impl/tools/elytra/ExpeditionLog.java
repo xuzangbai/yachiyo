@@ -48,6 +48,10 @@ final class ExpeditionLog {
             return revisitHeads == null ? completedHeads : revisitHeads;
         }
 
+        Direction recordedStern(BlockPos head) {
+            return sternDirections.get(head.asLong());
+        }
+
         boolean handledShip(ShipRoute.Point center) {
             if (visited.contains(center.column())) return true;
             for (var stern : Direction.Type.HORIZONTAL) {

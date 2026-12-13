@@ -70,6 +70,7 @@ public final class ShipPathfinderTest {
             }
         }
         ShipStockChecks.verify(chests);
+        checkServiceBow(bowHull,chests);
         ShipChestChecks.verify();
         ShipQuarryChecks.verify();
         ShipWithdrawalChecks.verify();
@@ -385,6 +386,32 @@ public final class ShipPathfinderTest {
         }
         assert !ShipLanding.damaging(.5,2.5,3,1);
         assert ShipLanding.floorBelow(new Box(0,8,0,1,10,1),0,p -> List.of())==null;
+    }
+
+    private static void checkServiceBow(Set<BlockPos> hull,Set<BlockPos> chests) {
+        var journal = new ExpeditionLog.Trip();
+        journal.visited = new HashSet<>();
+        var next = new ShipRoute.Point(2000,85,-3000);
+        journal.activeHead = next;
+        for (var rotation : BlockRotation.values()) {
+            var feet = new BlockPos(6,8,0).rotate(rotation);
+            var aft = rotation.rotate(Direction.SOUTH);
+            var ship = new HashSet<BlockPos>();
+            var boxes = new HashSet<BlockPos>();
+            hull.forEach(p -> ship.add(p.rotate(rotation)));
+            chests.forEach(p -> boxes.add(p.rotate(rotation)));
+            var bow = ShipActions.serviceBow(feet,null,ship::contains,boxes::contains);
+            assert bow != null && bow.aft() == aft : "Unrecognized mined bow " + rotation;
+            assert bow.room().up(6).equals(new BlockPos(6,11,7).rotate(rotation));
+            assert ShipActions.serviceBow(bow.room().up(6),null,ship::contains,boxes::contains) == null;
+            assert ShipActions.serviceBow(feet,null,ship::contains,p -> false) == null;
+            assert ShipActions.serviceBow(feet,null,p -> true,p -> true) == null : "Ambiguous ship";
+            journal.recordHead(new ShipRoute.Point(feet.getX(),feet.getY(),feet.getZ()),aft);
+            var known = journal.recordedStern(feet);
+            assert known == aft && journal.activeHead.equals(next);
+            assert bow.equals(ShipActions.serviceBow(feet,known,ship::contains,p -> false));
+            assert ShipActions.serviceBow(feet,known,p -> false,p -> true) == null : "Missing roof";
+        }
     }
 
     private static void checkTakeoff() {

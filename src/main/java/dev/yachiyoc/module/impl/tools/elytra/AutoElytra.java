@@ -111,6 +111,7 @@ public final class AutoElytra extends Module {
     private List<BlockPos> deckSites = List.of();
     private Block climbBlock;
     private boolean movingToLedge, returningToDeck, landingAtBow, returnToLaunch, trackingHeadDrop;
+    private boolean serviceDetour;
     private int bowFlights;
     private HeadRoute activeHeadRoute;
 
@@ -318,10 +319,8 @@ public final class AutoElytra extends Module {
             if (!live && trip.route != null && !trip.route.isEmpty() && trip.routeSource != routeSource.get()) {
                 fail("wrong_source",routeSource.displayValue(trip.routeSource)); return;
             }
-            if (!live && trip.placed==null && resumePastHandledStops()) return;
         }
         catch (Exception e) { fail("io",e.getMessage()); return; }
-        if (!live && (trip.route == null || trip.next < 0 || trip.next >= trip.route.size())) { fail("need_route"); return; }
         if (!FabricLoader.getInstance().isModLoaded("baritone-meteor") && !FabricLoader.getInstance().isModLoaded("baritone")) { fail("baritone"); return; }
         if (high.get() <= low.get()+20) { fail("heights"); return; }
         if (!stock.validNames()) { fail("names"); return; }
@@ -332,26 +331,35 @@ public final class AutoElytra extends Module {
         loot = new ShipLoot(stock);
         world = mc.world; a = new ShipActions(mc,stock); walker = new ShipWalker(a); service = new ShipService(this,a);
         climbing = true; pitchUp = false; atShip = false; starting = true;
-        head = deck = bay = null; land = null; frame = null;
+        head = deck = bay = null; land = null; frame = null; aft = null; serviceDetour = false;
         recoveryLanding = null;
         returningToDeck = landingAtBow = returnToLaunch = trackingHeadDrop = false;
         deckSites = List.of();
         cutColumn = cutting = climbStep = null;
         guard = new ShipGuard(mc);
         repairSearch = scanTicks = 0;
+        // Packing at a previously mined bow must also work after the last waypoint.
+        boolean packFirst = trip.placed == null && service.needsMisc() && a.serviceBow(trip) != null;
         if (live) {
             var finder = StructureFinder.instance();
             realtime = new RealtimeRoute(trip,finder::archiveId,
                     (origin,radius) -> finder.searchRange(World.END,origin,"end_ship",radius));
-            change(trip.placed != null ? Phase.SERVICE : Phase.FIND_SHIP);
+            change(trip.placed != null ? Phase.SERVICE : packFirst ? Phase.START : Phase.FIND_SHIP);
             return;
+        }
+        if (!packFirst && trip.placed == null) {
+            try { if (resumePastHandledStops()) return; }
+            catch (UncheckedIOException e) { fail("io",e.getMessage()); return; }
+        }
+        if (trip.route == null || trip.next < 0 || trip.next >= trip.route.size() && !packFirst && trip.placed == null) {
+            fail("need_route"); return;
         }
         if (trip.activeHead == null && !trip.pendingHeads.isEmpty()) {
             trip.selectHead(point(mc.player.getBlockPos()));
             try { log.save(); } catch (IOException e) { fail("io",e.getMessage()); return; }
         }
         change(trip.placed != null ? Phase.SERVICE : Phase.START);
-        Chat.info(label("started",trip.next+1,trip.route.size()));
+        if (trip.next < trip.route.size()) Chat.info(label("started",trip.next+1,trip.route.size()));
     }
     @Override public void onDisable() {
         if (realtime != null) {
@@ -428,7 +436,7 @@ public final class AutoElytra extends Module {
             if (phase == Phase.CHESTS && chests.busy()) return;
             if (phase == Phase.SERVICE && service.busy()) return;
             age++;
-            if (realtime == null && (atShip || trip.activeHead != null) && mc.player.age % 60 == 0 && discoverNearby()) persist();
+            if (realtime == null && !serviceDetour && (atShip || trip.activeHead != null) && mc.player.age % 60 == 0 && discoverNearby()) persist();
             if (phase == Phase.LAND || phase == Phase.RETURN) {
                 if (--landingTicksLeft < 0) { landingTimedOut(); return; }
             } else if (age > 1800 && phase != Phase.CRUISE && phase != Phase.SERVICE && phase != Phase.QUARRY && phase != Phase.FIND_SHIP) {
@@ -666,6 +674,7 @@ public final class AutoElytra extends Module {
             return;
         }
         if (needsService() && mc.player.isOnGround()) { beginService(); return; }
+        if (realtime == null ? trip.next >= trip.route.size() : trip.live == null) { resumeRoute(); return; }
         if (mc.player.isOnGround() && beginQuarry()) return;
         if (mc.player.isOnGround() && horizontal(target()) < 96) {
             if (age % 10 != 1) return;
@@ -991,7 +1000,7 @@ public final class AutoElytra extends Module {
     private void landingTimedOut() {
         releaseJump();
         if (landingAtBow) skipHead();
-        else if (atShip && activeHead() == null) fail("timeout","LAND");
+        else if (atShip && (serviceDetour || activeHead() == null)) fail("timeout","LAND");
         else if (atShip) {
             Chat.info(label("timeout","LAND"));
             recordHead(point(head),aft);
@@ -1002,7 +1011,7 @@ public final class AutoElytra extends Module {
 
     private void descend() {
         if (atShip && !landingAtBow && age % 10 == 1 && a.blockedAbove(deck)) {
-            if (activeHead() == null) { fail("no_site"); return; }
+            if (serviceDetour || activeHead() == null) { fail("no_site"); return; }
             skipBlockedShip(head);
             return;
         }
@@ -1032,7 +1041,7 @@ public final class AutoElytra extends Module {
             }
             if (++groundTicks >= 10) {
                 if (finishingRealtime) finishRealtime();
-                else if (atShip && activeHead() != null) change(Phase.FRAME);
+                else if (atShip && !serviceDetour && activeHead() != null) change(Phase.FRAME);
                 else beginService();
             }
             return;
@@ -1191,7 +1200,33 @@ public final class AutoElytra extends Module {
         }
         if (walkToHead(drop.getEntityPos(),null) == ShipWalker.Result.FAILED) skipHead();
     }
-    private void beginService() { a.stopWalking(); service = new ShipService(this,a); change(Phase.SERVICE); }
+    private void beginService() {
+        a.stopWalking();
+        if (!atShip && trip.placed == null) {
+            var bow = a.serviceBow(trip);
+            if (bow != null) {
+                // These coordinates belong to the previous ship. Leave the new
+                // route target untouched, including an already locked live head.
+                head = bow.head();
+                aft = bow.aft();
+                bay = bow.room();
+                serviceDetour = true;
+                flyToServiceDeck();
+                return;
+            }
+        }
+        service = new ShipService(this,a);
+        change(Phase.SERVICE);
+    }
+
+    private void flyToServiceDeck() {
+        deck = a.shipDeck(head,bay);
+        if (deck == null || a.blockedAbove(deck)) { fail("no_site"); return; }
+        if (a.carried(s -> s.isOf(Items.FIREWORK_ROCKET)) == 0) { fail("deck_rocket"); return; }
+        Chat.info(label("fly_to_deck"));
+        beginLanding(deck,true);
+        returnToLanding();
+    }
     private boolean beginQuarry() {
         quarry = ShipQuarry.tryStart(a);
         if (quarry == null) return false;
@@ -1210,9 +1245,17 @@ public final class AutoElytra extends Module {
     }
     private void resumeRoute() {
         if (realtime != null) change(Phase.FIND_SHIP);
+        else if (trip.next >= trip.route.size()) { Chat.info(label("complete")); setEnabled(false); }
         else if (!resumePastHandledStops()) change(mc.player.isGliding() ? Phase.TAKEOFF : Phase.START);
     }
     private void afterService() {
+        if (serviceDetour) {
+            serviceDetour = atShip = false;
+            head = bay = deck = null;
+            aft = null;
+            resumeRoute();
+            return;
+        }
         if (!atShip) {
             if (!beginQuarry()) resumeRoute();
             return;
@@ -1231,15 +1274,6 @@ public final class AutoElytra extends Module {
         walker.stop();
         recordHead(point(head),aft);
         persist();
-        // The isolated block under the head has no safe box site or walkable path back.
-        // Return to the original roof, even when this was the final stop on the route.
-        if (phase == Phase.PICK_HEAD && service.needsMisc() && horizontal(head) < 4) {
-            deck = a.shipDeck(head,bay);
-            if (deck == null || a.blockedAbove(deck)) { fail("no_site"); return; }
-            beginLanding(deck,true);
-            returnToLanding();
-            return;
-        }
         change(Phase.EXIT);
     }
 
@@ -1481,6 +1515,12 @@ public final class AutoElytra extends Module {
                 a.walk(deck,0); return;
             }
             a.stopWalking(); returningToDeck = false; beginService(); return;
+        }
+        // A batch may have filled after PICK_HEAD, including a manual inventory
+        // change. The single block below the head cannot support a box or a walk back.
+        if (mc.player.isOnGround() && head != null && horizontal(head) < 4 && service.needsMisc()) {
+            flyToServiceDeck();
+            return;
         }
         var top = a.surface(mc.player.getBlockX(),mc.player.getBlockZ());
         if (deck != null && top != null && top.getY() >= mc.player.getY()+1) {

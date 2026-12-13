@@ -76,7 +76,17 @@ final class ShipStockChecks {
     }
 
     private static void checkPacking(ShipStock stock) {
+        // Manually added diamonds must be enough even without a chest transfer or head pickup.
+        var manual = new SimpleInventory(36);
+        manual.setStack(0,new ItemStack(Items.DRAGON_HEAD,1));
+        manual.setStack(1,new ItemStack(Items.DIAMOND,64));
+        var copied = new ShipLoot(stock);
+        assert !stock.heads.get() && copied.next(manual::getStack,s -> true) == 1;
+        manual.getStack(1).decrement(1);
+        assert copied.next(manual::getStack,s -> true) == -1;
         stock.heads.set(true);
+        manual.getStack(0).setCount(64);
+        assert copied.next(manual::getStack,s -> true) == 0;
         var loot = new ShipLoot(stock);
         var player = new PlayerInventory(null,new EntityEquipment());
         var box = new SimpleInventory(27);

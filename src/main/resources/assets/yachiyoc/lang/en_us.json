@@ -113,6 +113,8 @@
   "elytra.yachiyoc.route_marker": "Waypoint %s/%s · %s blocks",
   "elytra.yachiyoc.hull_access": "No safe opening above the treasure room. Collection paused.",
   "elytra.yachiyoc.walk_to_deck": "Could not build up. Finding a route back to the deck.",
+  "elytra.yachiyoc.fly_to_deck": "No safe box site at the bow. Flying back to the deck.",
+  "elytra.yachiyoc.deck_rocket": "Bring a firework rocket to fly back to the deck for storage.",
   "elytra.yachiyoc.pillar_failed": "Could not reach the deck by building up or walking. Expedition paused.",
   "elytra.yachiyoc.head_unreachable": "No reachable foothold at the bow. Skipping this dragon head.",
   "elytra.yachiyoc.seek_launch": "Too little room to take off here. Finding a route to open ground.",

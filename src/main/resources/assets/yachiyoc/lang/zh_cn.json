@@ -113,6 +113,8 @@
   "elytra.yachiyoc.route_marker": "航点 %s/%s · %s 格",
   "elytra.yachiyoc.hull_access": "船舱两侧没有安全的入口，已暂停取翅。",
   "elytra.yachiyoc.walk_to_deck": "垫脚受阻，正在寻路返回甲板。",
+  "elytra.yachiyoc.fly_to_deck": "船头无法安全放盒，正在飞回甲板。",
+  "elytra.yachiyoc.deck_rocket": "缺少返航烟花，请补充烟花后再飞回甲板装盒。",
   "elytra.yachiyoc.pillar_failed": "垫脚和寻路都未能返回甲板，已暂停。",
   "elytra.yachiyoc.head_unreachable": "船首缺少可到达的落脚位置，已跳过这颗龙头。",
   "elytra.yachiyoc.seek_launch": "当前位置起飞空间不足，正在寻路前往开阔处。",
