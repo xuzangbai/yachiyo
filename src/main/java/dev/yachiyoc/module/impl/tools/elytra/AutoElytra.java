@@ -5,6 +5,7 @@ import dev.yachiyoc.module.ModuleCategory;
 import dev.yachiyoc.module.impl.tools.structure.StructureFinder;
 import dev.yachiyoc.module.setting.*;
 import dev.yachiyoc.platform.Chat;
+import dev.yachiyoc.platform.Debug;
 import dev.yachiyoc.render.Render3DCallbacks;
 import dev.yachiyoc.ui.ShipStockScreen;
 import dev.yachiyoc.module.impl.tools.elytra.ShipStock.HeadRoute;
@@ -85,7 +86,7 @@ public final class AutoElytra extends Module {
     private int landingTicksLeft;
     private double approachOffset;
     private int age, groundTicks, baseline, generation, repairSearch, scanTicks;
-    private boolean climbing, pitchUp, approachLow, atShip, calculating;
+    private boolean climbing, pitchUp, approachLow, atShip, calculating, starting;
     private float plannedCruisePitch;
     private ShipWalker walker;
     private ShipTakeoff departure;
@@ -330,7 +331,7 @@ public final class AutoElytra extends Module {
         }
         loot = new ShipLoot(stock);
         world = mc.world; a = new ShipActions(mc,stock); walker = new ShipWalker(a); service = new ShipService(this,a);
-        climbing = true; pitchUp = false; atShip = false;
+        climbing = true; pitchUp = false; atShip = false; starting = true;
         head = deck = bay = null; land = null; frame = null;
         recoveryLanding = null;
         returningToDeck = landingAtBow = returnToLaunch = trackingHeadDrop = false;
@@ -411,13 +412,21 @@ public final class AutoElytra extends Module {
         if (!enabled()) return;
         if (phase == null) { if (client.player != null) onEnable(); return; }
         if (client.world != world || mc.player == null || !mc.player.isAlive()) { setEnabled(false); return; }
+        // START_CLIENT_TICK also fires while the integrated server is paused.
+        if (client.isPaused()) return;
         try {
+            if (starting) {
+                starting = false;
+                if (mc.currentScreen != null && mc.currentScreen.getClass().getName().startsWith("dev.yachiyoc.ui."))
+                    mc.setScreen(null);
+            }
             flightPreview.clear();
             a.minedThisTick = false;
             a.updateRocketBoost();
             if (!mc.player.hasStatusEffect(StatusEffects.LEVITATION)) checkDisplacement();
             if (recoverLanding()) return;
             if (phase == Phase.CHESTS && chests.busy()) return;
+            if (phase == Phase.SERVICE && service.busy()) return;
             age++;
             if (realtime == null && (atShip || trip.activeHead != null) && mc.player.age % 60 == 0 && discoverNearby()) persist();
             if (phase == Phase.LAND || phase == Phase.RETURN) {
@@ -426,8 +435,6 @@ public final class AutoElytra extends Module {
                 if (phase == Phase.HEAD) { skipHead(); return; }
                 fail("timeout",phase.name()); return;
             }
-            if (age == 1 && (phase == Phase.FIND_SHIP || phase == Phase.START || phase == Phase.SERVICE)
-                    && mc.currentScreen != null && mc.currentScreen.getClass().getName().startsWith("dev.yachiyoc.ui.")) mc.setScreen(null);
             if (phase == Phase.START && age == 1) checkCabinOnResume();
             if (!deckSites.isEmpty() && !reachDeck()) return;
             switch (phase) {
@@ -706,7 +713,7 @@ public final class AutoElytra extends Module {
         float cruisePitch = mc.player.getY() >= high.get() && flight.get() == Flight.ROCKET_GLIDE
                 ? angle.get().floatValue() : climbPitch;
         if (grounded) {
-            if (!a.rocketReady(rocketInterval.get())) { releaseJump(); return; }
+            if (!a.rocketAvailable(rocketInterval.get())) { releaseJump(); return; }
             var course = departure.choose(body,velocity,targetYaw,climbPitch,true,showFlightPaths.get() ? flightPreview : null);
             if (course==null) {
                 releaseJump();
@@ -866,6 +873,12 @@ public final class AutoElytra extends Module {
                 : flightAvoidance.steer(motion,direct,landing,preview,destination);
         player.setYaw(course.yaw());
         player.setPitch(course.pitch());
+        if (Debug.enabled(ID)) {
+            Debug.logThrottled(ID,1000,"Flight %s y=%.1f pitch=%.1f boost=%s active=%s available=%s rockets=%s screen=%s focused=%s",
+                    phase,player.getY(),course.pitch(),course.boost(),motion.rocketActive(),motion.rocketAvailable(),
+                    player.getInventory().count(Items.FIREWORK_ROCKET),
+                    mc.currentScreen == null ? "-" : mc.currentScreen.getClass().getSimpleName(),mc.isWindowFocused());
+        }
         if (course.boost()) a.boost(rocketInterval.get());
     }
 
@@ -1519,6 +1532,7 @@ public final class AutoElytra extends Module {
     public void block(BlockPos pos,BlockState state) { if (a != null) a.update(pos,state); }
     public void acknowledged(int sequence) { if (a != null) a.ack(sequence); }
     public boolean openShipChest(net.minecraft.screen.ScreenHandlerType<?> type,int id) {
+        if (phase == Phase.SERVICE) return service.open(type,id);
         return chests != null && chests.open(type,id);
     }
     public boolean needsHand() {

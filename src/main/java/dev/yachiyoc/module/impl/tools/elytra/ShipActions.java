@@ -10,15 +10,20 @@ import dev.yachiyoc.mixin.ClientPlayerInteractionManagerAccessor;
 import dev.yachiyoc.mixin.ClientWorldAccessor;
 import dev.yachiyoc.mixin.LocalFireworkAccess;
 import dev.yachiyoc.net.ServerMovementState;
+import dev.yachiyoc.platform.Debug;
 import net.minecraft.block.*;
 import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.gui.screen.ingame.CreativeInventoryScreen;
 import net.minecraft.component.DataComponentTypes;
 import net.minecraft.entity.EquipmentSlot;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.ItemEntity;
+import net.minecraft.entity.player.PlayerInventory;
 import net.minecraft.entity.projectile.FireworkRocketEntity;
 import net.minecraft.item.*;
 import net.minecraft.network.packet.c2s.play.ClientCommandC2SPacket;
+import net.minecraft.screen.PlayerScreenHandler;
+import net.minecraft.screen.ScreenHandler;
 import net.minecraft.screen.slot.SlotActionType;
 import net.minecraft.util.Hand;
 import net.minecraft.util.hit.*;
@@ -249,6 +254,23 @@ final class ShipActions {
         return count(test) + (test.test(offhand) ? offhand.getCount() : 0);
     }
 
+    // Picking up a stack in the player inventory must not divert the flight to a supply island.
+    // These items count towards the threshold only, never as usable rockets or collected loot.
+    static int inTransit(PlayerScreenHandler inventory,Predicate<ItemStack> test) {
+        var cursor = inventory.getCursorStack();
+        int count = test.test(cursor) ? cursor.getCount() : 0;
+        var grid = inventory.getCraftingInput();
+        for (int i=0; i<grid.size(); i++) {
+            var stack = grid.getStack(i);
+            if (test.test(stack)) count += stack.getCount();
+        }
+        return count;
+    }
+
+    int supplies(Predicate<ItemStack> test) {
+        return carried(test) + inTransit(mc.player.playerScreenHandler,test);
+    }
+
     void updateRocketBoost() {
         if (activeRocket == null || activeRocket.isRemoved()) {
             activeRocket = null;
@@ -256,7 +278,12 @@ final class ShipActions {
             var nearby = mc.world.getEntitiesByClass(FireworkRocketEntity.class, mc.player.getBoundingBox().expand(8),
                     rocket -> !rocket.isRemoved() && rocket.getDataTracker().get(LocalFireworkAccess.yachiyoc$shooterEntityId())
                             .orElse(-1) == mc.player.getId());
-            if (nearby.isEmpty()) return;
+            if (nearby.isEmpty()) {
+                if (rocketTimer.checkLaunch(mc.player.age,acknowledged,
+                        () -> mc.player.getInventory().count(Items.FIREWORK_ROCKET)))
+                    Debug.log("auto_elytra","Rocket use acknowledged without a boost or consumption, retrying");
+                return;
+            }
             activeRocket = nearby.getFirst();
         }
         rocketTimer.observeActive(mc.player.age);
@@ -271,11 +298,9 @@ final class ShipActions {
         return true;
     }
 
-    boolean rocketReady(double intervalSeconds) { return rocketTimer.ready(mc.player.age,intervalSeconds); }
-
     boolean rocketAvailable(double intervalSeconds) {
-        return rocketReady(intervalSeconds) && (mc.player.getOffHandStack().isOf(Items.FIREWORK_ROCKET)
-                || find(stack -> stack.isOf(Items.FIREWORK_ROCKET)) >= 0);
+        return rocketTimer.ready(mc.player.age,intervalSeconds)
+                && useSlot(mc.player.getInventory(),equipmentHandler(),Items.FIREWORK_ROCKET) >= 0;
     }
 
     void boost(double intervalSeconds) {
@@ -283,22 +308,59 @@ final class ShipActions {
         Hand hand = prepare(Items.FIREWORK_ROCKET);
         if (hand == null) return;
         var fireworks = mc.player.getStackInHand(hand).get(DataComponentTypes.FIREWORKS);
+        int before = mc.player.getInventory().count(Items.FIREWORK_ROCKET);
         if (!mc.interactionManager.interactItem(mc.player, hand).isAccepted()) return;
         var entry = mc.player.networkHandler.getPlayerListEntry(mc.player.getUuid());
         rocketTimer.launched(mc.player.age, fireworks == null ? 0 : fireworks.flightDuration(),
-                entry == null ? 0 : entry.getLatency());
+                entry == null ? 0 : entry.getLatency(),sequence(),mc.player.isInCreativeMode() ? 0 : before);
+        Debug.log("auto_elytra","Rocket use hand=%s slot=%s count=%s",hand,mc.player.getInventory().getSelectedSlot(),before);
+    }
+
+    private ScreenHandler equipmentHandler() {
+        // Creative tabs contain display stacks. Vanilla swaps real items through the parent inventory.
+        var player = mc.player;
+        return player.currentScreenHandler instanceof CreativeInventoryScreen.CreativeScreenHandler
+                ? player.playerScreenHandler : player.currentScreenHandler;
+    }
+
+    static int useSlot(PlayerInventory inv,ScreenHandler handler,Item item) {
+        if (inv.getStack(PlayerInventory.OFF_HAND_SLOT).isOf(item)) return PlayerInventory.OFF_HAND_SLOT;
+        if (inv.getSelectedStack().isOf(item)) return inv.getSelectedSlot();
+        for (int i=0; i<PlayerInventory.MAIN_SIZE; i++) {
+            if (inv.getStack(i).isOf(item) && (PlayerInventory.isValidHotbarIndex(i) || swapSlot(inv,handler,i) >= 0))
+                return i;
+        }
+        return -1;
+    }
+
+    static int swapSlot(PlayerInventory inv,ScreenHandler handler,int slot) {
+        if (!handler.getCursorStack().isEmpty() || handler.getSlotIndex(inv,inv.getSelectedSlot()).isEmpty()) return -1;
+        return handler.getSlotIndex(inv,slot).orElse(-1);
     }
 
     Hand prepare(Item item) {
-        if (mc.player.getOffHandStack().isOf(item)) return Hand.OFF_HAND;
-        return equip(find(s -> s.isOf(item))) ? Hand.MAIN_HAND : null;
+        int slot = useSlot(mc.player.getInventory(),equipmentHandler(),item);
+        if (slot == PlayerInventory.OFF_HAND_SLOT) return Hand.OFF_HAND;
+        if (!equip(slot) || !mc.player.getMainHandStack().isOf(item)) return null;
+        // Other modules can send a hotbar change without updating vanilla's cached slot.
+        // Make interactItem synchronize even if the local hand already holds the rocket.
+        ((ClientPlayerInteractionManagerAccessor)mc.interactionManager).yachiyoc$setLastSelectedSlot(-1);
+        return Hand.MAIN_HAND;
     }
 
     boolean equip(int slot) {
-        if (slot < 0 || mc.player.currentScreenHandler != mc.player.playerScreenHandler) return false;
+        if (slot < 0 || slot >= PlayerInventory.MAIN_SIZE) return false;
         var inv = mc.player.getInventory();
-        if (slot < 9) { inv.setSelectedSlot(slot); return true; }
-        mc.interactionManager.clickSlot(mc.player.playerScreenHandler.syncId, slot, inv.getSelectedSlot(), SlotActionType.SWAP, mc.player);
+        if (PlayerInventory.isValidHotbarIndex(slot)) { inv.setSelectedSlot(slot); return true; }
+        var handler = equipmentHandler();
+        int source = swapSlot(inv,handler,slot);
+        if (source < 0 || GhostHand.silentBusy(mc.player)) return false;
+        if (handler != mc.player.currentScreenHandler) {
+            handler.onSlotClick(source,inv.getSelectedSlot(),SlotActionType.SWAP,mc.player);
+            handler.sendContentUpdates(); // CreativeInventoryListener synchronizes both changed slots.
+        } else {
+            mc.interactionManager.clickSlot(handler.syncId,source,inv.getSelectedSlot(),SlotActionType.SWAP,mc.player);
+        }
         return false; // observe the new hotbar contents before using the item
     }
 
@@ -319,7 +381,7 @@ final class ShipActions {
     }
 
     boolean needsBlocks() {
-        return stock.needsBlocks(this::count);
+        return stock.needsBlocks(test -> count(test) + inTransit(mc.player.playerScreenHandler,test));
     }
 
     Block findSupport() {
@@ -688,7 +750,8 @@ final class ShipActions {
         reported = null;
         actionSequence = -1;
     }
-    void sent() { actionSequence = ((ClientWorldAccessor)mc.world).yachiyoc$getPendingUpdateManager().getSequence(); }
+    private int sequence() { return ((ClientWorldAccessor)mc.world).yachiyoc$getPendingUpdateManager().getSequence(); }
+    void sent() { actionSequence = sequence(); }
     boolean canRetryPlacement() { return actionSequence < 0 || confirmed(BlockState::isAir); }
     void ack(int sequence) { acknowledged = Math.max(acknowledged,sequence); }
     void update(BlockPos pos, BlockState state) { if (pos.equals(pending)) reported = state; }

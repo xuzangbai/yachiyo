@@ -25,6 +25,7 @@ final class ShipService {
     final AutoElytra owner;
     private final ShipStock stock;
     private final ShipLoot loot;
+    private final ShipWindow window = new ShipWindow();
     final ShipActions a;
     final net.minecraft.client.MinecraftClient mc;
     Step step = Step.PLAN;
@@ -37,7 +38,7 @@ final class ShipService {
     private boolean returnToContainer;
     Item item;
     private ItemStack plannedContainer;
-    int before, age, synced = -1, repairAge;
+    int before, age, repairAge;
     boolean repairing, recovery;
     String problem;
     ShipTransfer transfer;
@@ -70,12 +71,12 @@ final class ShipService {
         if (s == Step.BREAK) a.expectDrop(pos,this::matchesDroppedBox);
     }
     void stop(String key) { owner.fail(key); }
-    void close() {
-        if (synced >= 0 && mc.player.currentScreenHandler.syncId == synced
-                && mc.player.currentScreenHandler.getCursorStack().isEmpty())
-            mc.player.closeHandledScreen();
-        synced = -1;
+    boolean busy() { return window.busy(mc); }
+    boolean open(ScreenHandlerType<?> type,int id) { return window.open(mc,type,id); }
+    void received(int id) {
+        if (mc.player != null) window.received(mc.player.currentScreenHandler,id);
     }
+    void close() { window.close(mc); }
     void interruptedByFall() {
         close();
         if (step == Step.INVENTORY || step == Step.OPEN || step == Step.REOPEN) change(Step.REOPEN);
@@ -106,7 +107,7 @@ final class ShipService {
             if (test.test(stack)) return true;
         return false;
     }
-    boolean needsSupplies() { return stock.shortage(false,a::carried) != null; }
+    boolean needsSupplies() { return stock.shortage(false,a::supplies) != null; }
 
     // A batch survives reopens and box changes. Crossing the minimum part-way
     // through it must not truncate the user's requested withdrawal.
@@ -127,11 +128,11 @@ final class ShipService {
     }
 
     boolean needsHand() {
-        if (returnToContainer) return false;
+        if (returnToContainer || window.busy(mc.player.playerScreenHandler,mc.player.currentScreenHandler)) return false;
         return switch (step) {
             case PLAN -> groundedTicks >= 2 && groundedTicks < 10;
             case PLACE -> age+1 >= retryAt && mc.world.isAir(pos) && a.canRetryPlacement();
-            case OPEN, REOPEN -> age+1 >= retryAt || synced >= 0;
+            case OPEN, REOPEN -> age+1 >= retryAt || window.ready(mc.player.currentScreenHandler);
             case INVENTORY, BREAK -> true;
             default -> false;
         };
@@ -257,13 +258,16 @@ final class ShipService {
                 if (!isContainer(mc.world.getBlockState(pos))) { stop("missing_container"); break; }
                 var h = mc.player.currentScreenHandler;
                 if (h != mc.player.playerScreenHandler) {
-                    if (correctScreen(h) && h.syncId == synced) change(Step.INVENTORY);
+                    if (window.ready(h)) change(Step.INVENTORY);
                     break;
                 }
+                if (window.requested() && !a.confirmed(this::isContainer)) break;
+                window.reset();
                 if (age >= retryAt) {
                     // A low deck beam can obscure the center while the lower face remains visible.
                     var hit = a.hullHit(pos);
-                    if (hit != null && a.click(hit)) retryAt = age+10;
+                    var type = kind == Kind.ENDER ? ScreenHandlerType.GENERIC_9X3 : ScreenHandlerType.SHULKER_BOX;
+                    if (hit != null && window.interact(a,hit,type)) retryAt = age+10;
                 }
             }
             case INVENTORY -> inventory();
@@ -314,15 +318,6 @@ final class ShipService {
         s.getOrDefault(DataComponentTypes.CONTAINER, ContainerComponent.DEFAULT).copyTo(actual);
         return ItemStack.stacksEqual(packed, actual);
     }
-    boolean correctScreen(ScreenHandler h) {
-        return kind == Kind.ENDER ? h instanceof GenericContainerScreenHandler g && g.getRows() == 3
-                : h instanceof ShulkerBoxScreenHandler;
-    }
-    void received(int id) {
-        if ((step == Step.OPEN || step == Step.REOPEN) && mc.player.currentScreenHandler.syncId == id
-                && correctScreen(mc.player.currentScreenHandler)) synced = id;
-    }
-
     private void repair() {
         var wing = mc.player.getEquippedStack(EquipmentSlot.CHEST);
         if (wing.getEnchantments().getEnchantments().stream().noneMatch(e -> e.matchesKey(Enchantments.MENDING))) {
@@ -339,8 +334,12 @@ final class ShipService {
 
     private void inventory() {
         var h = mc.player.currentScreenHandler;
-        if (!correctScreen(h) || h.syncId != synced) { stop("missing_container"); return; }
-        if (!h.getCursorStack().isEmpty()) { stop("cursor"); return; }
+        if (!window.ready(h)) {
+            // A manual close between receiving the contents and this tick must not lose verification.
+            window.reset();
+            change(Step.REOPEN);
+            return;
+        }
         if (transfer != null) {
             if (swapButton >= 0) {
                 if (!ItemStack.areEqual(h.getSlot(transfer.slot()).getStack(),swappedStack) || !ItemStack.areEqual(transfer.source(),

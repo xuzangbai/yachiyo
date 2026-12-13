@@ -464,7 +464,8 @@ public final class ShipRouteTest {
         var timer = new RocketBoostTimer();
         if (!timer.ready(0, 0.5)) throw new AssertionError("The first rocket should fire immediately");
 
-        timer.launched(0, 3, 150);
+        timer.launched(0, 3, 150, 42, 16);
+        if (timer.checkLaunch(10,41,() -> 16)) throw new AssertionError("An older ack cannot reject a rocket");
         if (timer.ready(54, 0) || !timer.ready(65, 0.5))
             throw new AssertionError("An unobserved rocket must allow for its flight duration and latency");
 
@@ -480,6 +481,20 @@ public final class ShipRouteTest {
         timer.observeActive(48);
         if (timer.ready(58, 0.5) || !timer.ready(59, 0.5))
             throw new AssertionError("An additional boost must postpone the next rocket");
+
+        timer.launched(60,1,100,43,16);
+        if (timer.checkLaunch(67,43,() -> 16) || !timer.checkLaunch(68,43,() -> 16) || !timer.ready(68,0.5))
+            throw new AssertionError("An acknowledged use without a rocket must allow a retry after the grace period");
+        timer.launched(68,1,0,44,16);
+        if (timer.checkLaunch(74,44,() -> 15) || timer.checkLaunch(75,44,() -> 16) || timer.ready(75,0))
+            throw new AssertionError("Consumption confirms the launch even if the entity is late");
+        timer.launched(110,1,0,45,0);
+        if (timer.checkLaunch(116,45,() -> 0) || timer.ready(116,0))
+            throw new AssertionError("Creative flight must not require rocket consumption");
+        timer.launched(150,1,0,46,16);
+        timer.observeActive(156);
+        if (timer.checkLaunch(156,46,() -> 16) || timer.ready(156,0))
+            throw new AssertionError("An attached rocket overrides the inventory check");
     }
 
     private static void checkLanding() {
