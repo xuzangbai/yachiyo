@@ -3,6 +3,7 @@ package dev.yachiyoc.ui;
 import dev.yachiyoc.YachiyoC;
 import dev.yachiyoc.module.impl.tools.elytra.ShipStock;
 import dev.yachiyoc.module.setting.DoubleSetting;
+import dev.yachiyoc.module.setting.RegistryListSetting;
 import dev.yachiyoc.module.setting.StringSetting;
 import dev.yachiyoc.platform.RegistryCatalog;
 import dev.yachiyoc.platform.RegistryCatalog.Entry;
@@ -27,24 +28,25 @@ import java.util.function.Predicate;
 
 /** A draft stays local across page switches and resizes. Only Save affects the expedition. */
 public final class ShipStockScreen extends Screen {
-    private enum Page { SUPPLIES, CHESTS, BOXES }
+    private enum Page { SUPPLIES, BLOCKS, CHESTS, BOXES }
     private static final Page[] PAGES = Page.values();
     private static final int ITEM_HEIGHT = 21;
     private final ShipStock live, draft = new ShipStock();
     private final Screen parent;
     private final Anim tab = new Anim(0);
-    private final Text[] tabs = {tr("supplies"),tr("chests"),tr("boxes")};
+    private final Text[] tabs = {tr("supplies"),tr("blocks"),tr("chests"),tr("boxes")};
     private final ItemStack[] icons = {Items.FIREWORK_ROCKET.getDefaultStack(),Items.GOLDEN_CARROT.getDefaultStack(),
             Items.TOTEM_OF_UNDYING.getDefaultStack(),Items.EXPERIENCE_BOTTLE.getDefaultStack(),Items.ELYTRA.getDefaultStack(),
             Items.LIGHT_BLUE_SHULKER_BOX.getDefaultStack(),Items.PURPLE_SHULKER_BOX.getDefaultStack(),
             Items.PINK_SHULKER_BOX.getDefaultStack(),Items.DIAMOND.getDefaultStack(),Items.DRAGON_HEAD.getDefaultStack(),
-            Items.CHEST.getDefaultStack()};
+            Items.CHEST.getDefaultStack(),Items.END_STONE.getDefaultStack()};
     private final DoubleSetting[] supplies = {draft.minRocket,draft.minFood,draft.minTotem,draft.minXp,draft.minDur};
+    private final DoubleSetting[] amounts = {draft.takeRocket,draft.takeFood,draft.takeTotem,draft.takeXp};
     private final StringSetting[] names = {draft.supplyName,draft.cargoName,draft.miscName};
     private final Text[] supplyTitles = {tr("rockets"),tr("food"),tr("totems"),tr("xp"),tr("durability")};
     private final Text[] boxTitles = {tr("supply_box"),tr("cargo_box"),tr("misc_box")};
     private final Text[] boxContents = {tr("supply_contents"),tr("cargo_contents"),tr("misc_contents")};
-    private final TextFieldWidget[] fields = new TextFieldWidget[5];
+    private final TextFieldWidget[] fields = new TextFieldWidget[9];
     private final List<Entry> available = new ArrayList<>(), selected = new ArrayList<>();
     private List<Entry> catalog;
     private final int[] scroll = new int[2];
@@ -76,15 +78,16 @@ public final class ShipStockScreen extends Screen {
         right = left+w-24;
         top = (height-h)/2;
         bottom = top+h;
-        body = top+61;
-        row = (h-94)/5;
+        body = top+(page == Page.SUPPLIES ? 73 : 61);
+        row = (bottom-body-33)/5;
         col = (right-left-8)/2;
-        listTop = body+50;
+        listTop = body+(page == Page.BLOCKS ? 77 : 50);
         visibleRows = Math.max(1,(bottom-36-listTop)/ITEM_HEIGHT);
         Arrays.fill(fields,null);
         switch (page) {
             case SUPPLIES -> {
-                for (int i=0;i<5;i++) number(i,supplies[i]);
+                for (int i=0;i<5;i++) number(i,supplies[i],minimumEnd(),center(i));
+                for (int i=0;i<4;i++) number(i+5,amounts[i],right,center(i));
             }
             case BOXES -> {
                 for (int i=0;i<3;i++) {
@@ -94,19 +97,26 @@ public final class ShipStockScreen extends Screen {
                     field.setText(name.get());
                     field.setChangedListener(name::set);
                 }
-                number(3,draft.threshold);
+                number(3,draft.threshold,right,center(3));
             }
-            case CHESTS -> {
+            case CHESTS, BLOCKS -> {
+                if (page == Page.BLOCKS) {
+                    number(1,draft.minBlocks,left+col,body+11);
+                    number(2,draft.mineBlocks,right,body+11);
+                }
                 if (catalog == null) {
-                    var common = List.of(Items.DIAMOND,Items.EMERALD,Items.GOLD_INGOT,Items.IRON_INGOT,
+                    var common = page == Page.BLOCKS ? List.of(Items.END_STONE,Items.COBBLESTONE,Items.NETHERRACK,
+                            Items.DIRT,Items.STONE,Items.PURPUR_BLOCK,Items.PURPUR_PILLAR)
+                            : List.of(Items.DIAMOND,Items.EMERALD,Items.GOLD_INGOT,Items.IRON_INGOT,
                             Items.SPIRE_ARMOR_TRIM_SMITHING_TEMPLATE,Items.BEETROOT_SEEDS);
-                    catalog = RegistryCatalog.entries(RegistryKind.ITEM).stream().filter(e -> ShipStock.selectable(e.stack()))
+                    catalog = RegistryCatalog.entries(RegistryKind.ITEM).stream().filter(e -> page == Page.BLOCKS
+                                    ? ShipStock.supportCandidate(e.stack()) : ShipStock.selectable(e.stack()))
                             .sorted(Comparator.comparingInt(e -> {
                                 int index = common.indexOf(e.stack().getItem());
                                 return index < 0 ? common.size() : index;
                             })).toList();
                 }
-                var search = field(0,right-col+3,col-22,body+12,tr("search"));
+                var search = field(0,right-col+3,col-22,listTop-38,tr("search"));
                 search.setMaxLength(128);
                 search.setText(query);
                 search.setChangedListener(value -> { query = value; scroll[0] = 0; filter(); });
@@ -117,9 +127,11 @@ public final class ShipStockScreen extends Screen {
     }
 
     private int center(int i) { return body+i*row+(row-3)/2; }
-    private int tabWidth() { return (right-left)/3; }
-    private int trackX() { return left+Math.min(180,(right-left)*42/100); }
-    private int trackWidth() { return right-103-trackX(); }
+    private int tabWidth() { return (right-left)/PAGES.length; }
+    private int minimumEnd() { return page == Page.SUPPLIES ? right-94 : right; }
+    private int trackX() { return left+Math.min(180,(right-left)*40/100); }
+    private int trackWidth() { return minimumEnd()-103-trackX(); }
+    private RegistryListSetting selection() { return page == Page.BLOCKS ? draft.blocks : draft.loot; }
 
     private TextFieldWidget field(int i,int x,int w,int y,Text title) {
         var f = addDrawableChild(new TextFieldWidget(textRenderer,x+4,y-4,w-8,10,title));
@@ -130,8 +142,8 @@ public final class ShipStockScreen extends Screen {
         return f;
     }
 
-    private void number(int i,DoubleSetting setting) {
-        var field = field(i,right-69,38,center(i),setting.label());
+    private void number(int i,DoubleSetting setting,int end,int cy) {
+        var field = field(i,end-69,38,cy,setting.label());
         field.setMaxLength(3);
         field.setCentered(true);
         field.setTextPredicate(s -> s.chars().allMatch(c -> c >= '0' && c <= '9'));
@@ -142,7 +154,8 @@ public final class ShipStockScreen extends Screen {
     }
 
     private DoubleSetting numeric(int i) {
-        if (page == Page.SUPPLIES) return supplies[i];
+        if (page == Page.SUPPLIES) return i < 5 ? supplies[i] : amounts[i-5];
+        if (page == Page.BLOCKS) return i == 1 ? draft.minBlocks : i == 2 ? draft.mineBlocks : null;
         return page == Page.BOXES && i == 3 ? draft.threshold : null;
     }
 
@@ -157,7 +170,7 @@ public final class ShipStockScreen extends Screen {
         available.clear();
         selected.clear();
         String needle = query.strip().toLowerCase(Locale.ROOT);
-        var ids = new HashSet<>(draft.loot.selected());
+        var ids = new HashSet<>(selection().selected());
         for (var e : catalog) {
             if (ids.contains(e.id())) selected.add(e);
             else if (needle.isEmpty() || e.id().contains(needle) || e.name().toLowerCase(Locale.ROOT).contains(needle))
@@ -181,22 +194,25 @@ public final class ShipStockScreen extends Screen {
         button(ctx,right-76,top+6,76,tr("defaults"),false);
         Render2D.roundedRect(ctx,left,top+30,w,23,9,Theme.SIDEBAR);
         Render2D.roundedBox(ctx,left+tabWidth()*tab.value()+2,top+32,tabWidth()-4,19,7,Theme.CARD_BORDER,Theme.CARD);
-        for (int i=0;i<3;i++) {
+        for (int i=0;i<PAGES.length;i++) {
             int x = left+i*tabWidth();
             int tint = i == page.ordinal() ? Theme.ACCENT : over(x,top+30,tabWidth(),23) ? Theme.TEXT : Theme.TEXT_DIM;
             Text2D.drawCentered(ctx,tabs[i],x+tabWidth()/2f,top+37,tint,false);
         }
         hint = switch (page) {
             case SUPPLIES -> tr("supply_hint");
+            case BLOCKS -> tr(draft.miningEnabled() ? "block_hint" : "block_off");
             case CHESTS -> tr(draft.chests.get() ? "loot_hint" : "loot_off");
             case BOXES -> tr("box_hint");
         };
         switch (page) {
             case SUPPLIES -> {
+                Text2D.drawCentered(ctx,tr("minimum"),minimumEnd()-50,body-14,Theme.TEXT_DIM,false);
+                Text2D.drawCentered(ctx,tr("amount"),right-50,body-14,Theme.ACCENT,false);
                 for (int i=0;i<5;i++) drawNumber(ctx,i,supplies[i],icons[i],supplyTitles[i]);
             }
             case BOXES -> drawBoxes(ctx);
-            case CHESTS -> drawCatalog(ctx);
+            case CHESTS, BLOCKS -> drawCatalog(ctx);
         }
         boolean invalid = page == Page.BOXES && !draft.validNames();
         if (invalid) hint = tr("invalid");
@@ -208,7 +224,7 @@ public final class ShipStockScreen extends Screen {
             int x = f.getX()-4, y = f.getY()-5, fw = f.getWidth()+8;
             Render2D.roundedBox(ctx,x,y,fw,18,6,f.isFocused() ? Theme.ACCENT : Theme.SEARCH_BORDER,
                     f.isFocused() ? Theme.SEARCH_FILL_FOCUS : Theme.FIELD);
-            if (page == Page.CHESTS && query.isEmpty())
+            if ((page == Page.CHESTS || page == Page.BLOCKS) && f == fields[0] && query.isEmpty())
                 Text2D.draw(ctx,Text2D.trim(tr("search"),fw-14),x+7,y+5,Theme.TEXT_MUTED,false);
         }
         super.render(ctx,mouseX,mouseY,delta);
@@ -247,15 +263,28 @@ public final class ShipStockScreen extends Screen {
             detail = tr(i == 4 ? "wearing" : "carried",count);
             low = count < setting.get();
         } else if (page == Page.BOXES) detail = tr("per_item");
-        card(ctx,i,icon,title,detail,trackX()-left-41,low);
-        if (over(left,body+i*row,right-left,row)) hint = setting == draft.threshold ? tr("batch_hint") : setting.label();
         int x = trackX(), w = trackWidth();
-        float end = x + w*(float)setting.ratio();
-        Render2D.roundedRect(ctx,x,cy-2,w,4,2,Theme.TRACK_OFF);
-        Render2D.roundedRect(ctx,x,cy-2,end-x,4,2,Theme.TRACK_ON);
-        Render2D.roundedBox(ctx,end-4,cy-4,8,8,4,Theme.ACCENT,Theme.KNOB);
-        button(ctx,right-92,cy-9,19,Text.literal("−"),false);
-        button(ctx,right-27,cy-9,19,Text.literal("+"),false);
+        card(ctx,i,icon,title,detail,(w >= 24 ? x : minimumEnd()-92)-left-41,low);
+        if (over(left,body+i*row,right-left,row)) {
+            if (setting == draft.threshold) hint = tr("batch_hint");
+            else hint = i < 4 && mx > minimumEnd() ? amounts[i].label() : setting.label();
+        }
+        if (w >= 24) {
+            float end = x + w*(float)setting.ratio();
+            Render2D.roundedRect(ctx,x,cy-2,w,4,2,Theme.TRACK_OFF);
+            Render2D.roundedRect(ctx,x,cy-2,end-x,4,2,Theme.TRACK_ON);
+            Render2D.roundedBox(ctx,end-4,cy-4,8,8,4,Theme.ACCENT,Theme.KNOB);
+        }
+        drawStepper(ctx,minimumEnd(),cy);
+        if (page == Page.SUPPLIES) {
+            if (i < 4) drawStepper(ctx,right,cy);
+            else Text2D.drawCentered(ctx,tr("repair"),right-50,cy-4,Theme.TEXT_DIM,false);
+        }
+    }
+
+    private void drawStepper(DrawContext ctx,int end,int cy) {
+        button(ctx,end-92,cy-9,19,Text.literal("−"),false);
+        button(ctx,end-27,cy-9,19,Text.literal("+"),false);
     }
 
     private int carried(Predicate<ItemStack> test) {
@@ -266,7 +295,7 @@ public final class ShipStockScreen extends Screen {
             if (test.test(stack)) total += stack.getCount();
         }
         var off = client.player.getOffHandStack();
-        return total + (test.test(off) ? off.getCount() : 0);
+        return total + (page != Page.BLOCKS && test.test(off) ? off.getCount() : 0);
     }
 
     private void drawBoxes(DrawContext ctx) {
@@ -292,19 +321,33 @@ public final class ShipStockScreen extends Screen {
     }
 
     private void drawCatalog(DrawContext ctx) {
-        Render2D.item(ctx,icons[10],left+5,body+4);
-        Text2D.draw(ctx,Text2D.trim(tr("collect"),col-60),left+26,body+8,Theme.TEXT,false);
-        toggle(ctx,left+col-27,body+12,draft.chests.get());
-        if (!query.isEmpty()) button(ctx,right-17,body+3,17,Text.literal("×"),false);
+        if (page == Page.BLOCKS) {
+            for (int side=0;side<2;side++) {
+                int x = side == 0 ? left : right-col;
+                Render2D.roundedBox(ctx,x,body,col,23,8,Theme.CARD_BORDER,Theme.CARD);
+                Text2D.draw(ctx,Text2D.trim(tr(side == 0 ? "minimum" : "mine"),col-102),x+7,body+7,Theme.TEXT,false);
+                drawStepper(ctx,x+col,body+11);
+                if (over(x,body,col,23)) hint = numeric(side+1).label();
+            }
+            int count = carried(draft::supports);
+            Render2D.item(ctx,icons[11],left+5,listTop-46);
+            Text2D.draw(ctx,Text2D.trim(tr(draft.miningEnabled() ? "block_total" : "mine_off",count),col-31),left+26,listTop-42,
+                    draft.miningEnabled() && count < draft.minBlocks.get() ? Theme.DANGER : Theme.TEXT_DIM,false);
+        } else {
+            Render2D.item(ctx,icons[10],left+5,body+4);
+            Text2D.draw(ctx,Text2D.trim(tr("collect"),col-60),left+26,body+8,Theme.TEXT,false);
+            toggle(ctx,left+col-27,body+12,draft.chests.get());
+        }
+        if (!query.isEmpty()) button(ctx,right-17,listTop-47,17,Text.literal("×"),false);
         drawColumn(ctx,0,left,available);
         drawColumn(ctx,1,right-col,selected);
     }
 
     private void drawColumn(DrawContext ctx,int side,int x,List<Entry> entries) {
         boolean picking = side == 0;
-        Render2D.roundedBox(ctx,x,body+28,col,bottom-body-61,10,Theme.CARD_BORDER,Theme.CARD);
+        Render2D.roundedBox(ctx,x,listTop-22,col,bottom-listTop-11,10,Theme.CARD_BORDER,Theme.CARD);
         Text heading = tr(picking ? "available" : "selected",entries.size());
-        Text2D.draw(ctx,Text2D.trim(heading,col-16),x+9,body+36,picking ? Theme.TEXT_DIM : Theme.ACCENT,false);
+        Text2D.draw(ctx,Text2D.trim(heading,col-16),x+9,listTop-14,picking ? Theme.TEXT_DIM : Theme.ACCENT,false);
         if (entries.isEmpty()) {
             Text2D.drawCentered(ctx,Text2D.trim(tr(picking ? "none" : "empty"),col-12),
                     x+col/2f,listTop+12,Theme.TEXT_MUTED,false);
@@ -323,7 +366,8 @@ public final class ShipStockScreen extends Screen {
             Text2D.draw(ctx,Text2D.trim(Text.literal(entry.name()),col-53-extra),x+29,y+6,Theme.TEXT,false);
             if (extra != 0) {
                 Item item = entry.stack().getItem();
-                Text count = tr("progress",carried(s -> s.isOf(item)),draft.batch(entry.stack()));
+                int total = carried(s -> s.isOf(item));
+                Text count = page == Page.BLOCKS ? Text.literal(Integer.toString(total)) : tr("progress",total,draft.batch(entry.stack()));
                 Text2D.drawRight(ctx,count,x+col-26,y+6,Theme.TEXT_DIM,false);
             }
             Text2D.drawCentered(ctx,Text.literal(picking ? "+" : "−"),x+col-14,y+6,picking ? Theme.ACCENT : Theme.DANGER,false);
@@ -342,6 +386,10 @@ public final class ShipStockScreen extends Screen {
 
     private void go(Page next) {
         dragging = -1;
+        if (page != next) {
+            query = ""; scroll[0] = scroll[1] = 0;
+            catalog = null;
+        }
         page = next;
         tab.set(next.ordinal());
         clearAndInit();
@@ -349,7 +397,14 @@ public final class ShipStockScreen extends Screen {
 
     private void resetPage() {
         switch (page) {
-            case SUPPLIES -> { for (var s : supplies) s.reset(); }
+            case SUPPLIES -> {
+                for (var s : supplies) s.reset();
+                for (var s : amounts) s.reset();
+            }
+            case BLOCKS -> {
+                draft.minBlocks.reset(); draft.mineBlocks.reset(); draft.blocks.reset();
+                query = ""; scroll[0] = scroll[1] = 0;
+            }
             case CHESTS -> {
                 draft.loot.reset(); draft.chests.reset();
                 query = ""; scroll[0] = scroll[1] = 0;
@@ -388,19 +443,26 @@ public final class ShipStockScreen extends Screen {
         if (over(right-116,bottom-27,52,19)) { close(); return true; }
         if (over(right-58,bottom-27,58,19)) { save(); return true; }
         if (over(left,top+30,right-left,23)) {
-            go(PAGES[Math.min(2,(mx-left)/tabWidth())]);
+            go(PAGES[Math.min(PAGES.length-1,(mx-left)/tabWidth())]);
             return true;
         }
-        if (page == Page.CHESTS) return clickCatalog();
+        for (int i=0;i<fields.length;i++) {
+            var setting = numeric(i);
+            if (setting == null) continue;
+            int end = fields[i].getX()+65, y = fields[i].getY()-5;
+            if (over(end-92,y,19,19)) setting.set(setting.get()-1);
+            else if (over(end-27,y,19,19)) setting.set(setting.get()+1);
+            else continue;
+            normalize();
+            return true;
+        }
+        if (page == Page.CHESTS || page == Page.BLOCKS) return clickCatalog();
         for (int i=0;i<5;i++) {
             int cy = center(i);
             if (!over(left,cy-10,right-left,21)) continue;
             var setting = numeric(i);
             if (setting != null) {
-                if (over(trackX()-4,cy-10,trackWidth()+8,21)) { dragging = i; drag(mx); }
-                else if (over(right-92,cy-9,19,19)) setting.set(setting.get()-1);
-                else if (over(right-27,cy-9,19,19)) setting.set(setting.get()+1);
-                normalize();
+                if (trackWidth() >= 24 && over(trackX()-4,cy-10,trackWidth()+8,21)) { dragging = i; drag(mx); }
             } else if (i == 4) {
                 if (mx <= left+col) draft.heads.toggle();
                 else if (draft.heads.get()) draft.headRoute.cycle();
@@ -411,15 +473,15 @@ public final class ShipStockScreen extends Screen {
     }
 
     private boolean clickCatalog() {
-        if (over(left,body,col,24)) { draft.chests.toggle(); return true; }
-        if (over(right-17,body+3,17,19)) { fields[0].setText(""); setFocused(fields[0]); return true; }
+        if (page == Page.CHESTS && over(left,body,col,24)) { draft.chests.toggle(); return true; }
+        if (over(right-17,listTop-47,17,19)) { fields[0].setText(""); setFocused(fields[0]); return true; }
         for (int side=0;side<2;side++) {
             if (!over(side == 0 ? left : right-col,listTop,col,visibleRows*ITEM_HEIGHT)) continue;
             int index = scroll[side]+(my-listTop)/ITEM_HEIGHT;
             var entries = side == 0 ? available : selected;
             if (index < entries.size()) {
                 var entry = entries.get(index);
-                draft.loot.toggle(entry.id());
+                selection().toggle(entry.id());
                 filter();
                 if (side == 0) {
                     int added = selected.indexOf(entry);
@@ -448,7 +510,7 @@ public final class ShipStockScreen extends Screen {
     }
 
     @Override public boolean mouseScrolled(double x,double y,double horizontal,double vertical) {
-        if (page != Page.CHESTS || y < listTop || y >= bottom-33 || x < left || x >= right) return false;
+        if ((page != Page.CHESTS && page != Page.BLOCKS) || y < listTop || y >= bottom-33 || x < left || x >= right) return false;
         int side = x < left+col ? 0 : 1;
         int size = side == 0 ? available.size() : selected.size();
         scroll[side] = Math.clamp(scroll[side]-(int)Math.signum(vertical)*3,0,Math.max(0,size-visibleRows));

@@ -22,10 +22,10 @@ final class ShipLoot {
 
     // Never sweep up the player's own tools, named valuables, or travel supplies just
     // because a similar item is on the chest list. Require a matching chest receipt.
-    private static boolean protectedStack(ItemStack s) {
+    private boolean protectedStack(ItemStack s) {
         return s.getMaxCount() == 1 || s.contains(DataComponentTypes.CUSTOM_NAME)
                 || ShipStock.food(s) || s.isOf(Items.FIREWORK_ROCKET) || s.isOf(Items.EXPERIENCE_BOTTLE)
-                || s.isOf(Items.ENDER_CHEST) || ShipActions.supportBlock(s) != null;
+                || s.isOf(Items.ENDER_CHEST) || stock.supports(s);
     }
 
     void received(ItemStack s,int count) {

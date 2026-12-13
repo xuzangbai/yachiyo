@@ -80,6 +80,8 @@ public abstract class ClientPlayNetworkHandlerMixin {
     @WrapWithCondition(method = "onOpenScreen", at = @At(value = "INVOKE", target =
             "Lnet/minecraft/client/gui/screen/ingame/HandledScreens;open(Lnet/minecraft/screen/ScreenHandlerType;Lnet/minecraft/client/MinecraftClient;ILnet/minecraft/text/Text;)V"))
     private boolean yachiyoc$showContainer(ScreenHandlerType<?> type, MinecraftClient client, int syncId, Text title) {
+        var expedition = yachiyoc$expedition();
+        if (expedition != null && expedition.openShipChest(type,syncId)) return false;
         var modules = YachiyoC.modules();
         return modules == null || !(modules.byId("auto_fill") instanceof AutoFill fill)
                 || !fill.trySilentOpen(client, type, syncId, title);

@@ -45,9 +45,28 @@ final class ShipStockChecks {
         draft.miscName.set("补给盒2");
         assert !draft.validNames() && !stock.take(new ItemStack(Items.EMERALD));
         assert stock.threshold.get() == 64 && stock.validNames();
+        draft.takeRocket.set(23d);
+        draft.minBlocks.set(4d);
+        draft.mineBlocks.set(29d);
+        draft.blocks.toggle("minecraft:obsidian");
         draft.miscName.reset();
         var copy = new ShipStock();
         copy.copyFrom(draft);
+        assert copy.takeRocket.get() == 23 && copy.minRocket.get() == 32 && stock.takeRocket.get() == 64;
+        assert copy.minBlocks.get() == 4 && copy.mineBlocks.get() == 29 && copy.blocks.contains("minecraft:obsidian");
+        assert !stock.blocks.contains("minecraft:obsidian");
+        assert copy.shortage(false,p -> 32) == null;
+        assert copy.shortage(false,p -> 31).amount() == copy.takeRocket;
+        var items = java.util.List.of(new ItemStack(Items.FIREWORK_ROCKET,32),new ItemStack(Items.GOLDEN_CARROT,9),
+                new ItemStack(Items.BREAD,7),new ItemStack(Items.TOTEM_OF_UNDYING));
+        java.util.function.ToIntFunction<Predicate<ItemStack>> count = p -> items.stream().filter(p).mapToInt(ItemStack::getCount).sum();
+        assert copy.shortage(false,count) == null;
+        assert copy.shortage(true,count).amount() == copy.takeXp;
+        copy.minTotem.set(2d);
+        assert copy.shortage(false,count).amount() == copy.takeTotem;
+        copy.minFood.set(17d);
+        assert copy.shortage(false,count).amount() == copy.takeFood;
+        for (var item : net.minecraft.registry.Registries.ITEM) ShipStock.supportCandidate(item.getDefaultStack());
         assert copy.take(new ItemStack(Items.EMERALD)) && copy.batch(new ItemStack(Items.DIAMOND)) == 12;
         copy.chests.set(false);
         assert !copy.take(new ItemStack(Items.DIAMOND));
@@ -170,5 +189,10 @@ final class ShipStockChecks {
         player.setStack(2,full);
         var swap = ShipService.exchange(h,0,MISC,null,outgoing,incoming);
         assert swap.slot() == 6 && swap.swapButton() == 2 : swap;
+        player.setStack(2,named("补给盒"));
+        ender.setStack(5,new ItemStack(Items.FIREWORK_ROCKET,64));
+        var loose = ShipService.exchange(h,0,SUPPLY,s -> s.isOf(Items.FIREWORK_ROCKET),
+                s -> ShipService.classify(stock,s) == SUPPLY,s -> false);
+        assert loose.slot() == 5 && loose.swapButton() < 0 : loose;
     }
 }

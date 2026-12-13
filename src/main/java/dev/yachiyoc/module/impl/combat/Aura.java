@@ -2,6 +2,7 @@ package dev.yachiyoc.module.impl.combat;
 
 import dev.yachiyoc.combat.AttackScheduler;
 import dev.yachiyoc.combat.GhostHand;
+import dev.yachiyoc.module.impl.tools.elytra.AutoElytra;
 import dev.yachiyoc.combat.GrimReach;
 import dev.yachiyoc.combat.NeutralMobFilter;
 import dev.yachiyoc.combat.TargetPriority;
@@ -298,9 +299,14 @@ public final class Aura extends Module {
         return TargetSelector.findBest(player, nearby, filter);
     }
 
-    // 延迟动作在下一次 Aura.tick 之前执行。中立生物消气或白名单实体进入范围时，取消排队的普通攻击。
+    private static boolean expeditionUsingHand() {
+        var modules = dev.yachiyoc.YachiyoC.modules();
+        return modules != null && modules.byId("auto_elytra") instanceof AutoElytra ship && ship.needsHand();
+    }
+
+    // 延迟动作在下一次 Aura.tick 之前执行，补给接管主手时也要取消已排队的普通攻击。
     private boolean canFinishAttack(MinecraftClient client, ClientPlayerEntity player, Entity target) {
-        if (!enabled() || client.player != player || client.world != target.getEntityWorld()) return false;
+        if (!enabled() || client.player != player || client.world != target.getEntityWorld() || expeditionUsingHand()) return false;
         if (filterNeutral.get() && !neutralMobs.allows(target)) return false;
         return priorityTargets.count() == 0 || priorityTarget(player, TargetSelector.nearby(player, range.get())) == null;
     }
@@ -324,6 +330,12 @@ public final class Aura extends Module {
         Entity priority = priorityTarget(player, nearby);
         if (priority != null) {
             attackPriority(client, player, priority);
+            return;
+        }
+        if (expeditionUsingHand()) {
+            RotationManager.clearAim();
+            GhostHand.release(player);
+            espTarget = null;
             return;
         }
         boolean swap = autoSwap.get();

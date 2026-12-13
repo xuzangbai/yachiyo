@@ -44,7 +44,7 @@ import java.util.concurrent.CompletionException;
 public final class AutoElytra extends Module {
     private static final String ID = "auto_elytra";
     private enum Flight { ROCKET_GLIDE, PITCH40 }
-    private enum Phase { FIND_SHIP, START, TAKEOFF, CRUISE, RETURN, LAND, FRAME, COLLECT, CHESTS, SERVICE, HEAD, SUPPORT, BREAK_HEAD, PICK_HEAD, EXIT }
+    private enum Phase { FIND_SHIP, START, TAKEOFF, CRUISE, RETURN, LAND, FRAME, COLLECT, CHESTS, SERVICE, QUARRY, HEAD, SUPPORT, BREAK_HEAD, PICK_HEAD, EXIT }
     private final EnumSetting<ShipRoute.Source> routeSource = add(new EnumSetting<>(ID,"route_source",ShipRoute.Source.class,ShipRoute.Source.XAERO));
     private final DoubleSetting searchRadius = number("search_radius",2048,StructureFinder.MIN_RADIUS,StructureFinder.MAX_RADIUS);
     private final DoubleSetting calculationLimit = number("calculation_limit",0,0,10000);
@@ -77,6 +77,7 @@ public final class AutoElytra extends Module {
     private Phase phase;
     private ShipActions a;
     private ShipService service;
+    private ShipQuarry quarry;
     private ItemFrameEntity frame;
     private ItemEntity wingDrop;
     private BlockPos deck, head, bay;
@@ -131,6 +132,7 @@ public final class AutoElytra extends Module {
         for (var setting : stock.settings) group("elytra_stock",add(setting));
         stock.headRoute.visibleWhen(stock.heads::get);
         stock.loot.visibleWhen(stock.chests::get);
+        stock.blocks.visibleWhen(() -> false); // The stock editor filters out unsafe scaffolding.
         stock.threshold.description(() -> label("batch_hint"));
         group("elytra_data",
                 add(new ButtonSetting(ID,"open_data",this::openData,() -> label("open"))),
@@ -327,7 +329,7 @@ public final class AutoElytra extends Module {
             catch (IOException | RuntimeException e) { fail("io",e.getMessage()); return; }
         }
         loot = new ShipLoot(stock);
-        world = mc.world; a = new ShipActions(mc); walker = new ShipWalker(a); service = new ShipService(this,a);
+        world = mc.world; a = new ShipActions(mc,stock); walker = new ShipWalker(a); service = new ShipService(this,a);
         climbing = true; pitchUp = false; atShip = false;
         head = deck = bay = null; land = null; frame = null;
         recoveryLanding = null;
@@ -365,12 +367,13 @@ public final class AutoElytra extends Module {
             a.stopWalking();
             if (mc.player != null && mc.world == world) {
                 if (service != null) service.close();
+                if (quarry != null) quarry.stop();
                 if (chests != null) chests.close();
                 if (mc.interactionManager != null && (cutting != null || phase == Phase.BREAK_HEAD || service != null && service.step == ShipService.Step.BREAK))
                     mc.interactionManager.cancelBlockBreaking();
             }
         }
-        walker = null; a = null; world = null; phase = null; service = null; chests = null; loot = null;
+        walker = null; a = null; world = null; phase = null; service = null; quarry = null; chests = null; loot = null;
     }
     void persist() { try { log.save(); } catch (IOException e) { throw new UncheckedIOException(e); } }
     void fail(String key,Object... args) {
@@ -414,11 +417,12 @@ public final class AutoElytra extends Module {
             a.updateRocketBoost();
             if (!mc.player.hasStatusEffect(StatusEffects.LEVITATION)) checkDisplacement();
             if (recoverLanding()) return;
+            if (phase == Phase.CHESTS && chests.busy()) return;
             age++;
             if (realtime == null && (atShip || trip.activeHead != null) && mc.player.age % 60 == 0 && discoverNearby()) persist();
             if (phase == Phase.LAND || phase == Phase.RETURN) {
                 if (--landingTicksLeft < 0) { landingTimedOut(); return; }
-            } else if (age > 1800 && phase != Phase.CRUISE && phase != Phase.SERVICE && phase != Phase.FIND_SHIP) {
+            } else if (age > 1800 && phase != Phase.CRUISE && phase != Phase.SERVICE && phase != Phase.QUARRY && phase != Phase.FIND_SHIP) {
                 if (phase == Phase.HEAD) { skipHead(); return; }
                 fail("timeout",phase.name()); return;
             }
@@ -435,6 +439,7 @@ public final class AutoElytra extends Module {
                 case FRAME, COLLECT -> visitFrame();
                 case CHESTS -> visitChests();
                 case SERVICE -> { if (service.tick()) afterService(); }
+                case QUARRY -> mineBlocks();
                 case HEAD -> reachHead();
                 case SUPPORT, BREAK_HEAD -> workOnHead();
                 case PICK_HEAD -> collectHead();
@@ -526,7 +531,7 @@ public final class AutoElytra extends Module {
         }
         if (lifted) {
             // Stay over the ship while vertical movement is controlled by the status effect.
-            if (recoveryLanding.subtract(player.getEntityPos()).horizontalLength() > 1 && (atShip || phase == Phase.SERVICE || phase == Phase.LAND)) {
+            if (recoveryLanding.subtract(player.getEntityPos()).horizontalLength() > 1 && (atShip || phase == Phase.SERVICE || phase == Phase.QUARRY || phase == Phase.LAND)) {
                 a.yaw(recoveryLanding); movingToLedge = true; mc.options.forwardKey.setPressed(true);
             } else releaseLedge();
             return true;
@@ -608,7 +613,7 @@ public final class AutoElytra extends Module {
         }
         if (repairSearch-- <= 0) {
             repairSearch = 40;
-            var ground = a.landingSite();
+            var ground = a.landingSite(false);
             if (ground != null) {
                 setLandingTarget(ground.toBottomCenterPos(),false);
                 change(Phase.LAND);
@@ -644,7 +649,7 @@ public final class AutoElytra extends Module {
         Chat.info(label("queued_ship",p.x(),p.y(),p.z(),trip.pendingHeads.size()-1));
     }
     private double horizontal(BlockPos pos) { return Math.hypot(pos.getX()+0.5-mc.player.getX(),pos.getZ()+0.5-mc.player.getZ()); }
-    private boolean needsService() { return a.durability() < stock.minDur.get() || service.shortage(false) != null
+    private boolean needsService() { return a.durability() < stock.minDur.get() || service.needsSupplies()
             || service.storage() != null; }
     private void start() {
         if (!mc.player.getEquippedStack(EquipmentSlot.CHEST).isOf(Items.ELYTRA)) {
@@ -654,6 +659,7 @@ public final class AutoElytra extends Module {
             return;
         }
         if (needsService() && mc.player.isOnGround()) { beginService(); return; }
+        if (mc.player.isOnGround() && beginQuarry()) return;
         if (mc.player.isOnGround() && horizontal(target()) < 96) {
             if (age % 10 != 1) return;
             if (tryShipLanding()) return;
@@ -802,13 +808,18 @@ public final class AutoElytra extends Module {
     private void cruise() {
         if (!mc.player.isGliding()) { change(Phase.START); return; }
         BlockPos p = target();
-        if (needsService()) {
+        boolean mining = a.needsBlocks(), serviceDue = needsService();
+        if (serviceDue || mining) {
             if (repairSearch-- <= 0) {
                 repairSearch = 60;
-                BlockPos ground = a.landingSite();
+                BlockPos ground = a.landingSite(true);
                 if (ground != null) { beginLanding(ground,false); return; }
             }
-        } else if (horizontal(p) <= (mc.options.getViewDistance().getValue()+1)*16 + 84) {
+        }
+        // A ship over the void may have no mineable island in render distance.
+        // Keep the waypoint usable and resume the block search on departure.
+        if (!serviceDue && (!mining || horizontal(p) <= 32)
+                && horizontal(p) <= (mc.options.getViewDistance().getValue()+1)*16 + 84) {
             boolean scanning = age % 10 == 0;
             if (scanning && tryShipLanding()) return;
             if (horizontal(p) <= 32 && world.getChunkManager().isChunkLoaded(p.getX()>>4,p.getZ()>>4)) {
@@ -1168,13 +1179,29 @@ public final class AutoElytra extends Module {
         if (walkToHead(drop.getEntityPos(),null) == ShipWalker.Result.FAILED) skipHead();
     }
     private void beginService() { a.stopWalking(); service = new ShipService(this,a); change(Phase.SERVICE); }
+    private boolean beginQuarry() {
+        quarry = ShipQuarry.tryStart(a);
+        if (quarry == null) return false;
+        a.stopWalking();
+        change(Phase.QUARRY);
+        Chat.info(label("quarry_start",stock.mineBlocks.get().intValue()));
+        return true;
+    }
+    private void mineBlocks() {
+        if (!quarry.tick()) return;
+        String problem = quarry.problem;
+        quarry.stop();
+        quarry = null;
+        if (problem != null) fail(problem);
+        else resumeRoute();
+    }
+    private void resumeRoute() {
+        if (realtime != null) change(Phase.FIND_SHIP);
+        else if (!resumePastHandledStops()) change(mc.player.isGliding() ? Phase.TAKEOFF : Phase.START);
+    }
     private void afterService() {
         if (!atShip) {
-            if (realtime != null) {
-                change(Phase.FIND_SHIP);
-                return;
-            }
-            if (!resumePastHandledStops()) change(mc.player.isGliding() ? Phase.TAKEOFF : Phase.START);
+            if (!beginQuarry()) resumeRoute();
             return;
         }
         if (activeHead() == null) change(Phase.EXIT);
@@ -1298,7 +1325,7 @@ public final class AutoElytra extends Module {
         if ((supportAim == null && age % 12 != 1) || !a.canRetryPlacement()) return;
         Block block = a.findSupport();
         if (block == null) { fail("no_support"); return; }
-        if (!a.equipMatching(stack -> ShipActions.supportBlock(stack)==block)) {
+        if (!a.equipMatching(stack -> a.supportBlock(stack)==block)) {
             supportAim = null;
             return;
         }
@@ -1338,9 +1365,9 @@ public final class AutoElytra extends Module {
             // Another module can change slots after takeoff. Reacquire the intended
             // material in midair, before consuming a placement attempt.
             if (placedThisJump) return true;
-            if (!a.equipMatching(stack -> ShipActions.supportBlock(stack)==climbBlock)) {
+            if (!a.equipMatching(stack -> a.supportBlock(stack)==climbBlock)) {
                 releaseJump();
-                if (grounded && a.find(stack -> ShipActions.supportBlock(stack)==climbBlock)<0) climbStep = null;
+                if (grounded && a.find(stack -> a.supportBlock(stack)==climbBlock)<0) climbStep = null;
                 return true;
             }
             if (grounded) {
@@ -1354,7 +1381,7 @@ public final class AutoElytra extends Module {
             if (height < 1.15 || mc.player.getVelocity().y < -0.08 || horizontal(climbStep)>0.29) return true;
             if (!(mc.player.raycast(mc.player.getBlockInteractionRange(),1,false) instanceof BlockHitResult hit)
                     || hit.getSide()!=Direction.UP || !hit.getBlockPos().equals(climbStep.down())) return true;
-            if (ShipActions.supportBlock(mc.player.getMainHandStack()) != climbBlock) return true;
+            if (a.supportBlock(mc.player.getMainHandStack()) != climbBlock) return true;
             placedThisJump = true;
             climbAttempts++;
             if (a.interact(hit)) a.sent();
@@ -1491,6 +1518,13 @@ public final class AutoElytra extends Module {
     }
     public void block(BlockPos pos,BlockState state) { if (a != null) a.update(pos,state); }
     public void acknowledged(int sequence) { if (a != null) a.ack(sequence); }
+    public boolean openShipChest(net.minecraft.screen.ScreenHandlerType<?> type,int id) {
+        return chests != null && chests.open(type,id);
+    }
+    public boolean needsHand() {
+        return enabled() && mc != null && mc.world == world && recoveryLanding == null && (phase == Phase.SERVICE && service.needsHand()
+                || phase == Phase.QUARRY && quarry.digging());
+    }
     public void contents(int syncId) {
         if (chests != null) chests.received(syncId);
         else if (phase == Phase.SERVICE) service.received(syncId);

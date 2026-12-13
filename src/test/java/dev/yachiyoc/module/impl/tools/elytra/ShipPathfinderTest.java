@@ -70,6 +70,9 @@ public final class ShipPathfinderTest {
             }
         }
         ShipStockChecks.verify(chests);
+        ShipChestChecks.verify();
+        ShipQuarryChecks.verify();
+        ShipWithdrawalChecks.verify();
         checkBoxUnderBeam();
         var skull = blocks.get(new BlockPos(6,8,0)).getFirst();
         for (Direction aft:Direction.Type.HORIZONTAL) {
@@ -240,11 +243,12 @@ public final class ShipPathfinderTest {
 
     private static void checkCabinExit(Map<BlockPos,List<Box>> blocks, Set<BlockPos> hull,
                                        BlockPos deck, Predicate<Box> clear) {
-        assert ShipActions.supportBlock(ItemStack.EMPTY)==null;
-        assert ShipActions.supportBlock(new ItemStack(Items.DIAMOND_SWORD))==null;
-        assert ShipActions.supportBlock(new ItemStack(Items.SHULKER_BOX))==null;
-        assert ShipActions.supportBlock(new ItemStack(Items.END_STONE))==Blocks.END_STONE;
-        assert ShipActions.supportBlock(new ItemStack(Items.PURPUR_PILLAR))==Blocks.PURPUR_PILLAR;
+        var actions = new ShipActions(null,new ShipStock());
+        assert actions.supportBlock(ItemStack.EMPTY)==null;
+        assert actions.supportBlock(new ItemStack(Items.DIAMOND_SWORD))==null;
+        assert actions.supportBlock(new ItemStack(Items.SHULKER_BOX))==null;
+        assert actions.supportBlock(new ItemStack(Items.END_STONE))==Blocks.END_STONE;
+        assert actions.supportBlock(new ItemStack(Items.PURPUR_PILLAR))==Blocks.PURPUR_PILLAR;
         Predicate<BlockPos> standable = at -> blocks.getOrDefault(at.down(),List.of()).stream()
                 .anyMatch(b -> b.maxY==1 && b.getLengthX()==1 && b.getLengthZ()==1)
                 && clear.test(Box.of(at.toBottomCenterPos().add(0,.9,0),.6,1.8,.6));

@@ -41,6 +41,7 @@ import java.util.function.Predicate;
 
 final class ShipActions {
     final MinecraftClient mc;
+    final ShipStock stock;
     private final RocketBoostTimer rocketTimer = new RocketBoostTimer();
     private FireworkRocketEntity activeRocket;
     private Goal ownGoal;
@@ -59,7 +60,7 @@ final class ShipActions {
     private BlockState reported;
     boolean minedThisTick;
 
-    ShipActions(MinecraftClient mc) { this.mc = mc; }
+    ShipActions(MinecraftClient mc,ShipStock stock) { this.mc = mc; this.stock = stock; }
 
     void sneak(boolean pressed) {
         var key = mc.options.sneakKey;
@@ -312,12 +313,13 @@ final class ShipActions {
         return true;
     }
 
-    static Block supportBlock(ItemStack stack) {
-        if (stack.isEmpty() || !(stack.getItem() instanceof BlockItem item)) return null;
-        Block block = item.getBlock();
-        return block == Blocks.END_STONE || block == Blocks.COBBLESTONE || block == Blocks.NETHERRACK
-                || block == Blocks.DIRT || block == Blocks.STONE || block == Blocks.PURPUR_BLOCK
-                || block == Blocks.PURPUR_PILLAR ? block : null;
+    Block supportBlock(ItemStack stack) {
+        return !stack.isEmpty() && stack.getItem() instanceof BlockItem item && stock.supports(stack)
+                ? item.getBlock() : null;
+    }
+
+    boolean needsBlocks() {
+        return stock.needsBlocks(this::count);
     }
 
     Block findSupport() {
@@ -459,7 +461,8 @@ final class ShipActions {
         return ShipLanding.blocked(landing, mc.world::isAir);
     }
 
-    BlockPos landingSite() {
+    BlockPos landingSite(boolean resupplying) {
+        boolean mining = resupplying && needsBlocks();
         var p = mc.player.getBlockPos();
         int reach = Math.min(160, mc.options.getViewDistance().getValue() * 16);
         for (int r = 0; r <= reach; r += 8) {
@@ -468,11 +471,28 @@ final class ShipActions {
                     if (Math.max(Math.abs(dx), Math.abs(dz)) != r) continue;
                     BlockPos floor = surface(p.getX()+dx, p.getZ()+dz);
                     if (floor == null || !mc.world.getBlockState(floor).isOf(Blocks.END_STONE)) continue;
+                    if (!flatLanding(floor)) continue;
+                    if (resupplying && !(mining ? ShipQuarry.canLand(this,floor) : ShipQuarry.largeIsland(floor,this::endStoneAt))) continue;
                     if (safeColumn(floor)) return floor.up();
                 }
             }
         }
         return null;
+    }
+
+    boolean endStoneAt(BlockPos pos) {
+        return mc.world.getChunkManager().isChunkLoaded(pos.getX() >> 4,pos.getZ() >> 4)
+                && mc.world.getBlockState(pos).isOf(Blocks.END_STONE);
+    }
+
+    private boolean flatLanding(BlockPos floor) {
+        // Reject uneven landing pads before scanning the entire approach cylinder.
+        for (int dx=-2; dx<=2; dx++) for (int dz=-2; dz<=2; dz++) {
+            int x = floor.getX()+dx, z = floor.getZ()+dz;
+            if (!mc.world.getChunkManager().isChunkLoaded(x >> 4,z >> 4)
+                    || mc.world.getTopY(Heightmap.Type.WORLD_SURFACE,x,z) != floor.getY()+1) return false;
+        }
+        return true;
     }
 
     private boolean safeColumn(BlockPos floor) {
@@ -484,7 +504,6 @@ final class ShipActions {
             if (!mc.world.getChunkManager().isChunkLoaded(x >> 4,z >> 4)) return false;
             int y = mc.world.getTopY(Heightmap.Type.WORLD_SURFACE, x, z)-1;
             if (y >= floor.getY()+30) return false;
-            if (Math.abs(dx)<=2 && Math.abs(dz)<=2 && y != floor.getY()) return false;
         }
         return true;
     }
