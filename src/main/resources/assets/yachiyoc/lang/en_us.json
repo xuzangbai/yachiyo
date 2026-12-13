@@ -1156,6 +1156,7 @@
   "setting.yachiyoc.no_render.portal": "Portal Overlay",
   "setting.yachiyoc.no_render.nausea": "Nausea Overlay",
   "setting.yachiyoc.no_render.spyglass": "Spyglass Overlay",
+  "setting.yachiyoc.no_render.pumpkin": "Pumpkin Overlay",
   "setting.yachiyoc.no_render.vignette": "Vignette",
   "setting.yachiyoc.no_render.scoreboard": "Scoreboard",
   "setting.yachiyoc.no_render.boss_bar": "Boss Bar",

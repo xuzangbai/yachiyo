@@ -21,7 +21,7 @@ import java.util.Map;
 public final class NoRender extends RenderModule {
     public enum Part {
         HURT_CAMERA, FIRE_OVERLAY, WATER_OVERLAY, IN_WALL, TOTEM, HANDS, PORTAL, NAUSEA,
-        SPYGLASS, VIGNETTE, SCOREBOARD, BOSS_BAR, POTIONS, ACTION_BAR, HELD_TOOLTIP,
+        SPYGLASS, PUMPKIN, VIGNETTE, SCOREBOARD, BOSS_BAR, POTIONS, ACTION_BAR, HELD_TOOLTIP,
         WORLD_BORDER, WEATHER, FOG, SKY, STARS, CELESTIAL, PARTICLES,
         ENTITY_FIRE, ENTITY_SHADOW, ENTITY_GLOW, ENTITY_LABEL, ARMOR, ARMOR_TRIM, ELYTRA, HURT_TINT,
         MAPS, DARKNESS, BLINDNESS, BLOCK_FIRE, VINES, BLOCK_PARTICLES
@@ -36,7 +36,7 @@ public final class NoRender extends RenderModule {
         super("no_render");
         for (var part : Part.values()) {
             boolean defaultValue = switch (part) {
-                case HURT_CAMERA, FIRE_OVERLAY, IN_WALL, PORTAL, NAUSEA -> true;
+                case HURT_CAMERA, FIRE_OVERLAY, IN_WALL, PORTAL, NAUSEA, PUMPKIN -> true;
                 default -> false;
             };
             parts.put(part, toggle(part.name().toLowerCase(Locale.ROOT), defaultValue));

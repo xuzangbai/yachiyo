@@ -43,6 +43,13 @@ abstract class VisualHudMixin {
         if (NoRender.hides(NoRender.Part.SPYGLASS)) ci.cancel();
     }
 
+    @Inject(method = "renderOverlay(Lnet/minecraft/client/gui/DrawContext;Lnet/minecraft/util/Identifier;F)V",
+            at = @At("HEAD"), cancellable = true)
+    private void yachiyoc$hidePumpkin(DrawContext context, Identifier texture, float opacity, CallbackInfo ci) {
+        if (texture != null && texture.getPath().contains("pumpkinblur")
+                && NoRender.hides(NoRender.Part.PUMPKIN)) ci.cancel();
+    }
+
     @Inject(method = "renderPortalOverlay", at = @At("HEAD"), cancellable = true)
     private void yachiyoc$hidePortal(CallbackInfo ci) {
         if (NoRender.hides(NoRender.Part.PORTAL)) ci.cancel();
