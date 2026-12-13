@@ -22,7 +22,7 @@ final class ShipQuarry {
     private final MinecraftClient mc;
     private final List<BlockPos> candidates;
     private final int goal;
-    private int stalled, before;
+    private int stalled, before, resumeDelay;
     private BlockPos digging;
     String problem;
 
@@ -112,11 +112,21 @@ final class ShipQuarry {
 
     private boolean fail(String key) { problem = key; return true; }
 
-    boolean digging() { return digging != null && !mc.world.isAir(digging); }
-
-    boolean tick() {
+    boolean tick(boolean combatBusy) {
         var player = mc.player;
         if (!a.stock.miningEnabled()) return true;
+        // Yield before pathing, aiming or equipping. Keep any pending break and
+        // pickup receipt so an interruption cannot count a block twice.
+        if (combatBusy) {
+            if (resumeDelay == 0) stop();
+            resumeDelay = 3;
+            return false;
+        }
+        // Give the hotbar restore at tick end time to settle between targets.
+        if (resumeDelay > 0) {
+            resumeDelay--;
+            return false;
+        }
         if (++stalled > 240) return fail("quarry_stalled");
         if (digging != null && a.confirmed(BlockState::isAir)) {
             // Only count a block after both the break and its inventory receipt.

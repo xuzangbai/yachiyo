@@ -49,7 +49,7 @@ final class PredictionServer extends MinecraftServer {
     }
 
     static PredictionServer open(long seed, Map<RegistryKey<DimensionOptions>, JsonElement> generators,
-                                 ApiServices services) throws Exception {
+                                 ApiServices services, boolean fixEndRings) throws Exception {
         Path root = Files.createTempDirectory("yachiyoc-structure-");
         LevelStorage.Session session = null;
         SaveLoader loader = null;
@@ -59,7 +59,7 @@ final class PredictionServer extends MinecraftServer {
             var packs = VanillaDataPackProvider.createManager(session);
             loader = loadGenerationData(packs, seed, generators);
             server = new PredictionServer(session, packs, loader, services, root);
-            server.createPredictionWorlds(seed);
+            server.createPredictionWorlds(seed, fixEndRings);
             return server;
         } catch (Exception | Error error) {
             if (server != null) server.close();
@@ -72,7 +72,7 @@ final class PredictionServer extends MinecraftServer {
         }
     }
 
-    private void createPredictionWorlds(long seed) {
+    private void createPredictionWorlds(long seed, boolean fixEndRings) {
         var entries = ((PredictionWorldsAccessor)(Object)this).yachiyoc$worlds();
         var registry = getRegistryManager().getOrThrow(RegistryKeys.DIMENSION);
         var properties = getSaveProperties().getMainWorldProperties();
@@ -83,6 +83,8 @@ final class PredictionServer extends MinecraftServer {
                     key == World.OVERWORLD ? null : getOverworld().getRandomSequences());
             // The search owns these worlds. Publishing Fabric world-load events would notify the active game's mods.
             entries.put(key, world);
+            if (key == World.END && fixEndRings)
+                EndIslandPrediction.enable(world.getChunkManager().getNoiseConfig().getNoiseRouter());
         }
     }
 

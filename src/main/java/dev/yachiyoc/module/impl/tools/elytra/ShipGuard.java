@@ -1,8 +1,10 @@
 package dev.yachiyoc.module.impl.tools.elytra;
 
 import dev.yachiyoc.YachiyoC;
+import dev.yachiyoc.combat.GhostHand;
 import dev.yachiyoc.module.impl.combat.Aura;
 import dev.yachiyoc.module.setting.DoubleSetting;
+import dev.yachiyoc.rotation.RotationManager;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.entity.mob.ShulkerEntity;
 import net.minecraft.registry.tag.ItemTags;
@@ -28,6 +30,10 @@ final class ShipGuard {
         aura = (Aura)YachiyoC.modules().byId("aura");
         range = (DoubleSetting)aura.settings().stream().filter(s -> s.id().equals("range")).findFirst().orElseThrow();
         margin = (DoubleSetting)aura.settings().stream().filter(s -> s.id().equals("reach_margin")).findFirst().orElseThrow();
+    }
+
+    boolean combatBusy() {
+        return aura.hasAttackTarget() || RotationManager.hasPendingAttack() || GhostHand.silentBusy(mc.player);
     }
 
     void release() {

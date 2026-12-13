@@ -6,6 +6,7 @@
     "StructurePlacementMixin",
     "StructureContainerMixin",
     "PredictionWorldsAccessor",
+    "PredictionEndIslandsMixin",
     "MoonGlyphMixin",
     "ClientPlayerEntityAccessor",
     "ChatScreenMixin",

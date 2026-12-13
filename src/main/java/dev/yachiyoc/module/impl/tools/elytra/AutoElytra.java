@@ -1201,7 +1201,7 @@ public final class AutoElytra extends Module {
         return true;
     }
     private void mineBlocks() {
-        if (!quarry.tick()) return;
+        if (!quarry.tick(guard.combatBusy())) return;
         String problem = quarry.problem;
         quarry.stop();
         quarry = null;
@@ -1536,8 +1536,8 @@ public final class AutoElytra extends Module {
         return chests != null && chests.open(type,id);
     }
     public boolean needsHand() {
-        return enabled() && mc != null && mc.world == world && recoveryLanding == null && (phase == Phase.SERVICE && service.needsHand()
-                || phase == Phase.QUARRY && quarry.digging());
+        return enabled() && mc != null && mc.world == world && recoveryLanding == null
+                && phase == Phase.SERVICE && service.needsHand();
     }
     public void contents(int syncId) {
         if (chests != null) chests.received(syncId);

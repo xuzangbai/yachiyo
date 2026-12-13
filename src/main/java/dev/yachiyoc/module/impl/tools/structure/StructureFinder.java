@@ -31,6 +31,7 @@ public final class StructureFinder extends Module {
     final BoolSetting loot = add(new BoolSetting(ID, "loot", false, this::lootChanged));
     final DoubleSetting radius = add(new DoubleSetting(ID, "radius", 512, MIN_RADIUS, MAX_RADIUS, 1));
     private final StringSetting serverSeeds = add(new StringSetting(ID, "seeds", "{}"));
+    private final StringSetting fixedEndServers = add(new StringSetting(ID, "fixed_end_servers", ""));
     private final StringSetting selection = add(new StringSetting(ID, "structures", ""));
     private final ScheduledThreadPoolExecutor worker = new ScheduledThreadPoolExecutor(1, r -> {
         var thread = new Thread(r, "Yachiyo structure finder");
@@ -40,7 +41,7 @@ public final class StructureFinder extends Module {
     private final AtomicInteger generation = new AtomicInteger();
     private final Path directory = FabricLoader.getInstance().getConfigDir().resolve("yachiyoc/structures");
     // Only the serial worker touches the prediction world or its idle timer.
-    private record Context(String world, long seed, Map<RegistryKey<DimensionOptions>, JsonElement> generators, int generation) {}
+    private record Context(Source source, long seed, Map<RegistryKey<DimensionOptions>, JsonElement> generators, int generation) {}
     private Context cachedContext;
     private PredictionServer cachedServer;
     private ScheduledFuture<?> idleClose;
@@ -51,6 +52,7 @@ public final class StructureFinder extends Module {
         super(ID, ModuleCategory.TOOLS, true, false);
         worker.setRemoveOnCancelPolicy(true);
         serverSeeds.visibleWhen(() -> false);
+        fixedEndServers.visibleWhen(() -> false);
         selection.visibleWhen(() -> false);
         add(new ButtonSetting(ID, "open", () -> {
             var mc = MinecraftClient.getInstance();
@@ -121,7 +123,7 @@ public final class StructureFinder extends Module {
         if (idleClose != null) idleClose.cancel(false);
         if (!context.equals(cachedContext)) {
             releasePrediction();
-            cachedServer = PredictionServer.open(context.seed, context.generators, services);
+            cachedServer = PredictionServer.open(context.seed, context.generators, services, context.source.fixEndRings);
             cachedContext = context;
         }
         return cachedServer;
@@ -136,16 +138,39 @@ public final class StructureFinder extends Module {
         if (old != null) old.close();
     }
 
-    private record Source(String scope, String folder, boolean singleplayer) {}
-    private static Source source(MinecraftClient mc) {
+    record Source(String scope, String folder, boolean singleplayer, boolean fixEndRings) {
+        static Source multiplayer(String address, String fixedServers) {
+            String scope = "server/" + address;
+            return new Source(scope, "Multiplayer_" + address.replace(':','_'), false,
+                    fixedServers.lines().anyMatch(scope::equals));
+        }
+
+        // Keep existing seeds and vanilla archives intact. A fixed-only ship must never
+        // be restored as an on-demand destination when switching back to vanilla.
+        String archiveScope() { return fixEndRings ? "fixed-end/" + scope : scope; }
+    }
+
+    private Source source(MinecraftClient mc) {
         if (mc.world == null || mc.getNetworkHandler() == null) throw failure("join");
         if (mc.getServer() != null) {
             Path save = mc.getServer().getSavePath(WorldSavePath.ROOT).toAbsolutePath().normalize();
-            return new Source("save/" + save, save.getFileName().toString(), true);
+            return new Source("save/" + save, save.getFileName().toString(), true, false);
         }
         var entry = mc.getCurrentServerEntry();
         if (entry == null) throw failure("join");
-        return new Source("server/" + entry.address, "Multiplayer_" + entry.address.replace(':','_'), false);
+        return Source.multiplayer(entry.address, fixedEndServers.get());
+    }
+
+    boolean fixesEndRings(MinecraftClient mc) { return source(mc).fixEndRings; }
+
+    void toggleEndRingsFix(MinecraftClient mc) {
+        var src = source(mc);
+        if (src.singleplayer) return;
+        cancel();
+        var servers = new TreeSet<>(fixedEndServers.get().lines().toList());
+        if (!servers.remove(src.scope)) servers.add(src.scope);
+        fixedEndServers.set(String.join("\n", servers));
+        YachiyoC.saveAll();
     }
 
     String seedText(MinecraftClient mc) {
@@ -171,10 +196,10 @@ public final class StructureFinder extends Module {
         try { return Long.parseLong(seedText(mc)); } catch (NumberFormatException e) { throw failure("seed_needed"); }
     }
 
-    /** Client-thread identifier for resuming a pending result in the same world and seed. */
+    /** Client-thread identifier for resuming a result with the same world, seed and generation rules. */
     public UUID archiveId() {
         var mc = MinecraftClient.getInstance();
-        return StructureArchive.id(source(mc).scope,seed(mc));
+        return StructureArchive.id(source(mc).archiveScope(), seed(mc));
     }
 
     /** Returns the saved hierarchy for the current world and seed, across all three dimensions. */
@@ -197,7 +222,7 @@ public final class StructureFinder extends Module {
         var mc = MinecraftClient.getInstance();
         if (!mc.isOnThread()) return mc.submit(() -> archiveTask(action)).thenCompose(f -> f);
         try {
-            var archive = new StructureArchive(directory, source(mc).scope, seed(mc));
+            var archive = new StructureArchive(directory, source(mc).archiveScope(), seed(mc));
             return CompletableFuture.supplyAsync(() -> {
                 try { return action.run(archive); }
                 catch (Exception e) { throw new CompletionException(e); }
@@ -296,11 +321,11 @@ public final class StructureFinder extends Module {
             return request.completeAsync(() -> {
                 check.run();
                 try {
-                    var archive = new StructureArchive(directory, src.scope, seed);
+                    var archive = new StructureArchive(directory, src.archiveScope(), seed);
                     var known = archive.load();
                     check.run();
                     var results = new ArrayList<StructureResult>();
-                    var sim = prediction(new Context(src.scope, seed, generators, ticket), services);
+                    var sim = prediction(new Context(src, seed, generators, ticket), services);
                     try {
                         check.run();
                         var scans = new ArrayList<StructureSearch>();

@@ -278,12 +278,7 @@ final class ShipActions {
             var nearby = mc.world.getEntitiesByClass(FireworkRocketEntity.class, mc.player.getBoundingBox().expand(8),
                     rocket -> !rocket.isRemoved() && rocket.getDataTracker().get(LocalFireworkAccess.yachiyoc$shooterEntityId())
                             .orElse(-1) == mc.player.getId());
-            if (nearby.isEmpty()) {
-                if (rocketTimer.checkLaunch(mc.player.age,acknowledged,
-                        () -> mc.player.getInventory().count(Items.FIREWORK_ROCKET)))
-                    Debug.log("auto_elytra","Rocket use acknowledged without a boost or consumption, retrying");
-                return;
-            }
+            if (nearby.isEmpty()) return;
             activeRocket = nearby.getFirst();
         }
         rocketTimer.observeActive(mc.player.age);
@@ -304,16 +299,19 @@ final class ShipActions {
     }
 
     void boost(double intervalSeconds) {
-        if (!rocketTimer.ready(mc.player.age, intervalSeconds)) return;
+        if (!mc.player.isGliding() || !rocketTimer.ready(mc.player.age, intervalSeconds)) return;
         Hand hand = prepare(Items.FIREWORK_ROCKET);
         if (hand == null) return;
-        var fireworks = mc.player.getStackInHand(hand).get(DataComponentTypes.FIREWORKS);
-        int before = mc.player.getInventory().count(Items.FIREWORK_ROCKET);
+        var stack = mc.player.getStackInHand(hand);
+        if (mc.player.getItemCooldownManager().isCoolingDown(stack)) return;
+        var fireworks = stack.get(DataComponentTypes.FIREWORKS);
         if (!mc.interactionManager.interactItem(mc.player, hand).isAccepted()) return;
         var entry = mc.player.networkHandler.getPlayerListEntry(mc.player.getUuid());
-        rocketTimer.launched(mc.player.age, fireworks == null ? 0 : fireworks.flightDuration(),
-                entry == null ? 0 : entry.getLatency(),sequence(),mc.player.isInCreativeMode() ? 0 : before);
-        Debug.log("auto_elytra","Rocket use hand=%s slot=%s count=%s",hand,mc.player.getInventory().getSelectedSlot(),before);
+        int duration = fireworks == null ? 0 : fireworks.flightDuration();
+        int latency = entry == null ? 0 : entry.getLatency();
+        rocketTimer.launched(mc.player.age,duration,latency);
+        Debug.log("auto_elytra","Rocket use tick=%s hand=%s slot=%s flight=%s latency=%sms",
+                mc.player.age,hand,mc.player.getInventory().getSelectedSlot(),duration,latency);
     }
 
     private ScreenHandler equipmentHandler() {
@@ -750,8 +748,7 @@ final class ShipActions {
         reported = null;
         actionSequence = -1;
     }
-    private int sequence() { return ((ClientWorldAccessor)mc.world).yachiyoc$getPendingUpdateManager().getSequence(); }
-    void sent() { actionSequence = sequence(); }
+    void sent() { actionSequence = ((ClientWorldAccessor)mc.world).yachiyoc$getPendingUpdateManager().getSequence(); }
     boolean canRetryPlacement() { return actionSequence < 0 || confirmed(BlockState::isAir); }
     void ack(int sequence) { acknowledged = Math.max(acknowledged,sequence); }
     void update(BlockPos pos, BlockState state) { if (pos.equals(pending)) reported = state; }

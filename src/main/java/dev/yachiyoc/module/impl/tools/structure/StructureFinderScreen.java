@@ -147,9 +147,17 @@ final class StructureFinderScreen extends Screen {
     }
 
     private void resultsPanel() {
-        int manageWidth = Math.min(105, area / 3);
+        int manageWidth = Math.min(105, (area - 106) / 2);
         button(left + area - manageWidth, top + 5, manageWidth, tr("manage"), Style.CONTROL,
                 () -> open(View.MANAGE)).active = !busy && client.world != null;
+        if (client.world != null && client.getServer() == null && client.getCurrentServerEntry() != null) {
+            boolean fixed = finder.fixesEndRings(client);
+            var rings = button(left + area - 2 * manageWidth - 3, top + 5, manageWidth,
+                    tr(fixed ? "end_fixed" : "end_vanilla"), fixed ? Style.PRIMARY : Style.CONTROL,
+                    this::toggleEndRingsFix);
+            rings.active = !busy;
+            rings.setTooltip(Tooltip.of(tr("end_hint")));
+        }
         int third = area / 3;
         int controls = top + 32;
         button(left, controls, third - 2, tr("selected_count", finder.selectedTypes().size()), Style.PRIMARY, () -> {
@@ -184,6 +192,15 @@ final class StructureFinderScreen extends Screen {
             var label = tr("result_row", dimName(dim), resultName(result), result.position());
             rows.add(new Row(label, () -> { selected = result; open(View.STRUCTURE); }, label, Style.ROW));
         }
+    }
+
+    private void toggleEndRingsFix() {
+        finder.toggleEndRingsFix(client);
+        results = List.of();
+        exportedFile = null;
+        status = Text.empty();
+        if (!seed.isBlank() && seed.strip().equals(finder.seedText(client))) watch(finder.history(), true);
+        layout();
     }
 
     private void management() {

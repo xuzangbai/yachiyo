@@ -101,9 +101,14 @@ public final class Aura extends Module {
     private final DoubleSetting espHaloAmplitude = add(new DoubleSetting("aura", "esp_halo_amplitude", 0.6, 0.0, 1.0, 0.05));
     private final DoubleSetting espHaloTrail = add(new DoubleSetting("aura", "esp_halo_trail", 5.0, 0.0, 8.0, 1.0));
     private final EspRenderer espRenderer = new EspRenderer();
-    private Entity espTarget;
+    private Entity attackTarget;
     private ShulkerEntity cabinGuard;
     private BlockPos guardPosition;
+
+    /** Includes priority targets and the cooldown between swings, independently of ESP. */
+    public boolean hasAttackTarget() {
+        return enabled() && attackTarget != null;
+    }
 
     public void cabinGuard(ShulkerEntity guard) {
         cabinGuard = guard;
@@ -220,7 +225,7 @@ public final class Aura extends Module {
 
     @Override
     public void onDisable() {
-        espTarget = null;
+        attackTarget = null;
         neutralMobs.trackLocalPlayer(null);
         RotationManager.clearAim();
         ClientPlayerEntity player = MinecraftClient.getInstance().player;
@@ -268,7 +273,7 @@ public final class Aura extends Module {
     }
 
     private void renderEsp() {
-        if (!enabled() || !espEnabled.get() || espTarget == null) {
+        if (!espEnabled.get() || !hasAttackTarget()) {
             espRenderer.fadeOut();
             return;
         }
@@ -276,7 +281,7 @@ public final class Aura extends Module {
                 espThickness.get().floatValue(), espSonarRadius.get().floatValue(), espSonarPeriod.get().floatValue(),
                 espSonarSpacing.get().floatValue(), (int) Math.round(espSonarSpokes.get()),
                 espHaloAmplitude.get().floatValue(), (int) Math.round(espHaloTrail.get()));
-        espRenderer.renderTarget(espTarget, espStyle.get(), style, espThroughWalls.get());
+        espRenderer.renderTarget(attackTarget, espStyle.get(), style, espThroughWalls.get());
     }
 
     private void tick(MinecraftClient client) {
@@ -313,7 +318,7 @@ public final class Aura extends Module {
 
     /** 弹射物可能在下一个 tick 就命中，直接用当前手持物出手，不等待换手或延迟旋转。 */
     private void attackPriority(MinecraftClient client, ClientPlayerEntity player, Entity target) {
-        espTarget = target;
+        attackTarget = target;
         RotationManager.clearAim();
         Vec3d direction = GrimReach.directionFor(player.getEyePos(), target.getBoundingBox(), range.get());
         float[] angles = RotationManager.anglesTo(direction.x, direction.y, direction.z);
@@ -335,7 +340,7 @@ public final class Aura extends Module {
         if (expeditionUsingHand()) {
             RotationManager.clearAim();
             GhostHand.release(player);
-            espTarget = null;
+            attackTarget = null;
             return;
         }
         boolean swap = autoSwap.get();
@@ -345,7 +350,7 @@ public final class Aura extends Module {
             // 也不动玩家的手（这里刻意不 release：快捷栏换手的收尾会把选中格拨回去，
             // 那样会把正在吃的食物换掉，等于打断进食）。
             RotationManager.clearAim();
-            espTarget = null;
+            attackTarget = null;
             logGate("paused (eating)");
             return;
         }
@@ -363,7 +368,7 @@ public final class Aura extends Module {
         }
         if (target == null) {
             RotationManager.clearAim();
-            espTarget = null;
+            attackTarget = null;
             logNearestDistances(client, player);
             // 没有目标了才把手切回去（“攻击后切回”模式的语义：范围里还有人就一直拿着刀）
             if (swap) {
@@ -372,7 +377,7 @@ public final class Aura extends Module {
             return;
         }
         // 渲染层画的就是这一个（换目标时框会直接跟过去）
-        espTarget = target;
+        attackTarget = target;
         Debug.logThrottled("aura", 2000L, "target %s %s (range %.2f)",
                 target.getType(), TargetSelector.describeDistances(player, target), range.get());
         // 切锤：满足条件时这一 tick 用锤，否则用配置的武器种类

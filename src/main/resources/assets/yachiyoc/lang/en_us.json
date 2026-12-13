@@ -1,5 +1,8 @@
 {
   "finder.yachiyoc.manage": "Manage data",
+  "finder.yachiyoc.end_vanilla": "Vanilla rings",
+  "finder.yachiyoc.end_fixed": "Fixed rings",
+  "finder.yachiyoc.end_hint": "Choose fixed if this server has patched End void rings (MC-159283). Each server remembers its setting. The two modes keep separate archives. Switching preserves existing Xaero waypoints.",
   "finder.yachiyoc.positions_group": "Structure coordinates",
   "finder.yachiyoc.export_positions": "Export structure coordinates as JSON",
   "finder.yachiyoc.export_hint": "Export archived positions by dimension and structure type, including ship positions for End cities with ships.",

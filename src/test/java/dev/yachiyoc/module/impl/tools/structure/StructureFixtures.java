@@ -1,6 +1,7 @@
 package dev.yachiyoc.module.impl.tools.structure;
 
 import com.mojang.authlib.yggdrasil.ServicesKeySet;
+import dev.yachiyoc.module.impl.tools.structure.StructureResult.Position;
 import net.minecraft.Bootstrap;
 import net.minecraft.SharedConstants;
 import net.minecraft.registry.RegistryKeys;
@@ -27,7 +28,48 @@ public final class StructureFixtures {
             net.minecraft.registry.tag.TagGroupLoader.startReload(resources, shared).forEach(load -> load.apply());
         }
         var services = new ApiServices(null, ServicesKeySet.EMPTY, null, null, null);
-        return PredictionServer.open(42L, Map.of(), services);
+        return PredictionServer.open(42L, Map.of(), services, false);
+    }
+
+    private static void checkEndRings(ServerWorld vanilla) throws Exception {
+        String address = "example.org:25565";
+        var original = StructureFinder.Source.multiplayer(address, "");
+        String enabled = "server/other.org\n" + original.scope();
+        var patched = StructureFinder.Source.multiplayer(address, enabled);
+        if (original.fixEndRings() || !patched.fixEndRings() || StructureFinder.Source.multiplayer("example.org", enabled).fixEndRings()
+                || !original.scope().equals(patched.scope()) || !original.archiveScope().equals("server/" + address)
+                || StructureArchive.id(original.archiveScope(), 42).equals(StructureArchive.id(patched.archiveScope(), 42)))
+            throw new AssertionError("Server preference, seed key or archive isolation");
+
+        var services = new ApiServices(null, ServicesKeySet.EMPTY, null, null, null);
+        var cities = StructureFilter.of(List.of("end_city/with_ship"));
+        try (var server = PredictionServer.open(42L, Map.of(), services, true)) {
+            var fixed = server.getWorld(World.END);
+            // Seed 42, independently generated with 64-bit distance math. The diagonal
+            // overflows only on addition, and X = -700760 is in ring two.
+            var ship = new Position(400464, 143, 342);
+            var shipsByCity = Map.of(
+                    new Position(400376, 62, 376), ship,
+                    new Position(-299752, 63, 300552), new Position(-299768, 108, 300610),
+                    new Position(-700760, 62, 680), new Position(-700765, 143, 651));
+            shipsByCity.forEach((pos, expectedShip) -> {
+                var hit = new StructureSearch(fixed, pos.x(), pos.z(), cities, () -> {}).find(0, 0, Set.of()).getFirst();
+                if (!hit.result().position().equals(pos) || !expectedShip.equals(hit.result().ship()))
+                    throw new AssertionError(hit.result());
+                if (!new StructureSearch(vanilla, pos.x(), pos.z(), cities, () -> {}).find(0, 0, Set.of()).isEmpty())
+                    throw new AssertionError("Fixed End generation leaked into vanilla at " + pos);
+            });
+            var vessels = new StructureSearch(fixed, ship.x(), ship.z(), StructureFilter.of(List.of("end_ship")), () -> {});
+            var vessel = vessels.find(16, 0, Set.of()).getFirst();
+            if (!vessel.result().position().equals(ship) || !vessels.find(0, 1, Set.of()).getFirst().result().equals(vessel.result())
+                    || server.trace.read(fixed, vessel, () -> {}).size() != 2)
+                throw new AssertionError("Ring ship search or chunk generation disagrees with city placement");
+            // A normal island between the first and second rings must remain identical.
+            for (var world : List.of(vanilla, fixed)) {
+                var result = new StructureSearch(world, 600696, -264, cities, () -> {}).find(0, 0, Set.of()).getFirst().result();
+                if (!new Position(600727, 140, -191).equals(result.ship())) throw new AssertionError(result);
+            }
+        }
     }
 
     public static void withWorld(Consumer<ServerWorld> checks) throws Exception {
@@ -41,6 +83,7 @@ public final class StructureFixtures {
     public static void run() throws Exception {
         try (var server = openServer()) {
             var end = server.getWorld(World.END);
+            checkEndRings(end);
             var ids = end.getRegistryManager().getOrThrow(RegistryKeys.STRUCTURE).getIds();
             if (ids.size() != 34) throw new AssertionError(ids);
             var finder = new StructureSearch(end, 1600, 1600, StructureFilter.of(List.of("end_city")), () -> {});

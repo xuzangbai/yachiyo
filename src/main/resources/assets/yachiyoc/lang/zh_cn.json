@@ -1,5 +1,8 @@
 {
   "finder.yachiyoc.manage": "数据管理",
+  "finder.yachiyoc.end_vanilla": "末地环：原版",
+  "finder.yachiyoc.end_fixed": "末地环：已修复",
+  "finder.yachiyoc.end_hint": "如果服务器修复了末地虚空环（MC-159283），请选择「已修复」。按服务器记住选择，两种模式的结构档案独立保存。切换时保留已有的 Xaero 路径点。",
   "finder.yachiyoc.positions_group": "结构坐标",
   "finder.yachiyoc.export_positions": "导出纯结构坐标 JSON",
   "finder.yachiyoc.export_hint": "按维度和结构类型导出本世界已归档的坐标。有船的末地城同时导出船体坐标。",
