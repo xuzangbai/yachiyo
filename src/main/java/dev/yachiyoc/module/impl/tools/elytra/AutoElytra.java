@@ -46,7 +46,9 @@ public final class AutoElytra extends Module {
     private enum Flight { ROCKET_GLIDE, PITCH40 }
     private enum Phase { FIND_SHIP, START, TAKEOFF, CRUISE, RETURN, LAND, FRAME, COLLECT, CHESTS, SERVICE, HEAD, SUPPORT, BREAK_HEAD, PICK_HEAD, EXIT }
     private final EnumSetting<ShipRoute.Source> routeSource = add(new EnumSetting<>(ID,"route_source",ShipRoute.Source.class,ShipRoute.Source.XAERO));
-    private final DoubleSetting shipLimit = number("ship_limit",0,0,10000);
+    private final DoubleSetting searchRadius = number("search_radius",2048,StructureFinder.MIN_RADIUS,StructureFinder.MAX_RADIUS);
+    private final DoubleSetting calculationLimit = number("calculation_limit",0,0,10000);
+    private final BoolSetting replanOnEnable = add(new BoolSetting(ID,"replan_on_enable",false));
     private final StringSetting xaeroPath = add(new StringSetting(ID,"source",""));
     private final EnumSetting<ShipRoute.Algorithm> algorithm = add(new EnumSetting<>(ID,"algorithm",ShipRoute.Algorithm.class,ShipRoute.Algorithm.BALANCED));
     private final BoolSetting revisit = add(new BoolSetting(ID,"revisit",false));
@@ -69,7 +71,7 @@ public final class AutoElytra extends Module {
     private ExpeditionLog.Trip preview;
     ExpeditionLog.Trip trip;
     private RealtimeRoute realtime;
-    private boolean stoppingAtLimit;
+    private boolean finishingRealtime;
     private MinecraftClient mc;
     private ClientWorld world;
     private Phase phase;
@@ -113,11 +115,12 @@ public final class AutoElytra extends Module {
     public AutoElytra() {
         super(ID, ModuleCategory.TOOLS);
         var calculate = add(new ButtonSetting(ID,"calculate",this::calculate,() -> label("calculate")));
-        group("elytra_route",routeSource,shipLimit,xaeroPath,algorithm,revisit,showRoute,calculate);
+        group("elytra_route",routeSource,searchRadius,calculationLimit,replanOnEnable,xaeroPath,algorithm,revisit,showRoute,calculate);
         routeSource.description(() -> label(realtimeSelected() ? "realtime_hint" : "route_source_hint"));
-        shipLimit.visibleWhen(this::realtimeSelected).description(() -> label("ship_limit_hint"));
+        searchRadius.visibleWhen(this::realtimeSelected).description(() -> label("search_radius_hint"));
+        calculationLimit.visibleWhen(this::realtimeSelected).description(() -> label("calculation_limit_hint"));
+        replanOnEnable.visibleWhen(this::realtimeSelected).description(() -> label("replan_on_enable_hint"));
         xaeroPath.visibleWhen(() -> routeSource.get() == ShipRoute.Source.XAERO);
-        algorithm.visibleWhen(() -> !realtimeSelected());
         revisit.visibleWhen(() -> !realtimeSelected());
         calculate.visibleWhen(() -> !realtimeSelected());
         group("elytra_flight",flight,high,low,climbAngle,rocketInterval,angle,shipLandingHeight,supplyLandingHeight,showLanding,showFlightPaths);
@@ -192,7 +195,7 @@ public final class AutoElytra extends Module {
                 body.append("\n").append(label("data_source",routeSource.displayValue(t.routeSource)));
             if (t.live != null) {
                 var center = t.live.center();
-                body.append("\n").append(label("data_live",center.x(),center.y(),center.z()));
+                body.append("\n").append(label("data_live",t.live.next()+1,t.live.route().size(),center.x(),center.y(),center.z()));
             }
             var head = t.activeHead;
             if (head != null) body.append("\n").append(label("data_target",head.x(),head.y(),head.z()));
@@ -319,6 +322,10 @@ public final class AutoElytra extends Module {
         if (!FabricLoader.getInstance().isModLoaded("baritone-meteor") && !FabricLoader.getInstance().isModLoaded("baritone")) { fail("baritone"); return; }
         if (high.get() <= low.get()+20) { fail("heights"); return; }
         if (!stock.validNames()) { fail("names"); return; }
+        if (live) {
+            try { log.prepareRealtime(trip,replanOnEnable.get()); }
+            catch (IOException | RuntimeException e) { fail("io",e.getMessage()); return; }
+        }
         loot = new ShipLoot(stock);
         world = mc.world; a = new ShipActions(mc); walker = new ShipWalker(a); service = new ShipService(this,a);
         climbing = true; pitchUp = false; atShip = false;
@@ -331,8 +338,8 @@ public final class AutoElytra extends Module {
         repairSearch = scanTicks = 0;
         if (live) {
             var finder = StructureFinder.instance();
-            realtime = new RealtimeRoute(trip,() -> shipLimit.get().intValue(),finder::archiveId,
-                    origin -> finder.requestNext(World.END,origin,"end_ship"));
+            realtime = new RealtimeRoute(trip,finder::archiveId,
+                    (origin,radius) -> finder.searchRange(World.END,origin,"end_ship",radius));
             change(trip.placed != null ? Phase.SERVICE : Phase.FIND_SHIP);
             return;
         }
@@ -345,11 +352,9 @@ public final class AutoElytra extends Module {
     }
     @Override public void onDisable() {
         if (realtime != null) {
-            try {
-                if (realtime.cancel()) log.save();
-            } catch (IOException | RuntimeException e) { Chat.error(label("io",e.getMessage())); }
+            realtime.cancel();
             realtime = null;
-            stoppingAtLimit = false;
+            finishingRealtime = false;
         }
         flightPreview.clear();
         if (a != null) {
@@ -543,10 +548,13 @@ public final class AutoElytra extends Module {
     }
     private void findShip() {
         if (!realtimeSelected()) { setEnabled(false); return; }
-        if (stoppingAtLimit) { finishRealtime(); return; }
+        if (finishingRealtime) { finishRealtime(); return; }
         RealtimeRoute.Status result;
+        var previous = trip.live;
+        int before = realtime.calculations();
+        int limit = calculationLimit.get().intValue();
         try {
-            result = realtime.poll(mc.player.getBlockPos());
+            result = realtime.poll(mc.player.getBlockPos(),searchRadius.get().intValue(),algorithm.get(),limit);
         } catch (CompletionException | IllegalStateException e) {
             Throwable cause = e;
             while (cause.getCause() != null) cause = cause.getCause();
@@ -554,20 +562,24 @@ public final class AutoElytra extends Module {
             else fail("search_failed",Objects.toString(cause.getMessage(),cause.getClass().getSimpleName()));
             return;
         }
+        if (trip.live != previous) persist();
+        if (before != realtime.calculations()) {
+            int number = realtime.calculations();
+            var progress = limit == 0 ? Integer.toString(number) : number+" / "+limit;
+            Chat.info(label("searching_ship",progress,realtime.radius()));
+        }
         switch (result) {
-            case LIMIT -> finishRealtime();
-            case EMPTY -> fail("no_next_ship");
+            case LIMIT, EMPTY -> {
+                Chat.info(result == RealtimeRoute.Status.LIMIT ? label("limit_reached",realtime.calculations())
+                        : label("no_next_ship",realtime.radius()));
+                finishRealtime();
+            }
             case READY -> {
-                persist();
                 var center = trip.live.center();
-                int number = realtime.completed()+1;
-                int limit = shipLimit.get().intValue();
-                var progress = limit == 0 ? Integer.toString(number) : number+" / "+limit;
-                Chat.info(label("realtime_ship",progress,center.x(),center.y(),center.z()));
+                Chat.info(label("realtime_ship",trip.live.next()+1,trip.live.route().size(),center.x(),center.y(),center.z()));
                 change(Phase.START);
             }
             case WAITING -> {
-                if (age == 1) Chat.info(label("searching_ship"));
                 // Skipping a missing ship can leave us airborne during a cold prediction.
                 // Circle with collision avoidance, without steering at the old waypoint.
                 waitInFlight(true);
@@ -585,15 +597,13 @@ public final class AutoElytra extends Module {
 
     private void finishRealtime() {
         if (mc.player.isOnGround()) {
-            Chat.info(label("limit_reached",realtime.completed()));
             setEnabled(false);
             return;
         }
         // A missing or obstructed final ship may leave us over the void.
-        if (!stoppingAtLimit) {
-            stoppingAtLimit = true;
-            if (realtime.cancel()) persist();
-            Chat.info(label("limit_landing"));
+        if (!finishingRealtime) {
+            finishingRealtime = true;
+            Chat.info(label("realtime_landing"));
             repairSearch = 0;
         }
         if (repairSearch-- <= 0) {
@@ -997,7 +1007,7 @@ public final class AutoElytra extends Module {
                 return;
             }
             if (++groundTicks >= 10) {
-                if (stoppingAtLimit) finishRealtime();
+                if (finishingRealtime) finishRealtime();
                 else if (atShip && activeHead() != null) change(Phase.FRAME);
                 else beginService();
             }

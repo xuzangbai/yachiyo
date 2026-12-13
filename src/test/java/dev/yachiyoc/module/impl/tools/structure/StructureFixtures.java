@@ -59,6 +59,12 @@ public final class StructureFixtures {
                     StructureFilter.of(List.of("end_ship")), () -> {});
             if (!atCity.find(16, 0, Set.of()).isEmpty()) throw new AssertionError("Returned a city instead of a ship");
             var twoShips = vessels.find(0, 2, Set.of());
+            int batchRadius = (int)Math.ceil(Math.sqrt(twoShips.get(1).result().position().distanceSq(anchor.x(),anchor.z())));
+            var batch = vessels.find(batchRadius, 0, Set.of()).stream().map(StructureSearch.Hit::result).toList();
+            if (batch.size() < 2 || !batch.subList(0,2).equals(twoShips.stream().map(StructureSearch.Hit::result).toList())
+                    || batch.stream().anyMatch(s -> !s.structure().equals(StructureFilter.SHIP_ID)
+                        || s.position().distanceSq(anchor.x(),anchor.z()) > (long)batchRadius * batchRadius))
+                throw new AssertionError("Range must include the nearest ships and stop at the chosen radius");
             for (var seen : List.of(ship.result().key(), vessel.result().key())) {
                 if (!vessels.find(0, 1, Set.of(seen)).getFirst().result().equals(twoShips.get(1).result()))
                     throw new AssertionError("Repeated an archived ship");

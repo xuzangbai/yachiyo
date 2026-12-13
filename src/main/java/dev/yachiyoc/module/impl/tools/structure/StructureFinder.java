@@ -25,10 +25,11 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 public final class StructureFinder extends Module {
     public static final String ID = "structure_finder";
+    public static final int MIN_RADIUS = 16, MAX_RADIUS = 8192;
     enum Mode { RANGE, REALTIME }
     final EnumSetting<Mode> mode = add(new EnumSetting<>(ID, "mode", Mode.class, Mode.RANGE));
     final BoolSetting loot = add(new BoolSetting(ID, "loot", false, this::lootChanged));
-    final DoubleSetting radius = add(new DoubleSetting(ID, "radius", 512, 16, 8192, 1));
+    final DoubleSetting radius = add(new DoubleSetting(ID, "radius", 512, MIN_RADIUS, MAX_RADIUS, 1));
     private final StringSetting serverSeeds = add(new StringSetting(ID, "seeds", "{}"));
     private final StringSetting selection = add(new StringSetting(ID, "structures", ""));
     private final ScheduledThreadPoolExecutor worker = new ScheduledThreadPoolExecutor(1, r -> {
@@ -227,7 +228,20 @@ public final class StructureFinder extends Module {
     public CompletableFuture<List<StructureResult>> requestNext(RegistryKey<World> dimension, BlockPos origin, Collection<String> types, int count) {
         if (count < 1) return CompletableFuture.failedFuture(new IllegalArgumentException("count < 1"));
         try {
-            return submit(Map.of(dimension, StructureFilter.of(types)), origin.toImmutable(), count);
+            return submit(Map.of(dimension, StructureFilter.of(types)), origin.toImmutable(), count, 0);
+        } catch (Exception e) { return CompletableFuture.failedFuture(e); }
+    }
+
+    /**
+     * Searches a horizontal disk without changing the screen's mode, selection or radius.
+     * Includes previously archived results so the caller can apply its own visit history.
+     * As with requestNext, the client can cancel the returned future before export.
+     */
+    public CompletableFuture<List<StructureResult>> searchRange(RegistryKey<World> dimension, BlockPos origin,
+                                                                 String type, int radius) {
+        if (radius < MIN_RADIUS || radius > MAX_RADIUS) return CompletableFuture.failedFuture(failure("radius_invalid"));
+        try {
+            return submit(Map.of(dimension, StructureFilter.of(List.of(type))), origin.toImmutable(), 0, radius);
         } catch (Exception e) { return CompletableFuture.failedFuture(e); }
     }
 
@@ -248,19 +262,20 @@ public final class StructureFinder extends Module {
         if (filters.isEmpty()) return CompletableFuture.failedFuture(failure("none_selected"));
         if ((count > 0) != (mode.get() == Mode.REALTIME))
             return CompletableFuture.failedFuture(failure("mode_mismatch"));
-        return submit(filters, origin.toImmutable(), count);
+        return submit(filters, origin.toImmutable(), count, radius.get().intValue());
     }
 
-    private CompletableFuture<List<StructureResult>> submit(Map<RegistryKey<World>, StructureFilter> filters, BlockPos origin, int count) {
+    private CompletableFuture<List<StructureResult>> submit(Map<RegistryKey<World>, StructureFilter> filters,
+                                                              BlockPos origin, int count, int blocks) {
         var mc = MinecraftClient.getInstance();
-        if (!mc.isOnThread()) return mc.submit(() -> submit(filters, origin, count)).thenCompose(f -> f);
+        if (!mc.isOnThread()) return mc.submit(() -> submit(filters, origin, count, blocks)).thenCompose(f -> f);
         try {
             if (Math.abs((long)origin.getX()) >= StructureSearch.WORLD_EDGE || Math.abs((long)origin.getZ()) >= StructureSearch.WORLD_EDGE)
                 throw failure("origin_invalid");
             if (!StructureFilter.DIMENSIONS.containsAll(filters.keySet())) throw failure("dimension_invalid");
             var src = source(mc);
             long seed = seed(mc);
-            int ticket = generation.get(), blocks = radius.get().intValue();
+            int ticket = generation.get();
             boolean calculateLoot = loot.get();
             var generators = new LinkedHashMap<RegistryKey<DimensionOptions>, JsonElement>();
             var local = mc.getServer();

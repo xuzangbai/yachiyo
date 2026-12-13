@@ -1,6 +1,8 @@
 package dev.yachiyoc.module.impl.tools.elytra;
 
 import dev.yachiyoc.module.impl.tools.elytra.RealtimeRoute.Status;
+import dev.yachiyoc.module.impl.tools.elytra.ShipRoute.Algorithm;
+import dev.yachiyoc.module.impl.tools.elytra.ShipRoute.Point;
 import dev.yachiyoc.module.impl.tools.elytra.ShipRoute.Source;
 import dev.yachiyoc.module.impl.tools.structure.StructureResult;
 import dev.yachiyoc.module.impl.tools.structure.StructureResult.Position;
@@ -75,6 +77,7 @@ public final class ShipRouteTest {
             checkStructureRoute(temp);
             checkRealtimeRoute(temp);
             checkRealtimeResume(temp);
+            checkReplanOnEnable(temp);
             checkShipQueue(temp);
             checkCollectedWaypoints(temp);
             checkDataManagement(temp);
@@ -111,92 +114,182 @@ public final class ShipRouteTest {
         System.out.println("Structure finder ship centers, deduplication, shared visits and route source reload passed");
     }
 
-    private static List<StructureResult> shipAt(ShipRoute.Point p) {
-        return List.of(new StructureResult("minecraft:the_end","minecraft:end_ship",p.x() >> 4,p.z() >> 4,
-                new Position(p.x(),p.y(),p.z()),null,false,List.of()));
+    private static List<StructureResult> ships(Point... points) {
+        return Arrays.stream(points).map(p -> new StructureResult("minecraft:the_end","minecraft:end_ship",
+                p.x() >> 4,p.z() >> 4,new Position(p.x(),p.y(),p.z()),null,false,List.of())).toList();
+    }
+
+    private static Status pollBatch(RealtimeRoute route, BlockPos pos, int radius, Algorithm method, int limit)
+            throws InterruptedException {
+        long deadline = System.nanoTime()+5_000_000_000L;
+        Status status;
+        while ((status = route.poll(pos,radius,method,limit)) == Status.WAITING) {
+            if (System.nanoTime()-deadline >= 0) throw new AssertionError("Timed out waiting for a real-time batch");
+            Thread.sleep(1);
+        }
+        return status;
     }
 
     private static void checkRealtimeRoute(Path temp) throws Exception {
-        var trip = new ExpeditionLog(temp).trip("realtime");
-        var start = new BlockPos(20,88,60);
-        var first = new ShipRoute.Point(130,94,-200);
-        var second = new ShipRoute.Point(-370,101,14);
-        var visited = new ShipRoute.Point(30,95,40);
-        var old = new ShipRoute.Point(-146,112,-85);
-        trip.visited.add(visited.column());
-        trip.recordHead(new ShipRoute.Point(-160,108,-85),Direction.EAST);
-        var delayed = new CompletableFuture<List<StructureResult>>();
-        var replies = List.of(delayed,CompletableFuture.completedFuture(shipAt(visited)),
-                CompletableFuture.completedFuture(shipAt(old)),CompletableFuture.completedFuture(shipAt(second)));
-        var calls = new ArrayList<BlockPos>();
         var archive = UUID.randomUUID();
-        var route = new RealtimeRoute(trip,() -> 2,() -> archive,origin -> {
-            calls.add(origin);
-            return replies.get(calls.size()-1);
-        });
-        if (route.poll(start) != Status.WAITING || route.poll(start.east()) != Status.WAITING
-                || !calls.equals(List.of(start)) || trip.live != null)
-            throw new AssertionError("A pending search must not block, retarget or request another ship");
-        delayed.complete(shipAt(first));
-        var arrival = new BlockPos(128,97,-203);
-        if (route.poll(start.east()) != Status.READY || route.poll(arrival) != Status.READY || calls.size()!=1
-                || !trip.live.equals(new RealtimeRoute.Leg(archive,new ShipRoute.Point(20,88,60),first,null)))
-            throw new AssertionError("Lost the search origin or requested a ship before finishing this one");
-        route.finish();
-        if (!trip.visited.contains(first.column()) || route.poll(arrival) != Status.WAITING
-                || route.poll(arrival) != Status.WAITING || route.completed()!=1 || trip.live != null)
-            throw new AssertionError("A visited stop or previously handled bow consumed the quota");
-        if (route.poll(arrival) != Status.READY || !trip.live.center().equals(second)
-                || !calls.equals(List.of(start,arrival,arrival,arrival)))
-            throw new AssertionError("The next ship must be requested from the current position");
-        route.finish();
-        if (route.poll(arrival) != Status.LIMIT || route.completed()!=2 || trip.live != null || calls.size()!=4)
-            throw new AssertionError("Searched past the last allowed ship");
+        var start = new BlockPos(0,90,0);
+        var arrival = new BlockPos(-25,90,0);
+        var visited = new Point(30,95,40);
+        var old = new Point(-146,112,-85);
+        // The same layout gives different orders under nearest-neighbor and balanced planning.
+        var first = List.of(new Point(10,90,0),new Point(-12,90,0),new Point(20,90,0),new Point(-22,90,0));
+        var second = first.stream().map(p -> new Point(p.x()-25,p.y(),p.z())).toList();
+        for (int limit : List.of(1,2)) {
+            var trip = new ExpeditionLog(temp).trip("realtime");
+            trip.visited.add(visited.column());
+            trip.recordHead(new Point(-160,108,-85),Direction.EAST);
+            var delayed = new CompletableFuture<List<StructureResult>>();
+            var calls = new ArrayList<BlockPos>();
+            var radii = new ArrayList<Integer>();
+            var route = new RealtimeRoute(trip,() -> archive,(pos,radius) -> {
+                calls.add(pos);
+                radii.add(radius);
+                if (calls.size()==1) return delayed;
+                return CompletableFuture.completedFuture(ships(first.getFirst(),second.get(0),second.get(1),
+                        second.get(2),second.get(3)));
+            });
+            if (route.poll(start,256,Algorithm.NEAREST,limit) != Status.WAITING
+                    || route.poll(arrival,512,Algorithm.BALANCED,limit) != Status.WAITING
+                    || route.calculations()!=1 || calls.size()!=1 || trip.live!=null)
+                throw new AssertionError("A pending search must count once and keep its original parameters");
+            delayed.complete(ships(visited,old,first.get(0),first.get(1),first.get(2),first.get(3),first.get(0)));
+            for (int batch=1; batch<=limit; batch++) {
+                var origin = new Point(batch==1 ? 0 : -25,90,0);
+                var expected = batch==1 ? ShipRoute.plan(origin,first,Algorithm.NEAREST)
+                        : ShipRoute.plan(origin,second,Algorithm.BALANCED);
+                for (int i=0; i<expected.size(); i++) {
+                    if (pollBatch(route,arrival,512,Algorithm.BALANCED,limit)!=Status.READY
+                            || calls.size()!=batch || route.calculations()!=batch || trip.live.next()!=i
+                            || !origin.equals(trip.live.origin()) || !expected.equals(trip.live.route())
+                            || !expected.get(i).equals(trip.live.center()))
+                        throw new AssertionError("Wrong real-time route or quota at batch " + batch + ", stop " + i);
+                    route.finish();
+                    if (!trip.visited.contains(expected.get(i).column())) throw new AssertionError("Lost visited ship");
+                }
+            }
+            if (pollBatch(route,arrival,512,Algorithm.BALANCED,limit)!=Status.LIMIT || trip.live!=null
+                    || !calls.equals(List.of(start,arrival).subList(0,limit))
+                    || !radii.equals(List.of(256,512).subList(0,limit)))
+                throw new AssertionError("Each allowed range search must run exactly once and finish all its ships");
+        }
 
+        var trip = new ExpeditionLog(temp).trip("realtime-cancel");
         var pending = new CompletableFuture<List<StructureResult>>();
-        var interrupted = new RealtimeRoute(trip,() -> 0,() -> archive,p -> pending);
-        if (interrupted.poll(start) != Status.WAITING) throw new AssertionError("Expected an outstanding search");
+        var interrupted = new RealtimeRoute(trip,() -> archive,(pos,radius) -> pending);
+        if (interrupted.poll(start,256,Algorithm.NEAREST,0)!=Status.WAITING)
+            throw new AssertionError("Expected an outstanding search");
         interrupted.cancel();
-        if (!pending.isCancelled() || trip.live != null) throw new AssertionError("Did not cancel the original request");
-        var committed = new CompletableFuture<List<StructureResult>>();
-        var closing = new RealtimeRoute(trip,() -> 0,() -> archive,p -> committed);
-        closing.poll(start);
-        committed.complete(shipAt(new ShipRoute.Point(92,98,146)));
-        if (!closing.cancel() || trip.live == null || closing.completed()!=0)
-            throw new AssertionError("Lost the result committed just before the module was disabled");
-        var changedSeed = UUID.randomUUID();
-        var corrected = new RealtimeRoute(trip,() -> 0,() -> changedSeed,p -> CompletableFuture.completedFuture(List.of()));
-        if (corrected.poll(start) != Status.EMPTY || trip.live != null)
-            throw new AssertionError("Resumed a target from the wrong world seed");
+        if (!pending.isCancelled() || trip.live!=null) throw new AssertionError("Did not cancel the original request");
     }
 
     private static void checkRealtimeResume(Path temp) throws Exception {
         var log = new ExpeditionLog(temp);
-        var manual = List.of(new ShipRoute.Point(7,95,9),new ShipRoute.Point(45,98,-22));
-        var center = new ShipRoute.Point(250,91,414);
-        var leg = new RealtimeRoute.Leg(UUID.randomUUID(),new ShipRoute.Point(30,110,80),center,ShipRoute.shipHead(center,Direction.NORTH));
-        log.trip("live-resume").live = leg;
+        var archive = UUID.randomUUID();
+        var manual = List.of(new Point(7,95,9),new Point(45,98,-22));
+        var origin = new Point(30,110,80);
+        var center = new Point(250,91,414);
+        var bow = ShipRoute.shipHead(center,Direction.NORTH);
+        var batch = List.of(new Point(70,99,113),center,new Point(270,91,502));
+        var original = log.trip("live-resume");
+        original.live = new RealtimeRoute.Batch(archive,origin,batch);
+        var before = new RealtimeRoute(original,() -> archive,(pos,radius) -> {
+            throw new AssertionError("Unexpected request while resuming");
+        });
+        before.finish();
+        original.live = original.live.withHead(bow);
+        before.cancel();
         var trip = log.replan("live-resume",manual,manual.getFirst(),false,Source.STRUCTURE_JSON);
         trip.advanceIfEmpty();
         trip.enqueue(List.of(manual.getLast()));
         trip.selectHead(manual.getFirst());
         log.save();
-        var restored = new ExpeditionLog(temp).trip("live-resume");
-        var unlimited = new RealtimeRoute(restored,() -> 0,leg::archive,p -> CompletableFuture.completedFuture(
-                p.equals(BlockPos.ORIGIN) ? List.of() : shipAt(new ShipRoute.Point(p.getX()+100,88,50))));
-        if (unlimited.poll(BlockPos.ORIGIN) != Status.READY || !leg.equals(restored.live))
-            throw new AssertionError("Reload discarded the unfinished ship or queried Finder again");
+        var reopened = new ExpeditionLog(temp);
+        var restored = reopened.trip("live-resume");
+        reopened.prepareRealtime(restored,false);
+        var unlimited = new RealtimeRoute(restored,() -> archive,(pos,radius) -> CompletableFuture.completedFuture(
+                ships(new Point(pos.getX()+100,88,50))));
+        if (pollBatch(unlimited,BlockPos.ORIGIN,512,Algorithm.NEAREST,0)!=Status.READY
+                || !batch.equals(restored.live.route()) || restored.live.next()!=1 || !bow.equals(restored.live.head())
+                || !center.equals(restored.live.center()) || unlimited.calculations()!=0)
+            throw new AssertionError("Reload discarded the unfinished batch or queried Finder again");
+        unlimited.finish();
+        if (pollBatch(unlimited,BlockPos.ORIGIN,512,Algorithm.NEAREST,0)!=Status.READY
+                || !batch.getLast().equals(restored.live.center()) || restored.live.head()!=null || unlimited.calculations()!=0)
+            throw new AssertionError("Lost the next saved stop or reused the preceding bow");
         unlimited.finish();
         for (int i=1; i<=5; i++) {
-            if (unlimited.poll(new BlockPos(i*100,90,50)) != Status.READY)
-                throw new AssertionError("Zero must allow another search after ship " + i);
+            if (pollBatch(unlimited,new BlockPos(i*100,90,50),512,Algorithm.CHRISTOFIDES,0)!=Status.READY
+                    || unlimited.calculations()!=i)
+                throw new AssertionError("Zero must allow calculation " + i);
             unlimited.finish();
         }
-        if (unlimited.poll(BlockPos.ORIGIN) != Status.EMPTY || unlimited.completed()!=6 || restored.live!=null
-                || !restored.visited.contains(center.column()) || restored.routeSource != Source.STRUCTURE_JSON
-                || !restored.route.equals(manual) || restored.next!=1 || !manual.getLast().equals(restored.activeHead))
-            throw new AssertionError("An empty result must preserve both the quota and the manual itinerary");
-        System.out.println("Real-time requests, ship quota, cancellation and manual route coexistence passed");
+        if (pollBatch(unlimited,new BlockPos(500,90,50),512,Algorithm.NEAREST,0)!=Status.EMPTY
+                || unlimited.calculations()!=6 || restored.live!=null || !restored.visited.contains(center.column())
+                || restored.routeSource!=Source.STRUCTURE_JSON || !restored.route.equals(manual) || restored.next!=1
+                || !manual.getLast().equals(restored.activeHead) || !restored.pendingHeads.contains(manual.getLast()))
+            throw new AssertionError("An already visited batch must stop without changing the manual itinerary");
+
+        var changed = new ExpeditionLog(temp).trip("live-resume");
+        var otherSeed = UUID.randomUUID();
+        var corrected = new RealtimeRoute(changed,() -> otherSeed,(pos,radius) -> CompletableFuture.completedFuture(List.of()));
+        if (pollBatch(corrected,BlockPos.ORIGIN,512,Algorithm.NEAREST,1)!=Status.EMPTY
+                || changed.live!=null || corrected.calculations()!=1)
+            throw new AssertionError("An empty search should count once and discard the previous seed's batch");
+
+        var folder = Files.createTempDirectory(temp,"legacy-live");
+        var legacy = new ExpeditionLog(folder);
+        try {
+            Files.writeString(legacy.file(),"""
+                    {"legacy":{"live":{"archive":"%s","origin":{"x":30,"y":110,"z":80},
+                    "center":{"x":250,"y":91,"z":414},"head":{"x":250,"y":87,"z":428}}}}
+                    """.formatted(archive));
+            var loaded = legacy.trip("legacy").live;
+            if (!new RealtimeRoute.Batch(archive,origin,List.of(center)).withHead(bow).equals(loaded))
+                throw new AssertionError("Old single-ship journals must resume as one-stop batches");
+        } finally { Files.deleteIfExists(legacy.file()); Files.deleteIfExists(folder); }
+        System.out.println("Real-time batches, calculation limits, cancellation, resume and manual route coexistence passed");
+    }
+
+    private static void checkReplanOnEnable(Path temp) throws Exception {
+        var archive = UUID.randomUUID();
+        var log = new ExpeditionLog(temp);
+        var trip = log.trip("replan-on-enable");
+        var visited = new Point(10000,90,10000);
+        var pending = new Point(10200,90,10000);
+        var bow = ShipRoute.shipHead(pending,Direction.EAST);
+        var local = new Point(50100,90,50000);
+        trip.plan(List.of(bow),visited,false,Source.XAERO);
+        trip.enqueue(List.of(bow));
+        trip.selectHead(visited);
+        trip.visited.add(visited.column());
+        trip.live = new RealtimeRoute.Batch(archive,visited,List.of(pending)).withHead(bow);
+        log.save();
+
+        log.prepareRealtime(trip,true);
+        var saved = new ExpeditionLog(temp).trip("replan-on-enable");
+        if (trip.live!=null || saved.live!=null || !saved.visited.equals(Set.of(visited.column()))
+                || saved.handledShip(pending) || !saved.route.equals(List.of(bow)) || !bow.equals(saved.activeHead))
+            throw new AssertionError("Replanning must discard only the saved real-time batch and its bow lock");
+
+        var far = new BlockPos(50000,100,50000);
+        var nearby = new BlockPos(11000,100,10000);
+        for (var start : List.of(far,nearby)) {
+            var route = new RealtimeRoute(trip,() -> archive,(position,radius) -> {
+                if (!position.equals(start) || radius!=2000) throw new AssertionError("Wrong search area after restart");
+                return CompletableFuture.completedFuture(start.equals(far) ? ships(local) : ships(visited,pending));
+            });
+            var expected = start.equals(far) ? local : pending;
+            if (pollBatch(route,start,2000,Algorithm.NEAREST,1)!=Status.READY || route.calculations()!=1
+                    || !trip.live.route().equals(List.of(expected)) || trip.live.head()!=null)
+                throw new AssertionError("Replanning must allow unvisited ships only from the new search");
+            log.prepareRealtime(trip,true);
+        }
+        System.out.println("Real-time replan on enable, distant restart and nearby rediscovery passed");
     }
 
     private static void checkDataManagement(Path temp) throws Exception {
@@ -245,6 +338,14 @@ public final class ShipRouteTest {
         previous.plan(List.of(first),first,true,Source.XAERO);
         previous.enqueue(List.of(second));
         previous.selectHead(first);
+        var savedBatch = new RealtimeRoute.Batch(UUID.randomUUID(),first,List.of(second));
+        previous.live = savedBatch;
+        try {
+            unavailable.prepareRealtime(previous,true);
+            throw new AssertionError("Discarding a batch in a missing directory unexpectedly succeeded");
+        } catch (java.io.IOException expected) {
+            if (previous.live!=savedBatch) throw new AssertionError("Failed save lost the real-time batch");
+        }
         try {
             unavailable.replan("manage",List.of(second),first,false,Source.STRUCTURE_JSON);
             throw new AssertionError("Replanning in a missing directory unexpectedly succeeded");

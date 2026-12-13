@@ -7,81 +7,93 @@ import net.minecraft.util.math.BlockPos;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
-import java.util.function.Function;
-import java.util.function.IntSupplier;
+import java.util.function.BiFunction;
 import java.util.function.Supplier;
 
-/** One search and one destination at a time. The quota belongs to this activation. */
+/** Finish the whole route from one range search before spending another calculation. */
 final class RealtimeRoute {
-    record Leg(UUID archive, Point origin, Point center, Point head) {
-        Leg withHead(Point bow) { return new Leg(archive,origin,center,bow); }
+    record Batch(UUID archive, Point origin, List<Point> route, int next, Point head, Point center) {
+        Batch {
+            // Older journals only have the current center and optional locked bow.
+            route = route == null ? List.of(center) : List.copyOf(route);
+            center = route.get(next);
+        }
+        Batch(UUID archive, Point origin, List<Point> route) {
+            this(archive,origin,route,0,null,null);
+        }
+        Batch withHead(Point bow) { return new Batch(archive,origin,route,next,bow,null); }
+        Batch advance() {
+            return next+1 < route.size() ? new Batch(archive,origin,route,next+1,null,null) : null;
+        }
     }
     enum Status { WAITING, READY, EMPTY, LIMIT }
 
     private final ExpeditionLog.Trip trip;
     private final Supplier<UUID> archive;
-    private final Function<BlockPos, CompletableFuture<List<StructureResult>>> find;
+    private final BiFunction<BlockPos, Integer, CompletableFuture<List<StructureResult>>> find;
     private CompletableFuture<List<StructureResult>> request;
+    private CompletableFuture<List<Point>> planning;
     private UUID requestArchive;
-    private BlockPos origin;
-    private final IntSupplier limit;
-    private int completed;
+    private Point origin;
+    private ShipRoute.Algorithm method;
+    private int radius, calculations;
 
-    RealtimeRoute(ExpeditionLog.Trip trip, IntSupplier limit, Supplier<UUID> archive,
-                  Function<BlockPos, CompletableFuture<List<StructureResult>>> find) {
+    RealtimeRoute(ExpeditionLog.Trip trip, Supplier<UUID> archive,
+                  BiFunction<BlockPos, Integer, CompletableFuture<List<StructureResult>>> find) {
         this.trip = trip;
-        this.limit = limit;
         this.archive = archive;
         this.find = find;
     }
 
-    int completed() { return completed; }
+    int calculations() { return calculations; }
+    int radius() { return radius; }
 
     // Poll only from the client tick. Finder may need that same thread to export waypoints.
-    Status poll(BlockPos position) {
-        int max = limit.getAsInt();
-        if (max > 0 && completed >= max) return Status.LIMIT;
-        if (request == null) {
+    Status poll(BlockPos position, int searchRadius, ShipRoute.Algorithm algorithm, int limit) {
+        if (request == null && planning == null) {
             requestArchive = archive.get();
-            if (trip.live != null) {
-                if (requestArchive.equals(trip.live.archive()) && !trip.handledShip(trip.live.center())) return Status.READY;
-                trip.live = null;
-            }
-            origin = position.toImmutable();
-            request = find.apply(origin);
-        }
-        if (!request.isDone()) return Status.WAITING;
-        if (!requestArchive.equals(archive.get())) {
-            request = null;
-            return Status.WAITING;
-        }
-        return accept();
-    }
+            if (trip.live != null && !requestArchive.equals(trip.live.archive())) trip.live = null;
+            while (trip.live != null && trip.handledShip(trip.live.center())) trip.live = trip.live.advance();
+            if (trip.live != null) return Status.READY;
+            if (limit > 0 && calculations >= limit) return Status.LIMIT;
 
-    private Status accept() {
-        var results = request.getNow(List.of());
-        request = null;
-        var ships = ShipRoute.fromStructures(results);
-        if (ships.isEmpty()) return Status.EMPTY;
-        Point center = ships.getFirst();
-        // A manually visited ship may be new to Finder, especially after a cache reset.
-        if (trip.handledShip(center)) return Status.WAITING;
-        trip.live = new Leg(requestArchive,new Point(origin.getX(),origin.getY(),origin.getZ()),center,null);
+            origin = new Point(position.getX(),position.getY(),position.getZ());
+            radius = searchRadius;
+            method = algorithm;
+            request = find.apply(position.toImmutable(),radius);
+            calculations++;
+        }
+        if (request != null) {
+            if (!request.isDone()) return Status.WAITING;
+            var results = request.getNow(List.of());
+            request = null;
+            if (!requestArchive.equals(archive.get())) return Status.WAITING;
+            var ships = ShipRoute.fromStructures(results);
+            // Range searches include prior results. Filter on the client thread, then
+            // hand only the snapshot to the route optimizer, never the live journal.
+            ships.removeIf(trip::handledShip);
+            if (ships.isEmpty()) return Status.EMPTY;
+            Point start = origin;
+            var selected = method;
+            planning = CompletableFuture.supplyAsync(() -> ShipRoute.plan(start,ships,selected));
+        }
+        if (!planning.isDone()) return Status.WAITING;
+        var route = planning.getNow(List.of());
+        planning = null;
+        if (!requestArchive.equals(archive.get())) return Status.WAITING;
+        trip.live = new Batch(requestArchive,origin,route);
         return Status.READY;
     }
 
     void finish() {
         trip.visited.add(trip.live.center().column());
-        trip.live = null;
-        completed++;
+        trip.live = trip.live.advance();
     }
 
-    boolean cancel() {
-        if (request == null) return false;
-        // A result committed between client ticks has already entered Finder's cache.
-        // Preserve it for resumption without starting a flight while disabled.
-        if (!request.cancel(false) && !request.isCompletedExceptionally()) return accept() == Status.READY;
+    void cancel() {
+        if (request != null) request.cancel(false);
+        if (planning != null) planning.cancel(false);
         request = null;
-        return false;
+        planning = null;
     }
 }

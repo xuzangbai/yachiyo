@@ -19,22 +19,15 @@ final class ShipOverlay {
     private Vec3d[] vertices = {};
     private Box[] legBounds = {};
 
-    void draw(MinecraftClient client, ExpeditionLog.Trip trip, RealtimeRoute.Leg live, Vec3d landing, Vec3d lock, List<Vec3d> walk,
+    void draw(MinecraftClient client, ExpeditionLog.Trip trip, RealtimeRoute.Batch live, Vec3d landing, Vec3d lock, List<Vec3d> walk,
               FlightPreview flight) {
         if (trip == null && live == null && landing == null && walk.isEmpty() && (flight == null || flight.forward.points.isEmpty())) return;
         boolean previous = render.throughWalls();
         render.throughWalls(true);
         try {
-            if (trip != null && trip.route != null && !trip.route.isEmpty()) drawRoute(client,trip);
-            if (live != null) {
-                var camera = render.cameraPos();
-                var to = center(live.center());
-                double range = Math.max(96,client.options.getViewDistance().getValue()*16.0);
-                drawLeg(center(live.origin()),to,camera,range,NEXT,2.5f);
-                if (camera.squaredDistanceTo(to) <= range*range)
-                    render.box(Box.of(to,1,1,1),0x4455E6FF,NEXT,ShapeMode.BOTH);
-                drawMarker(camera,to,Text.translatable("elytra.yachiyoc.live_marker",Math.round(camera.distanceTo(to))));
-            }
+            if (live != null) drawRoute(client,live.route(),live.origin(),live.next(),"elytra.yachiyoc.live_marker");
+            else if (trip != null && trip.route != null && !trip.route.isEmpty())
+                drawRoute(client,trip.route,trip.origin,trip.next,"elytra.yachiyoc.route_marker");
             if (landing != null) drawLanding(landing,lock);
             if (flight != null) {
                 for (int i=1;i<flight.route.size();i++)
@@ -77,12 +70,13 @@ final class ShipOverlay {
         else render.box(Box.of(from, .16, .16, .16), 0, color, ShapeMode.LINES);
     }
 
-    private void drawRoute(MinecraftClient client, ExpeditionLog.Trip trip) {
-        if (route != trip.route) {
-            route = trip.route;
+    private void drawRoute(MinecraftClient client, List<ShipRoute.Point> points, ShipRoute.Point origin,
+                           int next, String marker) {
+        if (route != points) {
+            route = points;
             vertices = new Vec3d[route.size()+1];
             legBounds = new Box[route.size()];
-            vertices[0] = trip.origin != null ? center(trip.origin) : null;
+            vertices[0] = origin != null ? center(origin) : null;
             for (int i = 0; i < route.size(); i++) {
                 vertices[i+1] = center(route.get(i));
                 if (vertices[i] != null) legBounds[i] = new Box(vertices[i],vertices[i+1]).expand(0.01);
@@ -93,12 +87,12 @@ final class ShipOverlay {
         Box visible = new Box(camera,camera).expand(range);
         for (int i = 0; i < route.size(); i++) {
             Vec3d from = vertices[i], to = vertices[i+1];
-            int color = i == trip.next ? NEXT : i < trip.next ? VISITED : ROUTE;
+            int color = i == next ? NEXT : i < next ? VISITED : ROUTE;
             if (legBounds[i] != null && visible.intersects(legBounds[i])) {
-                drawLeg(from,to,camera,range,color,i == trip.next ? 2.5f : 1.5f);
+                drawLeg(from,to,camera,range,color,i == next ? 2.5f : 1.5f);
             }
             if (visible.contains(to)) render.box(Box.of(to,1,1,1),(color & 0xFFFFFF) | 0x44000000,color,ShapeMode.BOTH);
-            if (i == trip.next) drawMarker(camera,to,Text.translatable("elytra.yachiyoc.route_marker",
+            if (i == next) drawMarker(camera,to,Text.translatable(marker,
                     i+1,route.size(),Math.round(camera.distanceTo(to))));
         }
     }

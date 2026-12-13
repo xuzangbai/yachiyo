@@ -2,6 +2,7 @@ package dev.yachiyoc.module.impl.tools.elytra;
 
 import dev.yachiyoc.config.ConfigData;
 import dev.yachiyoc.module.ModuleRegistry;
+import dev.yachiyoc.module.setting.BoolSetting;
 import dev.yachiyoc.module.setting.DoubleSetting;
 import dev.yachiyoc.module.setting.EnumSetting;
 import dev.yachiyoc.module.setting.Setting;
@@ -148,14 +149,25 @@ public final class ShipPathfinderTest {
         var settings = new HashMap<String,Setting<?>>();
         for (var setting : module.settings()) settings.put(setting.id(),setting);
         var mode = (EnumSetting<?>)settings.get("route_source");
-        var limit = (DoubleSetting)settings.get("ship_limit");
+        var limit = (DoubleSetting)settings.get("calculation_limit");
+        var radius = (DoubleSetting)settings.get("search_radius");
+        var replan = (BoolSetting)settings.get("replan_on_enable");
+        var algorithm = (EnumSetting<?>)settings.get("algorithm");
         assert mode.get() == ShipRoute.Source.XAERO && !limit.isVisible() && limit.get() == 0;
+        assert !radius.isVisible() && !replan.isVisible() && algorithm.isVisible();
         mode.cycle();
         assert mode.get() == ShipRoute.Source.STRUCTURE_JSON && settings.get("calculate").isVisible();
+        assert !radius.isVisible() && !limit.isVisible() && !replan.isVisible() && algorithm.isVisible();
         mode.cycle();
         assert mode.get() == ShipRoute.Source.REALTIME && limit.isVisible();
-        for (String name : List.of("algorithm","source","revisit","calculate"))
+        assert replan.isVisible() && !replan.get();
+        assert radius.isVisible() && radius.get() == 2048 && radius.min() == 16 && radius.max() == 8192;
+        assert algorithm.isVisible() && algorithm.get() == ShipRoute.Algorithm.BALANCED;
+        for (String name : List.of("source","revisit","calculate"))
             assert !settings.get(name).isVisible() : name;
+        radius.set(4096.0);
+        replan.toggle();
+        algorithm.cycle();
         limit.startEditing();
         limit.backspace();
         limit.typeChar('3');
@@ -164,8 +176,14 @@ public final class ShipPathfinderTest {
         registry.save(config);
         mode.reset();
         limit.reset();
+        radius.reset();
+        replan.reset();
+        assert !replan.get();
+        algorithm.reset();
         registry.load(config);
         assert mode.get() == ShipRoute.Source.REALTIME && limit.get() == 3;
+        assert replan.isVisible() && replan.get();
+        assert radius.get() == 4096 && algorithm.get() == ShipRoute.Algorithm.NEAREST;
     }
 
     private static void checkBowDetours() {

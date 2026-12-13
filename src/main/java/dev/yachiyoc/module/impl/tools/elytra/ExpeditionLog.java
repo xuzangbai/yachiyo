@@ -19,9 +19,8 @@ final class ExpeditionLog {
         List<ShipRoute.Point> route = List.of();
         ShipRoute.Point origin;
         int next;
-        // Finder caches the result as soon as it is returned. Keep the unfinished
-        // leg separately so switching modes also preserves the manual itinerary.
-        RealtimeRoute.Leg live;
+        // Switching modes must preserve both the manual itinerary and the current batch.
+        RealtimeRoute.Batch live;
         Placed placed;
         // Null identifies legacy journals that only stored the route cursor.
         Set<Long> visited;
@@ -167,6 +166,18 @@ final class ExpeditionLog {
         trip.pendingHeads.removeAll(trip.excludedHeads());
         if (!trip.pendingHeads.contains(trip.activeHead)) trip.activeHead = null;
         return trip;
+    }
+
+    // Only on enable. Dropping the batch must not mark its remaining ships as visited.
+    void prepareRealtime(Trip trip, boolean replan) throws IOException {
+        if (!replan || trip.live == null) return;
+        var previous = trip.live;
+        trip.live = null;
+        try { save(); }
+        catch (IOException | RuntimeException e) {
+            trip.live = previous;
+            throw e;
+        }
     }
 
     Trip replan(String world, List<ShipRoute.Point> points, ShipRoute.Point start, boolean revisit,
