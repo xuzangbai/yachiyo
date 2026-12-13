@@ -60,7 +60,7 @@ public final class AutoElytra extends Module {
     final DoubleSetting low = number("low",180,60,1000), high = number("high",350,100,1500);
     final DoubleSetting angle = number("angle",10,1,35), climbAngle = number("climb_angle",65,30,85);
     private final DoubleSetting rocketInterval = add(new DoubleSetting(ID,"rocket_interval",0.5,0,10,0.1));
-    private final DoubleSetting shipLandingHeight = number("landing_height",20,0,256);
+    private final DoubleSetting shipLandingHeight = number("landing_height",28,0,256);
     private final DoubleSetting supplyLandingHeight = number("supply_landing_height",35,0,256);
     final ShipStock stock = new ShipStock();
     ShipLoot loot;
