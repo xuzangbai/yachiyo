@@ -9,6 +9,7 @@ import dev.yachiyoc.module.setting.BoolSetting;
 import dev.yachiyoc.module.setting.ColorSetting;
 import dev.yachiyoc.module.setting.DoubleSetting;
 import dev.yachiyoc.module.setting.EnumSetting;
+import dev.yachiyoc.net.PacketOrderManager;
 import dev.yachiyoc.render.Render;
 import dev.yachiyoc.render.Render3DCallbacks;
 import dev.yachiyoc.render.RenderApi;
@@ -24,6 +25,8 @@ import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.network.PendingUpdateManager;
 import net.minecraft.client.network.SequencedPacketCreator;
 import net.minecraft.client.world.ClientWorld;
+import net.minecraft.entity.attribute.EntityAttributes;
+import net.minecraft.item.BlockItem;
 import net.minecraft.item.ItemStack;
 import net.minecraft.network.packet.Packet;
 import net.minecraft.network.packet.c2s.play.HandSwingC2SPacket;
@@ -47,6 +50,7 @@ public final class PacketMine extends Module {
     private static final long CONFIRM_TIMEOUT_MS = 1_250;
     private static final long LOOK_TIMEOUT_MS = 2_000;
     private static final long NANOS_PER_TICK = 50_000_000L;
+    private static final int MAX_RETRY_TICKS = 200;
     private static final long SECONDARY_PAUSE_NANOS = NANOS_PER_TICK;
     private static PacketMine instance;
     private final MinecraftClient mc = MinecraftClient.getInstance();
@@ -59,7 +63,7 @@ public final class PacketMine extends Module {
     private final BoolSetting farCancel = add(new BoolSetting(ID, "far_cancel", true));
     private final BoolSetting swing = add(new BoolSetting(ID, "swing", true));
     private final BoolSetting instantMine = add(new BoolSetting(ID, "instant_mine", false));
-    private final BoolSetting fastBypass = add(new BoolSetting(ID, "fast_bypass", true));
+    private final BoolSetting grim = add(new BoolSetting(ID, "fast_bypass", true));
     private final BoolSetting doubleBreak = add(new BoolSetting(ID, "double_break", false));
     private final BoolSetting rotate = add(new BoolSetting(ID, "rotate", false));
     private final EnumSetting<RotationChoice> rotation =
@@ -67,11 +71,11 @@ public final class PacketMine extends Module {
     private final BoolSetting renderProgress = add(new BoolSetting(ID, "render_progress", true));
     private final BoolSetting clientSwitch = add(new BoolSetting(ID, "client_switch", true));
     private final DoubleSetting range = add(new DoubleSetting(ID, "range", 6, 0, 12, 1));
-    private final DoubleSetting instantDelay = add(new DoubleSetting(ID, "instant_delay", 10, 0, 1000, 1));
+    private final DoubleSetting instantDelay = add(new DoubleSetting(ID, "instant_delay", 0, 0, 1000, 1));
     private final DoubleSetting switchTime = add(new DoubleSetting(ID, "switch_time", 100, 0, 1000, 1));
     private final DoubleSetting mineDelay = add(new DoubleSetting(ID, "mine_delay", 300, 0, 1000, 1));
     private final DoubleSetting packetDelay = add(new DoubleSetting(ID, "packet_delay", 0, 0, 1000, 1));
-    private final DoubleSetting mineDamage = add(new DoubleSetting(ID, "damage", 0.7, 0.6, 2, 0.01));
+    private final DoubleSetting mineDamage = add(new DoubleSetting(ID, "damage", 1, 0.6, 2, 0.01));
     private final DoubleSetting animationExp = add(new DoubleSetting(ID, "animation_exponent", 3, 0, 10, 0.1));
     private final EnumSetting<MineSwitchMode> autoSwitch =
             add(new EnumSetting<>(ID, "auto_switch", MineSwitchMode.class, MineSwitchMode.Silent));
@@ -102,16 +106,23 @@ public final class PacketMine extends Module {
     private float progress;
     private float secondProgress;
     private ClientWorld miningWorld;
-    private long lastTickNanos;
     private long secondTickNanos;
     private long secondFinishNanos;
     private long startNanos;
     private long attemptId;
     private float fastestDelta;
-    private boolean started, awaitingBreak;
+    private boolean started;
+    private BreakConfirmation pendingBreak;
+    private Direction startSide;
     private boolean extraCandidate;
     private boolean extraPrepared;
+    private boolean extraRejected;
+    private boolean secondaryPending, secondaryFinishing;
+    private Direction secondSide;
+    private long recoveryStartedNanos;
+    private long toolReadyNanos;
     private boolean reusableStart;
+    private BlockState confirmedRefill;
     private boolean secondToolHeld;
     private int toolSlot = -1;
     private int primaryHeldSlot = -1;
@@ -131,6 +142,7 @@ public final class PacketMine extends Module {
         instance = this;
         onlyMain.visibleWhen(usingPause::get);
         packetDelay.visibleWhen(doubleBreak::get);
+        grim.description(() -> Text.translatable(grim.translationKey() + ".description"));
         rotation.visibleWhen(rotate::get);
         preferAnchor.description(() -> Text.translatable(preferAnchor.translationKey() + ".description"));
         preferWeb.description(() -> Text.translatable(preferWeb.translationKey() + ".description"));
@@ -169,20 +181,73 @@ public final class PacketMine extends Module {
         if (hasSwitch && slot != switchedSlot) hasSwitch = false;
     }
 
+    public boolean deferPlacementRepeat() {
+        // Ignore held-key repeats against the occupied spot. Fresh clicks still work.
+        return instantMine.get() && (confirmedRefill != null || pendingBreak != null && !stateTimer.passedMs(150))
+                && mc.world == miningWorld && mc.player.getMainHandStack().getItem() instanceof BlockItem
+                && mc.crosshairTarget instanceof BlockHitResult hit && isTargetHit(hit, targetPos);
+    }
+
+    public void beforeBlockUse() {
+        if (!hasSwitch || changedClientSlot || mc.world != miningWorld) return;
+        int selected = mc.player.getInventory().getSelectedSlot();
+        if (selected == serverSlot) return;
+        // Vanilla remembers the visible slot and cannot see a silent tool switch.
+        boolean resume = started && pendingBreak == null && selected == oldSlot;
+        restoreSlot();
+        ((ClientPlayerInteractionManagerAccessor) mc.interactionManager).yachiyoc$setLastSelectedSlot(selected);
+        if (resume) primaryHeldSlot = selected;
+        toolReadyNanos = 0;
+    }
+
+    public void onActionResponse(int sequence) {
+        if (mc.world == miningWorld && pendingBreak != null) pendingBreak.acknowledge(sequence);
+    }
+
     public void onServerBlockUpdate(BlockPos pos, BlockState state) {
-        if (mc.world != miningWorld || !state.isAir()) return;
-        if (started && pos.equals(targetPos)) confirmBreak();
+        if (mc.world != miningWorld) return;
+        if (pos.equals(targetPos) && (completed || confirmedRefill != null && !started)) {
+            if (state.equals(confirmedRefill)) return;
+            // Coalesce the placement echoes. Only the regular client tick starts mining,
+            // after vanilla has applied the block, inventory and attribute updates.
+            attemptId++;
+            confirmedRefill = state.isAir() ? null : state;
+            completed = state.isAir();
+            publicProgress = completed ? 100 : 0;
+            progress = 0;
+            toolReadyNanos = 0;
+            stateTimer.reset();
+            return;
+        }
+        if (!state.isAir()) {
+            if (grim.get() && pos.equals(secondPos) && !started && !secondaryFinishing) {
+                secondaryPending = true;
+            }
+            if (started && pos.equals(targetPos)) {
+                if (confirmedRefill != null && !state.isOf(confirmedRefill.getBlock())) {
+                    // A different material at the same position needs a fresh tool and progress.
+                    selectPrimary(pos);
+                } else if (pendingBreak != null) {
+                    pendingBreak.solidUpdate();
+                } else if (grim.get() && extraPrepared) {
+                    extraRejected = true;
+                }
+            }
+            return;
+        }
+        if ((started || recoveryStartedNanos != 0) && pos.equals(targetPos)) confirmBreak();
         if (pos.equals(secondPos)) clearSecondary();
     }
 
     public boolean onStartBreakingBlock(BlockPos pos, Direction side) {
         if (mc.player.isCreative() || mc.player.isSpectator() || !PacketMineTools.canBreak(mc, pos)) return false;
         checkWorld();
-        if (pos.equals(targetPos) || pos.equals(secondPos) || awaitingBreak) return true;
-        boolean transferring = doubleBreak.get() && secondPos == null && extraPrepared && started && !mc.world.isAir(targetPos);
-        if (transferring) {
+        if (pos.equals(targetPos) || pos.equals(secondPos) || pendingBreak != null && !pendingBreak.corrected()) return true;
+        if (doubleBreak.get() && secondPos == null && started && pendingBreak == null && extraCandidate && canContinue(targetPos)) {
             secondPos = targetPos;
-            float displayedProgress = (float) MathHelper.clamp(progress / finishProgress(), 0, 1);
+            secondSide = startSide;
+            secondaryPending = !extraPrepared || extraRejected;
+            float displayedProgress = (float) MathHelper.clamp(progress / mineDamage.get(), 0, 1);
             secondProgress = Math.min(progress, displayedProgress * 0.90F);
             secondTickNanos = System.nanoTime() + SECONDARY_PAUSE_NANOS;
             extraHeldSlot = primaryHeldSlot;
@@ -190,8 +255,9 @@ public final class PacketMine extends Module {
             abortPrimary();
         }
         selectPrimary(pos);
+        startSide = side;
         selfClickPos = targetPos;
-        if (!paused() && cooldownElapsed(0)) startPrimary(side);
+        if (!secondaryPending && !paused() && cooldownElapsed()) actOnTarget(this::startPrimary);
         return true;
     }
 
@@ -204,36 +270,51 @@ public final class PacketMine extends Module {
         checkWorld();
         if (!doubleBreak.get() || secondPos != null && !canContinue(secondPos)) clearSecondary();
         if (targetPos != null) {
-            if (awaitingBreak) {
+            if (pendingBreak != null) {
                 awaitBreak();
             } else if (outOfRange(targetPos) || (!mc.world.isAir(targetPos) && !canContinue(targetPos))) {
-                abortPrimary();
-            } else if (completed) {
+                abandonUnconfirmed();
+            } else if (completed || confirmedRefill != null && !started) {
                 tryRebreak();
             } else if (mc.world.isAir(targetPos)) {
-                confirmBreak();
+                // Local prediction alone must never arm same-position mining.
+                if (!started || stateTimer.passedMs(CONFIRM_TIMEOUT_MS)) abandonUnconfirmed();
             } else {
                 advancePrimary();
             }
         }
 
         if (secondPos != null) advanceSecondary();
-        if (hasSwitch && !started && !awaitingBreak && !secondToolHeld && timer.passedMs(switchTime.get().longValue())) restoreSlot();
+        if (hasSwitch && !started && pendingBreak == null && !secondaryPending && !secondaryFinishing && !secondToolHeld && toolReadyNanos == 0
+                && timer.passedMs(switchTime.get().longValue())) restoreSlot();
     }
 
     private void checkWorld() {
         if (miningWorld != mc.world) reset();
     }
 
+    private double progressThreshold() {
+        return recoveryStartedNanos == 0 ? mineDamage.get() : 1.0;
+    }
+
     private void advancePrimary() {
         if (!started) {
-            if (!paused() && cooldownElapsed(0) && actOnTarget(this::startPrimary)) return;
+            if (secondaryPending || paused()) {
+                stateTimer.reset();
+                return;
+            }
+            if (cooldownElapsed() && actOnTarget(this::startPrimary)) return;
             if (stateTimer.passedMs(LOOK_TIMEOUT_MS)) {
                 abandonUnconfirmed();
             }
             return;
         }
 
+        if (recoveryStartedNanos != 0 && System.nanoTime() - recoveryStartedNanos >
+                MAX_RETRY_TICKS * NANOS_PER_TICK + LOOK_TIMEOUT_MS * 1_000_000L) {
+            abortPrimary();
+            return;
+        }
         int heldSlot = currentServerSlot();
         int expectedSlot = primaryHeldSlot >= 0 ? primaryHeldSlot : toolSlot;
         if (heldSlot != expectedSlot || !sameTool(mc.player.getInventory().getStack(toolSlot))) {
@@ -250,20 +331,20 @@ public final class PacketMine extends Module {
         }
 
         long now = System.nanoTime();
-        double ticks = Math.min(1.0, (now - lastTickNanos) / (double) NANOS_PER_TICK);
-        lastTickNanos = now;
         if (paused()) return;
 
-        if (extraCandidate && doubleBreak.get() && !extraPrepared && secondPos == null && progress < finishProgress()
+        if (extraCandidate && doubleBreak.get() && !extraPrepared && secondPos == null && progress < mineDamage.get()
                 && now - startNanos >= packetDelay.get().longValue() * 1_000_000L) {
-            actOnTarget(this::prepareExtra);
+            prepareExtra(startSide);
         }
 
-        double threshold = finishProgress();
+        double threshold = progressThreshold();
         if (progress < threshold) {
             float delta = PacketMineTools.breakingDelta(mc, targetPos, toolSlot);
             fastestDelta = Math.max(fastestDelta, delta);
-            progress += delta * ticks;
+            // One update per game tick. Frame jitter must not discard part of a tick.
+            // The elapsed-time guard below also covers catch-up ticks after a stall.
+            progress += delta;
             publicProgress = MathHelper.clamp((int) (progress / threshold * 100), 0, 99);
             stateTimer.reset();
             if (progress < threshold) return;
@@ -271,32 +352,32 @@ public final class PacketMine extends Module {
         double requiredTicks = Math.ceil(threshold / fastestDelta);
         if (threshold < 1) requiredTicks++;
         if (now - startNanos < requiredTicks * NANOS_PER_TICK) return;
+        if (!finishToolReady()) return;
         boolean canFinish = !finishBlocked() && actOnTarget(this::sendFinish);
         if (!canFinish && stateTimer.passedMs(LOOK_TIMEOUT_MS)) abandonUnconfirmed();
     }
 
     private void startPrimary(Direction side) {
+        secondaryFinishing = false;
         toolSlot = getTool(targetPos);
         miningTool = mc.player.getInventory().getStack(toolSlot).copy();
         fastestDelta = PacketMineTools.breakingDelta(mc, targetPos, toolSlot);
+        startSide = side;
         reusableStart = fastestDelta < 1;
-        extraCandidate = reusableStart && doubleBreak.get() && secondPos == null;
-        if (secondPos != null && reusableStart) {
+        extraCandidate = recoveryStartedNanos == 0 && reusableStart && doubleBreak.get() && secondPos == null;
+        if (!grim.get() && secondPos != null && reusableStart) {
             primaryHeldSlot = extraHeldSlot;
-        } else if (extraCandidate) {
+        } else if (!grim.get() && extraCandidate) {
             primaryHeldSlot = slowerSlot(targetPos, fastestDelta);
         }
         if (primaryHeldSlot >= 0) equipTool(primaryHeldSlot, false, true);
         else equipTool(toolSlot);
-        sendAction(PlayerActionC2SPacket.Action.START_DESTROY_BLOCK, targetPos, side);
-        if (fastBypass.get()) {
-            sendAction(PlayerActionC2SPacket.Action.START_DESTROY_BLOCK, targetPos.up(1420), side);
-        }
+        int sequence = sendAction(PlayerActionC2SPacket.Action.START_DESTROY_BLOCK, side);
         mc.player.swingHand(Hand.MAIN_HAND);
         started = true;
-        startNanos = lastTickNanos = System.nanoTime();
+        startNanos = System.nanoTime();
         stateTimer.reset();
-        if (!reusableStart) waitForConfirmation();
+        if (fastestDelta >= 1) waitForConfirmation(sequence);
         else if (packetDelay.get() == 0) prepareExtra(side);
     }
 
@@ -312,44 +393,65 @@ public final class PacketMine extends Module {
         return true;
     }
 
-    private double finishProgress() {
-        return fastBypass.get() ? mineDamage.get() : Math.max(1, mineDamage.get());
-    }
-
     private void prepareExtra(Direction side) {
         if (extraCandidate && doubleBreak.get() && secondPos == null && !extraPrepared) {
-            sendAction(PlayerActionC2SPacket.Action.STOP_DESTROY_BLOCK, targetPos, side);
+            sendAction(PlayerActionC2SPacket.Action.STOP_DESTROY_BLOCK, side);
             extraPrepared = true;
-            mineTimer.reset();
         }
     }
 
     private void sendFinish(Direction side) {
         equipTool(toolSlot, true, false);
-        sendAction(PlayerActionC2SPacket.Action.STOP_DESTROY_BLOCK, targetPos, side);
+        int sequence = sendAction(PlayerActionC2SPacket.Action.STOP_DESTROY_BLOCK, side);
         if (swing.get()) attackSwingHand();
-        waitForConfirmation();
+        waitForConfirmation(sequence);
     }
 
-    private void waitForConfirmation() {
-        awaitingBreak = true;
+    private void waitForConfirmation(int sequence) {
+        pendingBreak = new BreakConfirmation(sequence);
         stateTimer.reset();
         mineTimer.reset();
     }
 
     private void awaitBreak() {
-        if (mc.world.isAir(targetPos)) {
-            confirmBreak();
-        } else if (stateTimer.passedMs(CONFIRM_TIMEOUT_MS) || outOfRange(targetPos)) {
+        if (outOfRange(targetPos) || stateTimer.passedMs(CONFIRM_TIMEOUT_MS)) {
             abandonUnconfirmed();
+            return;
         }
+        if (mc.world.isAir(targetPos) || !pendingBreak.corrected()) return;
+        if (!canContinue(targetPos) || !grim.get() || !reusableStart || recoveryStartedNanos != 0) return;
+
+        // A rejected first dig has no confirmed progress. Start one normal attempt
+        // with the original face, even when the configured threshold is below 1.
+        if (confirmedRefill == null) {
+            selectPrimary(targetPos);
+            recoveryStartedNanos = System.nanoTime();
+            return;
+        }
+
+        // The immediate refill attempt already reset progress for this block.
+        attemptId++;
+        pendingBreak = null;
+        recoveryStartedNanos = System.nanoTime();
+        extraCandidate = extraPrepared = extraRejected = false;
+        toolSlot = getTool(targetPos);
+        miningTool = mc.player.getInventory().getStack(toolSlot).copy();
+        primaryHeldSlot = currentServerSlot();
+        toolReadyNanos = 0;
+        stateTimer.reset();
+        advancePrimary();
     }
 
     private void confirmBreak() {
-        if (instantMine.get() && started) {
+        attemptId++;
+        confirmedRefill = null;
+        toolReadyNanos = 0;
+        pendingBreak = null;
+        recoveryStartedNanos = 0;
+        progress = 0;
+        if (instantMine.get()) {
             completed = true;
             started = false;
-            awaitingBreak = false;
             publicProgress = 100;
             stateTimer.reset();
             selfClickPos = null;
@@ -365,19 +467,58 @@ public final class PacketMine extends Module {
             clearPrimary();
             return;
         }
-        if (!PacketMineTools.canBreak(mc, targetPos) || paused()
-                || !mineTimer.passedMs(instantDelay.get().longValue())
-                || !reusableStart && !cooldownElapsed(0)) return;
+        // A locally predicted placement can still roll back. Wait for the real block.
+        if (confirmedRefill == null || !confirmedRefill.equals(mc.world.getBlockState(targetPos))
+                || !canContinue(targetPos) || paused()) {
+            toolReadyNanos = 0;
+            return;
+        }
+        if (!mineTimer.passedMs(instantDelay.get().longValue())) return;
+        // A freshly placed block can arrive before the selected tool's enchantments.
+        // Keep the immediate path when the server has already synced the efficiency.
+        if (reusableStart && grim.get() && !hasMiningEfficiency(getTool(targetPos)) && !finishToolReady()) return;
+        if (toolReadyNanos != 0 && stateTimer.passedMs(LOOK_TIMEOUT_MS)) {
+            abandonUnconfirmed();
+            return;
+        }
         actOnTarget(side -> {
+            if (started || !instantMine.get() || confirmedRefill == null
+                    || !confirmedRefill.equals(mc.world.getBlockState(targetPos))) return;
             if (!reusableStart) {
                 selectPrimary(targetPos);
                 startPrimary(side);
             } else {
                 toolSlot = getTool(targetPos);
+                toolReadyNanos = 0;
+                fastestDelta = PacketMineTools.breakingDelta(mc, targetPos, toolSlot);
+                startNanos = System.nanoTime();
                 started = true;
                 sendFinish(side);
             }
         });
+    }
+
+    private boolean hasMiningEfficiency(int slot) {
+        return mc.player.getAttributeValue(EntityAttributes.MINING_EFFICIENCY)
+                >= PacketMineTools.miningEfficiency(mc.player.getInventory().getStack(slot));
+    }
+
+    // A right click can return the hand to a block between the first finish and a retry.
+    private boolean finishToolReady() {
+        if (!grim.get() || autoSwitch.get() == MineSwitchMode.None) return true;
+        int slot = getTool(targetPos);
+        if (currentServerSlot() == slot) {
+            if (toolReadyNanos == 0) return true;
+            long elapsed = System.nanoTime() - toolReadyNanos;
+            if (elapsed < 0) return false;
+            // Allow for the equipment attribute packet to arrive after the slot change.
+            return elapsed >= NANOS_PER_TICK || hasMiningEfficiency(slot);
+        }
+        equipTool(slot);
+        if (started) primaryHeldSlot = slot;
+        toolReadyNanos = System.nanoTime() + NANOS_PER_TICK;
+        stateTimer.reset();
+        return false;
     }
 
     private void advanceSecondary() {
@@ -390,8 +531,25 @@ public final class PacketMine extends Module {
         int slot = getTool(secondPos);
         double ticks = Math.min(1.0, (now - secondTickNanos) / (double) NANOS_PER_TICK);
         secondTickNanos = now;
+        if (paused()) return;
         secondProgress = Math.min(1, secondProgress + (float) (PacketMineTools.breakingDelta(mc, secondPos, slot) * ticks));
-        if (secondProgress < 1 || started || awaitingBreak || paused()) return;
+        if (secondProgress < 1 || started || pendingBreak != null || secondaryFinishing) return;
+
+        if (secondaryPending) {
+            if (secondFinishNanos == 0) secondFinishNanos = now;
+            actOnBlock(secondPos, secondSide, side -> {
+                int slow = slowerSlot(secondPos, PacketMineTools.breakingDelta(mc, secondPos, slot));
+                if (slow >= 0) equipTool(slow, false, false);
+                sendSequencedPacket(id -> new PlayerActionC2SPacket(PlayerActionC2SPacket.Action.STOP_DESTROY_BLOCK, secondPos, side, id));
+                if (swing.get()) attackSwingHand();
+                secondaryPending = false;
+                secondaryFinishing = true;
+                secondFinishNanos = 0;
+                mineTimer.reset();
+                stateTimer.reset();
+            });
+            return;
+        }
 
         if (secondFinishNanos == 0) secondFinishNanos = now;
         if (!secondToolHeld) {
@@ -400,37 +558,42 @@ public final class PacketMine extends Module {
         }
     }
 
-    private boolean cooldownElapsed(long delay) {
-        return mineTimer.passedMs(Math.max(BLOCK_BREAK_COOLDOWN_MS, mineDelay.get().longValue()) + delay);
+    private boolean cooldownElapsed() {
+        return mineTimer.passedMs(Math.max(BLOCK_BREAK_COOLDOWN_MS, mineDelay.get().longValue()));
     }
 
     private boolean actOnTarget(Consumer<Direction> action) {
-        if (!mc.player.canInteractWithBlockAt(targetPos, 0)) return false;
+        return actOnBlock(targetPos, startSide, action);
+    }
+
+    private boolean actOnBlock(BlockPos pos, Direction face, Consumer<Direction> action) {
+        if (!mc.player.canInteractWithBlockAt(pos, 0)) return false;
         RotationMode mode = miningRotation();
-        if (mode != RotationMode.NONE && RotationManager.hasPendingAttack()) return false;
+        if (mode == RotationMode.NONE) {
+            action.accept(face);
+            return true;
+        }
+        if (RotationManager.hasPendingAttack()) return false;
 
         HitResult aimed = mc.player.raycast(mc.player.getBlockInteractionRange(), 1, false);
-        if (aimed instanceof BlockHitResult hit && isTargetHit(hit)) {
+        if (aimed instanceof BlockHitResult hit && isTargetHit(hit, pos)) {
             action.accept(hit.getSide());
             return true;
         }
-        BlockHitResult hit = PacketMineTools.reachableHit(mc, targetPos);
+        BlockHitResult hit = PacketMineTools.reachableHit(mc, pos);
         if (hit == null) return false;
-        if (mode == RotationMode.NONE) {
-            action.accept(hit.getSide());
-            return true;
-        }
 
         Vec3d delta = hit.getPos().subtract(mc.player.getEyePos());
         float[] angles = RotationManager.anglesTo(delta.x, delta.y, delta.z);
         long scheduledAttempt = attemptId;
         Runnable finish = () -> {
-            if (ready() && scheduledAttempt == attemptId && mc.world == miningWorld && !awaitingBreak && !paused()
-                    && miningRotation() == mode && canContinue(targetPos) && mc.player.canInteractWithBlockAt(targetPos, 0)) {
+            if (ready() && scheduledAttempt == attemptId && mc.world == miningWorld && pendingBreak == null && !paused()
+                    && (pos.equals(targetPos) || pos.equals(secondPos) && secondaryPending)
+                    && miningRotation() == mode && canContinue(pos) && mc.player.canInteractWithBlockAt(pos, 0)) {
                 Vec3d eye = mc.player.getEyePos();
                 Vec3d end = eye.add(Vec3d.fromPolar(angles[1], angles[0]).multiply(mc.player.getBlockInteractionRange()));
                 BlockHitResult current = PacketMineTools.raycast(mc, eye, end);
-                if (isTargetHit(current)) action.accept(current.getSide());
+                if (isTargetHit(current, pos)) action.accept(current.getSide());
             }
         };
         if (mode == RotationMode.DELAY_MOVEMENT || mode == RotationMode.MOVEMENT_POST) {
@@ -444,8 +607,8 @@ public final class PacketMine extends Module {
         return rotate.get() ? RotationManager.resolve(rotation.get()) : RotationMode.NONE;
     }
 
-    private boolean isTargetHit(BlockHitResult hit) {
-        return hit.getType() == HitResult.Type.BLOCK && targetPos.equals(hit.getBlockPos());
+    private static boolean isTargetHit(BlockHitResult hit, BlockPos pos) {
+        return hit.getType() == HitResult.Type.BLOCK && pos.equals(hit.getBlockPos());
     }
 
     private boolean finishBlocked() {
@@ -462,6 +625,7 @@ public final class PacketMine extends Module {
     }
 
     private boolean paused() {
+        if (grim.get() && (PacketOrderManager.attackThisTick() || RotationManager.hasPendingAttack())) return true;
         return usingPause.get() && checkPause(onlyMain.get());
     }
 
@@ -475,11 +639,15 @@ public final class PacketMine extends Module {
         attemptId++;
         targetPos = null;
         started = false;
-        awaitingBreak = false;
+        pendingBreak = null;
         completed = false;
         extraCandidate = false;
         extraPrepared = false;
+        extraRejected = false;
+        recoveryStartedNanos = 0;
+        toolReadyNanos = 0;
         reusableStart = false;
+        confirmedRefill = null;
         publicProgress = 0;
         progress = 0;
         selfClickPos = null;
@@ -489,7 +657,7 @@ public final class PacketMine extends Module {
     }
 
     private void abortPrimary() {
-        if (started && !awaitingBreak && !extraPrepared && !mc.world.isAir(targetPos)) {
+        if (started && pendingBreak == null && !extraPrepared && !mc.world.isAir(targetPos)) {
             sendPacket(new PlayerActionC2SPacket(PlayerActionC2SPacket.Action.ABORT_DESTROY_BLOCK, targetPos, Direction.DOWN));
         }
         clearPrimary();
@@ -502,16 +670,19 @@ public final class PacketMine extends Module {
     }
 
     private void clearSecondary() {
+        if (secondaryPending) stateTimer.reset();
         if (secondToolHeld) timer.reset();
         secondPos = null;
+        secondaryPending = false;
+        secondaryFinishing = false;
         secondProgress = 0;
         extraHeldSlot = -1;
         secondFinishNanos = 0;
         secondToolHeld = false;
     }
 
-    private void sendAction(PlayerActionC2SPacket.Action action, BlockPos pos, Direction side) {
-        sendSequencedPacket(id -> new PlayerActionC2SPacket(action, pos, side, id));
+    private int sendAction(PlayerActionC2SPacket.Action action, Direction side) {
+        return sendSequencedPacket(id -> new PlayerActionC2SPacket(action, targetPos, side, id));
     }
 
     private void renderMining() {
@@ -520,7 +691,7 @@ public final class PacketMine extends Module {
         boolean throughWalls = render.throughWalls();
         render.throughWalls(true);
         try {
-            if (targetPos != null) renderAnimation(render, targetPos, completed ? 1 : progress / finishProgress(),
+            if (targetPos != null) renderAnimation(render, targetPos, completed ? 1 : progress / progressThreshold(),
                     sideStartColor.argb(), sideEndColor.argb(), lineStartColor.argb(), lineEndColor.argb());
             if (secondPos != null) renderAnimation(render, secondPos, secondProgress,
                     secondSideStartColor.argb(), secondSideEndColor.argb(), secondLineStartColor.argb(), secondLineEndColor.argb());
@@ -540,7 +711,7 @@ public final class PacketMine extends Module {
 
     private void renderProgressText(RenderApi render) {
         if (targetPos != null) {
-            Text label = completed ? Text.translatable("yachiyoc.packet_mine.done") : awaitingBreak
+            Text label = completed ? Text.translatable("yachiyoc.packet_mine.done") : pendingBreak != null
                     ? Text.translatable("yachiyoc.packet_mine.confirming") : Text.literal(publicProgress + "%");
             renderLabel(render, targetPos, label, targetColor.argb());
         }
@@ -602,15 +773,15 @@ public final class PacketMine extends Module {
         }
         return slowest < fastest ? slowestSlot : -1;
     }
-    public void sendSequencedPacket(SequencedPacketCreator packetCreator) {
-        if (mc.getNetworkHandler() == null || mc.world == null) return;
+    private int sendSequencedPacket(SequencedPacketCreator packetCreator) {
         try (PendingUpdateManager pendingUpdateManager = ((ClientWorldAccessor) mc.world).yachiyoc$getPendingUpdateManager().incrementSequence()) {
             int i = pendingUpdateManager.getSequence();
             mc.getNetworkHandler().sendPacket(packetCreator.predict(i));
+            return i;
         }
     }
     public boolean checkPause(boolean onlyMain) {
-        return mc.options.useKey.isPressed() && (!onlyMain || mc.player.getActiveHand() == Hand.MAIN_HAND);
+        return mc.player.isUsingItem() && (!onlyMain || mc.player.getActiveHand() == Hand.MAIN_HAND);
     }
 
     private void equipTool(int slot) {
@@ -667,7 +838,7 @@ public final class PacketMine extends Module {
     private void attackSwingHand() {
         Hand hand = handMode.get() == HandMode.MainHand ? Hand.MAIN_HAND : Hand.OFF_HAND;
         if (attackSwing.get() != SwingMode.Packet && attackSwing.get() != SwingMode.None) {
-            mc.player.swingHand(hand);
+            mc.player.swingHand(hand, false);
         }
         if (attackSwing.get() != SwingMode.Client && attackSwing.get() != SwingMode.None) {
             sendPacket(new HandSwingC2SPacket(hand));

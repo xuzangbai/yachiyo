@@ -73,6 +73,33 @@ final class ShipStockChecks {
         checkPacking(stock);
         checkEquipment(stock);
         checkExchange(stock);
+        checkEnderPickup();
+    }
+
+    private static void checkEnderPickup() {
+        // The old trip placed one of 64. The player then put 11 away while disabled.
+        var chest = new ShipService.EnderPickup();
+        chest.beforeBreak(52,false);
+        assert !chest.received(52);
+        for (int tick=0; tick<80; tick++) assert !chest.expired(52,true,false);
+        assert chest.received(53) : "One actual receipt is enough after an inventory change";
+        chest.beforeBreak(80,false);
+        assert !chest.received(80) && chest.received(81) : "An old lower total is not a receipt";
+        chest.beforeBreak(0,true);
+        assert chest.received(0) : "Creative breaks have no drop";
+
+        var stale = new ShipService.EnderPickup();
+        assert !stale.received(64);
+        for (int tick=0; tick<80; tick++) assert !stale.expired(52,false,false);
+        for (int tick=0; tick<39; tick++) assert !stale.expired(52,true,false);
+        stale.resetWait(); // The chunk unloaded.
+        for (int tick=0; tick<39; tick++) assert !stale.expired(52,true,false);
+        assert stale.expired(52,true,false);
+
+        var dropped = new ShipService.EnderPickup();
+        for (int tick=0; tick<39; tick++) assert !dropped.expired(52,true,false);
+        for (int tick=0; tick<80; tick++) assert !dropped.expired(52,true,true);
+        assert !dropped.received(52) && dropped.received(53);
     }
 
     private static void checkPacking(ShipStock stock) {

@@ -1,7 +1,11 @@
 package dev.yachiyoc.mixin;
 
 import dev.yachiyoc.module.impl.combat.PacketMine;
+import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.client.network.ClientPlayerInteractionManager;
+import net.minecraft.util.ActionResult;
+import net.minecraft.util.Hand;
+import net.minecraft.util.hit.BlockHitResult;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Direction;
 import org.spongepowered.asm.mixin.Mixin;
@@ -11,6 +15,16 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 @Mixin(ClientPlayerInteractionManager.class)
 public abstract class ClientPlayerInteractionManagerMixin {
+    @Inject(method = "interactBlock", at = @At("HEAD"))
+    private void yachiyoc$restoreHandForPlacement(ClientPlayerEntity player, Hand hand, BlockHitResult hit,
+                                                  CallbackInfoReturnable<ActionResult> cir) {
+        if (hand != Hand.MAIN_HAND) return;
+        PacketMine mine = PacketMine.active();
+        if (mine != null && !dev.yachiyoc.module.impl.tools.FakeAdmin.isLocalManager(this)) {
+            mine.beforeBlockUse();
+        }
+    }
+
     @Inject(method = "sendSequencedPacket", at = @At("HEAD"), cancellable = true)
     private void yachiyoc$localPrediction(net.minecraft.client.world.ClientWorld world,
             net.minecraft.client.network.SequencedPacketCreator factory, org.spongepowered.asm.mixin.injection.callback.CallbackInfo ci) {

@@ -136,9 +136,13 @@ final class ShipActions {
     }
 
     ItemEntity newDrop(BlockPos origin, Predicate<ItemStack> matches) {
+        return newDrop(origin,matches,32);
+    }
+
+    private ItemEntity newDrop(BlockPos origin, Predicate<ItemStack> matches,int radius) {
         ItemEntity nearest = null;
         double best = Double.MAX_VALUE;
-        for (ItemEntity drop : mc.world.getEntitiesByClass(ItemEntity.class,new Box(origin).expand(32),
+        for (ItemEntity drop : mc.world.getEntitiesByClass(ItemEntity.class,new Box(origin).expand(radius),
                 e -> e.isAlive() && e.getStack().getCount() > existingDrops.getOrDefault(e.getUuid(),0)
                         && matches.test(e.getStack()))) {
             double distance = drop.squaredDistanceTo(origin.toCenterPos());
@@ -147,10 +151,10 @@ final class ShipActions {
         return nearest;
     }
 
-    boolean pickUp(BlockPos origin, Predicate<ItemStack> matches) {
+    boolean pickUp(BlockPos origin, Predicate<ItemStack> matches,int radius) {
         if (pickupEntity == null || !pickupEntity.isAlive() || !matches.test(pickupEntity.getStack())) {
             stopPickup();
-            ItemEntity nearest = newDrop(origin,matches);
+            ItemEntity nearest = newDrop(origin,matches,radius);
             if (nearest == null) return false;
             stopWalking();
             pickupEntity = nearest;

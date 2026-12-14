@@ -40,6 +40,7 @@ final class ShipService {
     private ItemStack plannedContainer;
     int before, age, repairAge;
     boolean repairing, recovery;
+    private EnderPickup enderPickup;
     String problem;
     ShipTransfer transfer;
     int swapButton = -1;
@@ -63,12 +64,19 @@ final class ShipService {
             before = old.before();
             placedName = old.name();
             recovery = true;
+            if (kind == Kind.ENDER) enderPickup = new EnderPickup();
             change(Step.PICKUP);
         }
     }
     void change(Step s) {
         step = s; age = groundedTicks = retryAt = lostSightTicks = 0;
-        if (s == Step.BREAK) a.expectDrop(pos,this::matchesDroppedBox);
+        if (s == Step.BREAK) {
+            a.expectDrop(pos,this::matchesDroppedBox);
+            if (kind == Kind.ENDER) {
+                enderPickup = new EnderPickup();
+                enderPickup.beforeBreak(a.carried(this::matchesBox),mc.player.isCreative());
+            }
+        }
     }
     void stop(String key) { owner.fail(key); }
     boolean busy() { return window.busy(mc); }
@@ -219,8 +227,6 @@ final class ShipService {
                 placedName = kind == Kind.ENDER ? null : plannedContainer.getName().getString();
                 packed = null;
                 before = a.count(this::matchesBox);
-                owner.trip.placed = new ExpeditionLog.Placed(kind.name(),pos.getX(),pos.getY(),pos.getZ(),Registries.ITEM.getId(item).toString(),before,placedName);
-                owner.persist();
                 a.watch(pos);
                 change(Step.PLACE);
             }
@@ -231,7 +237,7 @@ final class ShipService {
                 } else a.walkInCabin(walkingTo);
             }
             case PLACE -> {
-                if (a.confirmed(this::isContainer)) {
+                if (owner.trip.placed != null && a.confirmed(this::isContainer)) {
                     siteOrigin = null;
                     triedSites.clear();
                     change(Step.OPEN);
@@ -242,13 +248,20 @@ final class ShipService {
                 if (!mc.world.isAir(pos) || !a.safeContainerSite(pos) || hit == null
                         || mc.player.getBoundingBox().expand(0.25,0,0.25).intersects(new net.minecraft.util.math.Box(pos))) {
                     if (++lostSightTicks >= 6 && a.count(this::matchesBox) >= before && a.find(this::matchesPlannedContainer) >= 0) {
-                        owner.trip.placed = null; owner.persist(); change(Step.PLAN);
+                        if (owner.trip.placed != null) { owner.trip.placed = null; owner.persist(); }
+                        change(Step.PLAN);
                     }
                     break;
                 }
                 lostSightTicks = 0;
                 // Reacquire the container and aim every tick, throttling only real interaction attempts.
                 if (!a.equipMatching(this::matchesPlannedContainer) || !a.aimed(hit.getPos())) break;
+                // Journal the first actual attempt, not a site we may never interact with.
+                if (owner.trip.placed == null) {
+                    owner.trip.placed = new ExpeditionLog.Placed(kind.name(),pos.getX(),pos.getY(),pos.getZ(),
+                            Registries.ITEM.getId(item).toString(),before,placedName);
+                    owner.persist();
+                }
                 ((ClientPlayerInteractionManagerAccessor)mc.interactionManager).yachiyoc$setLastSelectedSlot(-1);
                 a.watch(pos);
                 if (a.interact(hit)) a.sent();
@@ -280,20 +293,65 @@ final class ShipService {
                 if (hit != null && (pick < 0 || a.equip(pick))) a.mine(hit);
             }
             case PICKUP -> {
-                if (!mc.world.getChunkManager().isChunkLoaded(pos.getX()>>4,pos.getZ()>>4)) break;
+                if (!mc.world.getChunkManager().isChunkLoaded(pos.getX()>>4,pos.getZ()>>4)) {
+                    if (kind == Kind.ENDER) enderPickup.resetWait();
+                    break;
+                }
                 if (recovery && isContainer(mc.world.getBlockState(pos))) {
+                    if (kind == Kind.ENDER) enderPickup.resetWait();
                     if (a.hullHit(pos) == null) { a.walk(pos,2); break; }
                     a.stopWalking(); recovery = false; a.watch(pos); change(Step.BREAK); break;
                 }
-                if (mc.world.isAir(pos) && a.count(this::matchesBox) >= before && a.find(this::matchesContents) >= 0) {
-                    a.stopWalking(); owner.trip.placed = null; owner.persist(); recovery = false;
-                    if (problem != null) stop(problem);
-                    else change(Step.PLAN);
-                } else if (!a.pickUp(pos,this::matchesDroppedBox) && age > 15 && a.hullHit(pos) == null
+                if (kind == Kind.ENDER) {
+                    int held = a.carried(this::matchesBox);
+                    if (enderPickup.received(held)) { finishPickup(); break; }
+                    // A restart has no snapshot of pre-existing drops. Only look near the old site.
+                    boolean following = a.pickUp(pos,this::matchesDroppedBox,recovery ? 5 : 32);
+                    boolean nearby = mc.player.getBlockPos().isWithinDistance(pos,5);
+                    if (enderPickup.expired(held,nearby,following)) {
+                        if (held < before) owner.missingEnderChest(pos);
+                        finishPickup();
+                    } else if (!following && !nearby && age > 15) a.walk(pos,1);
+                } else if (mc.world.isAir(pos) && a.count(this::matchesBox) >= before && a.find(this::matchesContents) >= 0) {
+                    finishPickup();
+                } else if (!a.pickUp(pos,this::matchesDroppedBox,32) && age > 15 && a.hullHit(pos) == null
                         && !mc.player.getBlockPos().isWithinDistance(pos,3)) a.walk(pos,1);
             }
         }
         return false;
+    }
+
+    private void finishPickup() {
+        a.stopWalking();
+        owner.trip.placed = null;
+        owner.persist();
+        recovery = false;
+        enderPickup = null;
+        if (problem != null) stop(problem);
+        else change(Step.PLAN);
+    }
+
+    // A saved placement count may predate inventory changes made while disabled.
+    // Only an old, unobserved placement can expire. A confirmed break needs its own receipt.
+    static final class EnderPickup {
+        private int expected = -1, emptyTicks;
+        private boolean brokeHere;
+
+        void beforeBreak(int held,boolean creative) {
+            brokeHere = true;
+            expected = creative ? 0 : held+1;
+        }
+
+        boolean received(int held) { return expected >= 0 && held >= expected; }
+
+        void resetWait() { emptyTicks = 0; }
+
+        boolean expired(int held,boolean nearby,boolean following) {
+            if (brokeHere) return false;
+            if (following && expected < 0) expected = held+1;
+            if (!nearby || following) { resetWait(); return false; }
+            return ++emptyTicks >= 40;
+        }
     }
 
     boolean silkPick(ItemStack s) {

@@ -385,6 +385,9 @@ public final class AutoElytra extends Module {
         walker = null; a = null; world = null; phase = null; service = null; quarry = null; chests = null; loot = null;
     }
     void persist() { try { log.save(); } catch (IOException e) { throw new UncheckedIOException(e); } }
+    void missingEnderChest(BlockPos pos) {
+        Chat.info(label("ender_missing",pos.getX(),pos.getY(),pos.getZ()));
+    }
     void fail(String key,Object... args) {
         var message = label(key,args);
         if (a != null && trip != null && trip.placed != null) {

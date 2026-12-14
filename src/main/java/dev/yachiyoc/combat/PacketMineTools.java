@@ -67,11 +67,7 @@ public final class PacketMineTools {
         ItemStack tool = player.getInventory().getStack(slot);
         ItemStack held = player.getMainHandStack();
         float speed = tool.getMiningSpeedMultiplier(state);
-        if (speed > 1) {
-            var efficiency = new EntityAttributeInstance(EntityAttributes.MINING_EFFICIENCY, ignored -> {});
-            addToolModifiers(efficiency, EntityAttributes.MINING_EFFICIENCY, tool);
-            speed += (float) efficiency.getValue();
-        }
+        if (speed > 1) speed += (float) miningEfficiency(tool);
         if (StatusEffectUtil.hasHaste(player)) {
             speed *= 1 + (StatusEffectUtil.getHasteAmplifier(player) + 1) * 0.2f;
         }
@@ -90,6 +86,12 @@ public final class PacketMineTools {
         if (!player.isOnGround()) speed /= 5;
         boolean canHarvest = !state.isToolRequired() || tool.isSuitableFor(state);
         return speed / hardness / (canHarvest ? 30f : 100f);
+    }
+
+    public static double miningEfficiency(ItemStack tool) {
+        var efficiency = new EntityAttributeInstance(EntityAttributes.MINING_EFFICIENCY, ignored -> {});
+        addToolModifiers(efficiency, EntityAttributes.MINING_EFFICIENCY, tool);
+        return efficiency.getValue();
     }
 
     private static float attribute(MinecraftClient mc, RegistryEntry<EntityAttribute> type,

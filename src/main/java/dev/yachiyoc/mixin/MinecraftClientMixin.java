@@ -1,6 +1,8 @@
 package dev.yachiyoc.mixin;
 
+import com.llamalad7.mixinextras.injector.v2.WrapWithCondition;
 import dev.yachiyoc.YachiyoC;
+import dev.yachiyoc.module.impl.combat.PacketMine;
 import dev.yachiyoc.module.impl.render.HandView;
 import dev.yachiyoc.module.impl.tools.elytra.AutoElytra;
 import dev.yachiyoc.platform.MinecraftClientAccessor;
@@ -54,6 +56,14 @@ public abstract class MinecraftClientMixin implements MinecraftClientAccessor {
         HandView hand = HandView.activeBalloon();
         // A handled press also suppresses vanilla's held-button block breaking on this tick.
         if (hand != null && hand.attackBalloon((MinecraftClient) (Object) this)) cir.setReturnValue(true);
+    }
+
+    // The second invocation is vanilla's held-key repeat. Leave fresh right clicks alone.
+    @WrapWithCondition(method = "handleInputEvents", at = @At(value = "INVOKE",
+            target = "Lnet/minecraft/client/MinecraftClient;doItemUse()V", ordinal = 1))
+    private boolean yachiyoc$repeatBlockUse(MinecraftClient client) {
+        PacketMine mine = PacketMine.active();
+        return mine == null || !mine.deferPlacementRepeat();
     }
 
     @Inject(method = "handleBlockBreaking", at = @At("HEAD"), cancellable = true)

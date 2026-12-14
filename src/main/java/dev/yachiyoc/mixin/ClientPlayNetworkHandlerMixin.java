@@ -50,7 +50,9 @@ public abstract class ClientPlayNetworkHandlerMixin {
     }
 
     @Inject(method = "onPlayerActionResponse", at = @At("TAIL"))
-    private void yachiyoc$ackExpedition(PlayerActionResponseS2CPacket packet, CallbackInfo ci) {
+    private void yachiyoc$ackAction(PlayerActionResponseS2CPacket packet, CallbackInfo ci) {
+        PacketMine mine = PacketMine.active();
+        if (mine != null) mine.onActionResponse(packet.sequence());
         var e = yachiyoc$expedition();
         if (e != null) e.acknowledged(packet.sequence());
     }
