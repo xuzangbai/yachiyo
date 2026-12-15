@@ -25,6 +25,8 @@
     "HeldItemRendererMixin",
     "ItemMixin",
     "ItemModelManagerMixin",
+    "AutoEatMixin",
+    "KeyBindingAccessor",
     "LancingMixin",
     "LivingEntityHandSwingMixin",
     "LocalPlayPacketMixin",

@@ -146,7 +146,25 @@ tasks.register('autoFillTest', JavaExec) {
     workingDir = layout.buildDirectory.get().asFile
 }
 
+['autoEatTest': 'dev.yachiyoc.module.impl.player.AutoEatTest',
+ 'baritonePauseTest': 'dev.yachiyoc.platform.BaritonePauseTest'].each { taskName, testClass ->
+    tasks.register(taskName, JavaExec) {
+        dependsOn testClasses
+        classpath = sourceSets.test.runtimeClasspath
+        mainClass = testClass
+        enableAssertions = true
+        systemProperty 'fabric.development', 'true'
+        systemProperty 'fabric.classPathGroups', sourceSets.main.output.files.join(File.pathSeparator)
+        def fixtureDir = layout.buildDirectory.dir('food-fixture').get().asFile
+        workingDir fixtureDir
+        doFirst { fixtureDir.mkdirs() }
+    }
+}
+
 tasks.named('test', Test) {
+    exclude 'dev/yachiyoc/module/impl/player/AutoEatTest.class'
+    exclude 'dev/yachiyoc/item/FoodChecks.class'
+    exclude 'dev/yachiyoc/platform/BaritonePauseTest.class'
     exclude 'dev/yachiyoc/combat/AuraTargetTest.class'
     exclude 'dev/yachiyoc/module/impl/combat/BreakConfirmationTest.class'
     exclude 'dev/yachiyoc/module/impl/tools/elytra/ShipPathfinderTest.class'
@@ -205,6 +223,7 @@ tasks.register('shipPathfinderTest', JavaExec) {
 }
 
 tasks.named('check') {
+    dependsOn tasks.named('autoEatTest'), tasks.named('baritonePauseTest')
     dependsOn tasks.named('breakConfirmationTest')
     dependsOn tasks.named('auraTargetTest')
     dependsOn tasks.named('shipPathfinderTest')

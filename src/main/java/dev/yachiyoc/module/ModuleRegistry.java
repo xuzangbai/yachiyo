@@ -9,6 +9,7 @@ import dev.yachiyoc.module.impl.combat.Aura;
 import dev.yachiyoc.module.impl.combat.PacketMine;
 import dev.yachiyoc.module.impl.misc.Example;
 import dev.yachiyoc.module.impl.misc.ViaFix;
+import dev.yachiyoc.module.impl.player.AutoEat;
 import dev.yachiyoc.module.impl.render.HandView;
 import dev.yachiyoc.module.impl.render.NameTags;
 import dev.yachiyoc.module.impl.render.RenderFeatures;
@@ -40,6 +41,7 @@ public final class ModuleRegistry {
         register(new Aura());
         register(new PacketMine());
         register(new StubModule("sprint", ModuleCategory.MOVEMENT));
+        register(new AutoEat());
         register(new StubModule("autotool", ModuleCategory.PLAYER));
         register(new StubModule("scaffold", ModuleCategory.WORLD));
         register(new NameTags());
