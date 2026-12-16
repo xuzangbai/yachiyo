@@ -31,7 +31,8 @@ public final class ShipStock {
             supplyName = new StringSetting(ID,"supply_name","补给盒"),
             miscName = new StringSetting(ID,"misc_name","杂物盒");
     public final BoolSetting chests = new BoolSetting(ID,"chests",true),
-            heads = new BoolSetting(ID,"heads",false);
+            heads = new BoolSetting(ID,"heads",false),
+            verifyContents = new BoolSetting(ID,"verify_contents",false);
     public final RegistryListSetting loot = new RegistryListSetting(ID,"loot",RegistryKind.ITEM,List.of("minecraft:diamond"));
     public final RegistryListSetting blocks = new RegistryListSetting(ID,"support_blocks",RegistryKind.ITEM,List.of(
             "minecraft:end_stone","minecraft:cobblestone","minecraft:netherrack","minecraft:dirt",
@@ -40,7 +41,7 @@ public final class ShipStock {
 
     final List<Setting<?>> settings = List.of(minRocket,takeRocket,minFood,takeFood,minTotem,takeTotem,
             minXp,takeXp,minDur,minBlocks,mineBlocks,blocks,
-            chests,loot,heads,headRoute,threshold,supplyName,cargoName,miscName);
+            chests,loot,heads,headRoute,threshold,supplyName,cargoName,miscName,verifyContents);
 
     record Supply(Predicate<ItemStack> matches, DoubleSetting minimum, DoubleSetting amount) {}
     private final Supply bottles = new Supply(s -> s.isOf(Items.EXPERIENCE_BOTTLE),minXp,takeXp);

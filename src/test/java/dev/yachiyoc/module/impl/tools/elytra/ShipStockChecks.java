@@ -1,21 +1,28 @@
 package dev.yachiyoc.module.impl.tools.elytra;
 
+import dev.yachiyoc.command.CommandManager;
 import net.minecraft.component.DataComponentTypes;
 import net.minecraft.component.type.ContainerComponent;
+import net.minecraft.component.type.FireworksComponent;
+import net.minecraft.component.type.NbtComponent;
 import net.minecraft.entity.EntityEquipment;
 import net.minecraft.entity.player.PlayerInventory;
 import net.minecraft.inventory.SimpleInventory;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
+import net.minecraft.nbt.NbtCompound;
+import net.minecraft.nbt.NbtOps;
 import net.minecraft.screen.GenericContainerScreenHandler;
 import net.minecraft.screen.ScreenHandler;
 import net.minecraft.screen.ShulkerBoxScreenHandler;
 import net.minecraft.text.Text;
 import net.minecraft.util.BlockRotation;
+import net.minecraft.util.collection.DefaultedList;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Direction;
 
 import java.util.Collections;
+import java.util.List;
 import java.util.Set;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
@@ -73,7 +80,172 @@ final class ShipStockChecks {
         checkPacking(stock);
         checkEquipment(stock);
         checkExchange(stock);
+        checkBoxContents();
+        checkCargoViaTags();
+        checkSupplyViaTags();
+        checkMiscViaTags();
+        checkBoxDiagnostics();
         checkEnderPickup();
+    }
+
+    private static void checkBoxContents() {
+        var stock = new ShipStock();
+        var packed = DefaultedList.ofSize(27,ItemStack.EMPTY);
+        packed.set(0,new ItemStack(Items.ELYTRA));
+        var box = named("鞘翅盒子");
+        box.remove(DataComponentTypes.CONTAINER);
+        assert !stock.verifyContents.get() && ShipService.matchesContents(stock,box,packed);
+
+        var draft = new ShipStock();
+        draft.verifyContents.toggle();
+        stock.copyFrom(draft);
+        assert stock.verifyContents.get() && !ShipService.matchesContents(stock,box,packed);
+        assert ShipService.matchesContents(stock,box,null) : "A resumed trip has no snapshot";
+        box.set(DataComponentTypes.CONTAINER,ContainerComponent.fromStacks(packed));
+        assert ShipService.matchesContents(stock,box,packed) : "A later inventory update can confirm the box";
+        Collections.swap(packed,0,1);
+        assert !ShipService.matchesContents(stock,box,packed) : "Strict mode checks slot positions";
+        stock.verifyContents.reset();
+        assert ShipService.matchesContents(stock,box,packed);
+    }
+
+    private static NbtComponent viaTags(int id,String component,int hash) {
+        var hashes = new NbtCompound();
+        hashes.putString("backup_tag","VB|Protocol1_21_5To1_21_4");
+        hashes.putInt("id",id);
+        hashes.putIntArray("removed",new int[0]);
+        if (component != null) hashes.putInt(component,hash);
+        var data = new NbtCompound();
+        data.putBoolean("VV|custom_data",true);
+        data.put("VV|original_hashes",hashes);
+        return NbtComponent.of(data);
+    }
+
+    private static void checkCargoViaTags() {
+        var stock = new ShipStock();
+        stock.verifyContents.set(true);
+        var packed = DefaultedList.ofSize(27,ItemStack.EMPTY);
+        var after = DefaultedList.ofSize(27,ItemStack.EMPTY);
+        for (int i=0;i<4;i++) {
+            var wing = new ItemStack(Items.ELYTRA);
+            wing.set(DataComponentTypes.CUSTOM_DATA,viaTags(809,i==0 ? "3" : null,-1726626450));
+            packed.set(i,wing);
+            after.set(i,new ItemStack(Items.ELYTRA));
+        }
+        var box = named("鞘翅盒子");
+        box.set(DataComponentTypes.CONTAINER,ContainerComponent.fromStacks(after));
+        assert ShipService.matchesContents(stock,box,packed);
+        assert ShipService.sameContents(after,packed) : "Via tags can occur on either side";
+        var raw = ShipBoxDebug.differences(packed,after,NbtOps.INSTANCE);
+        assert raw.stream().filter(s -> s.contains("VV|custom_data") && s.contains("VV|original_hashes")).count() == 4 : raw;
+
+        var wing = after.get(0);
+        wing.setDamage(1);
+        assert !ShipService.sameContents(packed,after);
+        wing.setDamage(0);
+        wing.set(DataComponentTypes.CUSTOM_NAME,Text.literal("Other"));
+        assert !ShipService.sameContents(packed,after);
+        wing.remove(DataComponentTypes.CUSTOM_NAME);
+        after.set(0,ItemStack.EMPTY);
+        assert !ShipService.sameContents(packed,after);
+        after.set(0,wing);
+        NbtComponent.set(DataComponentTypes.CUSTOM_DATA,packed.get(0),tag -> tag.putInt("owner",1));
+        assert !ShipService.sameContents(packed,after) : "Preserve other custom data";
+        NbtComponent.set(DataComponentTypes.CUSTOM_DATA,wing,tag -> tag.putInt("owner",1));
+        assert ShipService.sameContents(packed,after);
+        NbtComponent.set(DataComponentTypes.CUSTOM_DATA,wing,tag -> tag.putInt("VV|other",1));
+        assert !ShipService.sameContents(packed,after) : "Only the two known keys are ignored";
+    }
+
+    private static void checkSupplyViaTags() {
+        var stock = new ShipStock();
+        stock.verifyContents.set(true);
+        var packed = DefaultedList.ofSize(27,ItemStack.EMPTY);
+        var after = DefaultedList.ofSize(27,ItemStack.EMPTY);
+        var tags = viaTags(1174,"60",1830370249);
+        for (int i=2;i<27;i++) {
+            var rockets = new ItemStack(Items.FIREWORK_ROCKET,64);
+            rockets.set(DataComponentTypes.FIREWORKS,new FireworksComponent(1,List.of()));
+            after.set(i,rockets.copy());
+            rockets.set(DataComponentTypes.CUSTOM_DATA,tags);
+            packed.set(i,rockets);
+        }
+        var box = named("补给盒");
+        box.set(DataComponentTypes.CONTAINER,ContainerComponent.fromStacks(after));
+        assert ShipService.classify(stock,box) == SUPPLY;
+        assert ShipService.matchesContents(stock,box,packed) : "25 stacks differing only in Via tags";
+        assert !ItemStack.stacksEqual(packed,after) : "Comparison must preserve the original tags";
+        var last = after.get(26);
+        last.decrement(1);
+        assert !ShipService.sameContents(packed,after) : "Missing rocket";
+        last.increment(1);
+        last.set(DataComponentTypes.FIREWORKS,new FireworksComponent(2,List.of()));
+        assert !ShipService.sameContents(packed,after) : "Flight duration changed";
+        last.set(DataComponentTypes.FIREWORKS,new FireworksComponent(1,List.of()));
+        assert ShipService.sameContents(packed,after);
+        NbtComponent.set(DataComponentTypes.CUSTOM_DATA,last,tag -> tag.putInt("owner",1));
+        assert !ShipService.sameContents(packed,after) : "Other custom data still matters";
+        box.set(DataComponentTypes.CONTAINER,ContainerComponent.fromStacks(after));
+        assert !ShipService.matchesContents(stock,box,packed);
+        stock.verifyContents.set(false);
+        assert ShipService.matchesContents(stock,box,packed);
+    }
+
+    private static void checkMiscViaTags() {
+        var stock = new ShipStock();
+        var packed = DefaultedList.ofSize(27,ItemStack.EMPTY);
+        var after = DefaultedList.ofSize(27,ItemStack.EMPTY);
+        var gems = new ItemStack(Items.DIAMOND,3);
+        after.set(0,gems.copy());
+        NbtComponent.set(DataComponentTypes.CUSTOM_DATA,gems,tag -> tag.putBoolean("VV|custom_data",true));
+        packed.set(0,gems);
+        var box = named("杂物盒");
+        box.set(DataComponentTypes.CONTAINER,ContainerComponent.fromStacks(after));
+        assert ShipService.classify(stock,box) == MISC;
+        stock.verifyContents.set(true);
+        assert ShipService.matchesContents(stock,box,packed);
+        Collections.swap(after,0,1);
+        box.set(DataComponentTypes.CONTAINER,ContainerComponent.fromStacks(after));
+        assert !ShipService.matchesContents(stock,box,packed) : "Moved loot";
+        stock.verifyContents.reset();
+        assert ShipService.matchesContents(stock,box,packed);
+    }
+
+    private static void checkBoxDiagnostics() {
+        assert new CommandManager().suggestionsFor("debug",0).contains("auto_elytra");
+        var before = DefaultedList.ofSize(27,ItemStack.EMPTY);
+        before.set(0,new ItemStack(Items.ELYTRA));
+        before.set(1,new ItemStack(Items.DIAMOND,3));
+        var old = named("Wings");
+        old.set(DataComponentTypes.CONTAINER,ContainerComponent.fromStacks(before));
+        var after = ShipService.boxContents(old);
+        assert ShipBoxDebug.differences(before,after,NbtOps.INSTANCE).isEmpty();
+        after.get(0).setDamage(1);
+        after.get(1).decrement(1);
+        after.set(26,new ItemStack(Items.BREAD));
+        for (var item : List.of(before.get(0),after.get(0))) {
+            var tag = new NbtCompound();
+            var nested = new NbtCompound();
+            nested.putInt("test",item.getDamage()+3);
+            tag.put("server",nested);
+            item.set(DataComponentTypes.CUSTOM_DATA,NbtComponent.of(tag));
+        }
+        after.get(0).set(DataComponentTypes.CUSTOM_NAME,Text.literal("A\nB"));
+        var lines = ShipBoxDebug.differences(before,after,NbtOps.INSTANCE);
+        assert lines.contains("slot=1 component=minecraft:damage before=0 after=1") : lines;
+        assert lines.contains("slot=1 component=minecraft:custom_data.server.test before=3 after=4") : lines;
+        assert lines.stream().anyMatch(s -> s.contains("component=minecraft:custom_name before=<absent>")) : lines;
+        assert lines.stream().noneMatch(s -> s.contains("\n"));
+        assert lines.contains("slot=2 before=minecraft:diamond x3 after=minecraft:diamond x2") : lines;
+        assert lines.contains("slot=27 before=empty after=minecraft:bread x1") : lines;
+        assert before.get(0).getDamage() == 0 && before.get(1).getCount() == 3;
+        var returned = named("Wings");
+        returned.set(DataComponentTypes.CONTAINER,ContainerComponent.fromStacks(after));
+        var existing = List.of(old,old.copy());
+        var inventory = List.of(old.copy(),ItemStack.EMPTY,old.copy());
+        assert ShipBoxDebug.addedSlot(existing,inventory,old.getItem(),"Wings") == -1;
+        assert ShipBoxDebug.addedSlot(existing,List.of(old,old.copy(),returned),old.getItem(),"Wings") == 2;
+        assert ShipBoxDebug.addedSlot(existing,List.of(returned,old,old.copy()),old.getItem(),"Wings") == 0;
     }
 
     private static void checkEnderPickup() {

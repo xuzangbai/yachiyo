@@ -1,5 +1,6 @@
 package dev.yachiyoc.mixin;
 
+import dev.yachiyoc.module.impl.tools.printer.SchematicPrinter;
 import dev.yachiyoc.rotation.RotationManager;
 import net.minecraft.client.network.ClientPlayerEntity;
 import org.spongepowered.asm.mixin.Mixin;
@@ -22,7 +23,9 @@ public abstract class ClientPlayerEntityMixin {
     }
     @Inject(method = "sendMovementPackets", at = @At("HEAD"))
     private void yachiyoc$beforeMovementPacket(CallbackInfo ci) {
-        RotationManager.beforeMovementPacket((ClientPlayerEntity) (Object) this);
+        var player = (ClientPlayerEntity) (Object) this;
+        SchematicPrinter.beforeMovement(player);
+        RotationManager.beforeMovementPacket(player);
     }
 
     @Inject(method = "sendMovementPackets", at = @At("RETURN"))

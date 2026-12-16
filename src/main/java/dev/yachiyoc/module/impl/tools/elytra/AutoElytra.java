@@ -136,6 +136,7 @@ public final class AutoElytra extends Module {
         stock.loot.visibleWhen(stock.chests::get);
         stock.blocks.visibleWhen(() -> false); // The stock editor filters out unsafe scaffolding.
         stock.threshold.description(() -> label("batch_hint"));
+        stock.verifyContents.description(() -> label("verify_contents_hint"));
         group("elytra_data",
                 add(new ButtonSetting(ID,"open_data",this::openData,() -> label("open"))),
                 add(new ButtonSetting(ID,"data_summary",this::showData,() -> label("view"))),
@@ -434,6 +435,7 @@ public final class AutoElytra extends Module {
             flightPreview.clear();
             a.minedThisTick = false;
             a.updateRocketBoost();
+            service.checkLatePickup();
             if (!mc.player.hasStatusEffect(StatusEffects.LEVITATION)) checkDisplacement();
             if (recoverLanding()) return;
             if (phase == Phase.CHESTS && chests.busy()) return;

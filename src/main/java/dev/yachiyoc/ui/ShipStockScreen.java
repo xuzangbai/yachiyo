@@ -39,7 +39,7 @@ public final class ShipStockScreen extends Screen {
             Items.TOTEM_OF_UNDYING.getDefaultStack(),Items.EXPERIENCE_BOTTLE.getDefaultStack(),Items.ELYTRA.getDefaultStack(),
             Items.LIGHT_BLUE_SHULKER_BOX.getDefaultStack(),Items.PURPLE_SHULKER_BOX.getDefaultStack(),
             Items.PINK_SHULKER_BOX.getDefaultStack(),Items.DIAMOND.getDefaultStack(),Items.DRAGON_HEAD.getDefaultStack(),
-            Items.CHEST.getDefaultStack(),Items.END_STONE.getDefaultStack()};
+            Items.CHEST.getDefaultStack(),Items.END_STONE.getDefaultStack(),Items.SHULKER_BOX.getDefaultStack()};
     private final DoubleSetting[] supplies = {draft.minRocket,draft.minFood,draft.minTotem,draft.minXp,draft.minDur};
     private final DoubleSetting[] amounts = {draft.takeRocket,draft.takeFood,draft.takeTotem,draft.takeXp};
     private final StringSetting[] names = {draft.supplyName,draft.cargoName,draft.miscName};
@@ -79,7 +79,7 @@ public final class ShipStockScreen extends Screen {
         top = (height-h)/2;
         bottom = top+h;
         body = top+(page == Page.SUPPLIES ? 73 : 61);
-        row = (bottom-body-33)/5;
+        row = (bottom-body-33)/(page == Page.BOXES ? 6 : 5);
         col = (right-left-8)/2;
         listTop = body+(page == Page.BLOCKS ? 77 : 50);
         visibleRows = Math.max(1,(bottom-36-listTop)/ITEM_HEIGHT);
@@ -313,6 +313,10 @@ public final class ShipStockScreen extends Screen {
             button(ctx,right-col+6,cy-9,col-12,Text.literal(draft.headRoute.displayValue()),false);
             if (over(right-col,cy-11,col,22)) hint = draft.headRoute.label();
         } else Text2D.drawCentered(ctx,tr("off"),right-col/2f,cy-4,Theme.TEXT_MUTED,false);
+        Text detail = live.verifyContents.description();
+        card(ctx,5,icons[12],draft.verifyContents.label(),detail,right-left-80,false);
+        toggle(ctx,right-35,center(5),draft.verifyContents.get());
+        if (over(left,body+5*row,right-left,row-3)) hint = detail;
     }
 
     private void toggle(DrawContext ctx,int x,int cy,boolean on) {
@@ -412,6 +416,7 @@ public final class ShipStockScreen extends Screen {
             case BOXES -> {
                 for (var s : names) s.reset();
                 draft.threshold.reset(); draft.heads.reset(); draft.headRoute.reset();
+                draft.verifyContents.reset();
             }
         }
         go(page);
@@ -457,6 +462,10 @@ public final class ShipStockScreen extends Screen {
             return true;
         }
         if (page == Page.CHESTS || page == Page.BLOCKS) return clickCatalog();
+        if (page == Page.BOXES && over(left,body+5*row,right-left,row-3)) {
+            draft.verifyContents.toggle();
+            return true;
+        }
         for (int i=0;i<5;i++) {
             int cy = center(i);
             if (!over(left,cy-10,right-left,21)) continue;

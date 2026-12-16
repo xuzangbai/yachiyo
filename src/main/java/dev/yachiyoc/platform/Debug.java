@@ -35,7 +35,7 @@ public final class Debug {
     /** 当前开着的功能。 */
     private static final Set<String> ENABLED = new LinkedHashSet<>();
     /** 见过 / 登记过的功能名，给补全和提示用。 */
-    private static final Set<String> KNOWN = new LinkedHashSet<>(List.of("aura", "ghosthand"));
+    private static final Set<String> KNOWN = new LinkedHashSet<>(List.of("aura", "ghosthand", "auto_elytra"));
     /** 限流用的时间戳。 */
     private static final Map<String, Long> LAST = new HashMap<>();
 

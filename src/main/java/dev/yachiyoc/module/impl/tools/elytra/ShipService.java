@@ -1,9 +1,11 @@
 package dev.yachiyoc.module.impl.tools.elytra;
 
 import dev.yachiyoc.mixin.ClientPlayerInteractionManagerAccessor;
+import dev.yachiyoc.platform.Debug;
 import net.minecraft.block.*;
 import net.minecraft.component.DataComponentTypes;
 import net.minecraft.component.type.ContainerComponent;
+import net.minecraft.component.type.NbtComponent;
 import net.minecraft.enchantment.Enchantments;
 import net.minecraft.entity.EquipmentSlot;
 import net.minecraft.item.*;
@@ -14,6 +16,7 @@ import net.minecraft.screen.slot.SlotActionType;
 import net.minecraft.util.collection.DefaultedList;
 import net.minecraft.util.math.BlockPos;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 import java.util.function.Predicate;
 
@@ -41,6 +44,7 @@ final class ShipService {
     int before, age, repairAge;
     boolean repairing, recovery;
     private EnderPickup enderPickup;
+    private ShipBoxDebug boxDebug;
     String problem;
     ShipTransfer transfer;
     int swapButton = -1;
@@ -75,7 +79,7 @@ final class ShipService {
             if (kind == Kind.ENDER) {
                 enderPickup = new EnderPickup();
                 enderPickup.beforeBreak(a.carried(this::matchesBox),mc.player.isCreative());
-            }
+            } else if (Debug.enabled("auto_elytra")) boxDebug = new ShipBoxDebug(this,true);
         }
     }
     void stop(String key) { owner.fail(key); }
@@ -176,7 +180,13 @@ final class ShipService {
     }
     boolean tick() {
         age++;
-        if (age > 600 && step != Step.PLAN) { stop("operation_timeout"); return false; }
+        if (age > 600 && step != Step.PLAN) {
+            if (Debug.enabled("auto_elytra") && pos != null && item != null)
+                Debug.log("auto_elytra","BoxCheck timeout step=%s kind=%s loaded=%s air=%s held=%d expected=%d verify=%s",
+                        step,kind,mc.world.getChunkManager().isChunkLoaded(pos.getX()>>4,pos.getZ()>>4),
+                        mc.world.isAir(pos),a.count(this::matchesBox),before,stock.verifyContents.get());
+            stop("operation_timeout"); return false;
+        }
         if (returnToContainer) {
             if (!mc.player.canInteractWithBlockAt(pos,0) || isContainer(mc.world.getBlockState(pos)) && a.hullHit(pos) == null) {
                 a.walk(pos,1); return false;
@@ -226,6 +236,7 @@ final class ShipService {
                 }
                 placedName = kind == Kind.ENDER ? null : plannedContainer.getName().getString();
                 packed = null;
+                boxDebug = null;
                 before = a.count(this::matchesBox);
                 a.watch(pos);
                 change(Step.PLACE);
@@ -312,13 +323,28 @@ final class ShipService {
                         if (held < before) owner.missingEnderChest(pos);
                         finishPickup();
                     } else if (!following && !nearby && age > 15) a.walk(pos,1);
-                } else if (mc.world.isAir(pos) && a.count(this::matchesBox) >= before && a.find(this::matchesContents) >= 0) {
+                } else if (receivedShulker()) {
                     finishPickup();
                 } else if (!a.pickUp(pos,this::matchesDroppedBox,32) && age > 15 && a.hullHit(pos) == null
                         && !mc.player.getBlockPos().isWithinDistance(pos,3)) a.walk(pos,1);
             }
         }
         return false;
+    }
+
+    private boolean receivedShulker() {
+        boolean air = mc.world.isAir(pos);
+        int held = a.count(this::matchesBox);
+        boolean accepted = air && held >= before && a.find(s -> matchesBox(s) && matchesContents(stock,s,packed)) >= 0;
+        if (Debug.enabled("auto_elytra")) {
+            if (boxDebug == null) boxDebug = new ShipBoxDebug(this,false);
+            boxDebug.observe(this,accepted,held,air,stock.verifyContents.get());
+        }
+        return accepted;
+    }
+
+    void checkLatePickup() {
+        if (boxDebug != null) boxDebug.followUp(this);
     }
 
     private void finishPickup() {
@@ -365,16 +391,44 @@ final class ShipService {
         return s.isOf(item) && (placedName == null || placedName.equals(s.getName().getString()));
     }
     private boolean matchesDroppedBox(ItemStack s) {
-        // Equipment sent for a ground item can omit the container or name. Its inventory receipt is checked in full.
+        // Ground items may lack a name. Always check the name again in the player's inventory.
         return s.isOf(item) && (placedName == null || !s.contains(DataComponentTypes.CUSTOM_NAME)
                 || placedName.equals(s.getName().getString()));
     }
-    private boolean matchesContents(ItemStack s) {
-        if (!matchesBox(s)) return false;
-        if (packed == null) return true;
+    static boolean matchesContents(ShipStock stock,ItemStack s,List<ItemStack> packed) {
+        // Some servers omit box contents in inventory updates. Resumed trips have no snapshot.
+        if (!stock.verifyContents.get() || packed == null) return true;
+        return sameContents(packed,boxContents(s));
+    }
+
+    static boolean sameContents(List<ItemStack> packed,List<ItemStack> actual) {
+        if (packed.size() != actual.size()) return false;
+        for (int i=0;i<packed.size();i++) {
+            var a = packed.get(i);
+            var b = actual.get(i);
+            if (ItemStack.areEqual(a,b)) continue;
+            if (!ItemStack.areEqual(withoutViaTags(a),withoutViaTags(b))) return false;
+        }
+        return true;
+    }
+
+    // Via can add bookkeeping to open-window stacks but omit it on nested items.
+    // Keep the original stacks intact for inventory operations and raw diagnostics.
+    private static ItemStack withoutViaTags(ItemStack stack) {
+        var custom = stack.get(DataComponentTypes.CUSTOM_DATA);
+        if (custom == null) return stack;
+        var data = custom.copyNbt();
+        if (!data.contains("VV|original_hashes") && !data.contains("VV|custom_data")) return stack;
+        data.remove("VV|original_hashes");
+        data.remove("VV|custom_data");
+        var copy = stack.copy();
+        NbtComponent.set(DataComponentTypes.CUSTOM_DATA,copy,data);
+        return copy;
+    }
+    static DefaultedList<ItemStack> boxContents(ItemStack s) {
         var actual = DefaultedList.ofSize(27, ItemStack.EMPTY);
         s.getOrDefault(DataComponentTypes.CONTAINER, ContainerComponent.DEFAULT).copyTo(actual);
-        return ItemStack.stacksEqual(packed, actual);
+        return actual;
     }
     private void repair() {
         var wing = mc.player.getEquippedStack(EquipmentSlot.CHEST);

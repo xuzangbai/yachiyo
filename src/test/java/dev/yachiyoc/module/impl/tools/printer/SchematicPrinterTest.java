@@ -6,6 +6,7 @@ import dev.yachiyoc.module.ModuleRegistry;
 import dev.yachiyoc.module.impl.tools.AutoFill;
 import dev.yachiyoc.module.impl.tools.SchematicView;
 import dev.yachiyoc.module.setting.BoolSetting;
+import dev.yachiyoc.module.setting.DoubleSetting;
 import dev.yachiyoc.module.setting.Setting;
 import dev.yachiyoc.rotation.RotationChoice;
 import dev.yachiyoc.rotation.RotationManager;
@@ -39,6 +40,8 @@ public final class SchematicPrinterTest {
         PrintStateChecks.verify();
         PrintInventoryChecks.verify();
         PrintMaterialChecks.verify();
+        PrintSupportChecks.verify();
+        PrintBatchChecks.verify();
         verifySteps();
         for (var face : Direction.values()) {
             var point = PrintPlanner.sample(new Box(0, 0, 0, 1, 1, 1), face, .5, .5);
@@ -64,6 +67,17 @@ public final class SchematicPrinterTest {
         assert printer.category() == ModuleCategory.TOOLS && !printer.enabled() && !SchematicPrinter.busy();
         assert !printer.toggleFeedback();
         var settings = printer.settings().stream().collect(Collectors.toMap(Setting::id, Function.identity()));
+        var delay = (DoubleSetting) settings.get("delay");
+        var count = (DoubleSetting) settings.get("multiply");
+        assert delay.get() == 5 && delay.min() == 0 && delay.max() == 20;
+        assert count.get() == 1 && count.min() == 1 && count.max() == 6;
+        delay.set(-1.0);
+        count.set(10.0);
+        assert delay.get() == 0 && count.get() == 6;
+        count.set(0.0);
+        assert count.get() == 1;
+        count.set(3.2);
+        assert count.get() == 3;
         var rotation = settings.get("rotation");
         assert rotation.get() == RotationChoice.FOLLOW;
         var saved = RotationManager.defaultMode();
@@ -98,7 +112,10 @@ public final class SchematicPrinterTest {
         var data = new ConfigData();
         modules.save(data);
         link.reset();
+        delay.reset();
+        count.reset();
         modules.load(data);
+        assert delay.get() == 0 && count.get() == 3;
         assert link.get() && !modules.byId("auto_fill").enabled();
         var values = data.moduleSettings.get(printer.id());
         values.remove("switch_mode");

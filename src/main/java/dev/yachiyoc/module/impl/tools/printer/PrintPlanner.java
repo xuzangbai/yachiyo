@@ -24,11 +24,15 @@ import net.minecraft.util.Hand;
 import net.minecraft.util.hit.BlockHitResult;
 import net.minecraft.util.hit.HitResult;
 import net.minecraft.util.math.*;
+import net.minecraft.util.shape.VoxelShape;
 import net.minecraft.world.RaycastContext;
 import net.minecraft.world.World;
 import net.minecraft.world.attribute.EnvironmentAttributes;
 
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.function.BiFunction;
+import java.util.function.Predicate;
 
 /** Search real, visible faces. A placement is usable only when the item predicts the requested state. */
 final class PrintPlanner {
@@ -42,7 +46,14 @@ final class PrintPlanner {
 
     private static final Direction[] FACES = { Direction.UP, Direction.NORTH, Direction.SOUTH,
             Direction.WEST, Direction.EAST, Direction.DOWN };
-    private static final double[] SAMPLES = { 0.5, 0.24, 0.76 };
+    private static final int MAX_RAYS_PER_SUPPORT = 32;
+    private static final double EDGE = 1.0 / 64, FAR = 1 - EDGE;
+    private static final double[][] SAMPLES = {
+            { .5, .24 }, { .5, .76 }, { .24, .5 }, { .76, .5 },
+            { EDGE, .5 }, { FAR, .5 }, { .5, EDGE }, { .5, FAR },
+            { EDGE, EDGE }, { FAR, EDGE }, { EDGE, FAR }, { FAR, FAR },
+            { .24, .24 }, { .76, .24 }, { .24, .76 }, { .76, .76 }
+    };
     private final ClientPlayerEntity player;
     private final World world;
     private final Vec3d eye;
@@ -50,8 +61,10 @@ final class PrintPlanner {
     private final boolean autoSneak;
     private final boolean noRotation;
     private final boolean correctFacing;
+    private final Predicate<BlockPos> awaitingConfirmation;
 
-    PrintPlanner(ClientPlayerEntity player, double reach, boolean autoSneak, boolean noRotation, boolean correctFacing) {
+    PrintPlanner(ClientPlayerEntity player, double reach, boolean autoSneak, boolean noRotation, boolean correctFacing,
+                 Predicate<BlockPos> awaitingConfirmation) {
         this.player = player;
         this.world = player.getEntityWorld();
         this.eye = player.getEyePos();
@@ -59,6 +72,7 @@ final class PrintPlanner {
         this.autoSneak = autoSneak;
         this.noRotation = noRotation;
         this.correctFacing = correctFacing && !noRotation;
+        this.awaitingConfirmation = awaitingConfirmation;
     }
 
     // Check both halves before placing a multi-cell block or joining a double chest.
@@ -93,51 +107,105 @@ final class PrintPlanner {
         return PrintStates.matches(partner, second);
     }
 
+    // Cheap scan filter. Non-air targets may be clickable themselves.
+    boolean hasSupport(Target t) {
+        if (!t.before.isAir() || t.bucket() && noRotation) return true;
+        var neighbor = new BlockPos.Mutable();
+        for (Direction face : FACES)
+            if (canSupport(neighbor.set(t.pos, face.getOpposite()))) return true;
+        return false;
+    }
+
+    private boolean canSupport(BlockPos pos) {
+        return !world.getBlockState(pos).isReplaceable() && !awaitingConfirmation.test(pos);
+    }
+
+    static int cost(Plan plan, boolean sneaking) {
+        if (plan == null) return 4;
+        return (plan.sneak && !sneaking ? 2 : 0) + (plan.correction != null ? 1 : 0);
+    }
+
     Plan find(Target t, ItemStack stack) {
         if (t.bucket() && noRotation) {
             var hit = ray(player.getYaw(), player.getPitch());
             return validHit(hit) ? test(t, stack, hit, player.getYaw(), player.getPitch()) : null;
         }
-        if (!t.before.isAir()) {
-            // Adjustments, replaceable plants and second layers can be clicked directly.
-            var direct = probe(t, stack, t.pos, null);
-            if (direct != null || t.adjust()) return direct;
-        }
-        Plan fallback = null;
+        boolean sneaking = player.isSneaking();
+        // Adjustments require a direct click. For replacement or stacking, compare
+        // direct and neighboring hits before asking the player to crouch.
+        Plan best = t.before.isAir() ? null : probe(t, stack, t.pos, null);
+        if (t.adjust() || cost(best, sneaking) == 0) return best;
         for (Direction face : FACES) {
             BlockPos support = t.pos.offset(face.getOpposite());
-            if (world.getBlockState(support).isReplaceable()) continue;
+            if (!canSupport(support)) continue;
             Plan plan = probe(t, stack, support, face);
-            if (plan == null) continue;
-            if (plan.correction == null && (!plan.sneak || player.isSneaking())) return plan;
-            if (fallback == null || fallback.correction != null && plan.correction == null) fallback = plan;
+            if (cost(plan, sneaking) == 0) return plan;
+            if (cost(plan, sneaking) < cost(best, sneaking)) best = plan;
         }
-        return fallback;
+        return best;
     }
 
     private Plan probe(Target t, ItemStack stack, BlockPos pos, Direction required) {
         if (!player.canInteractWithBlockAt(pos, 0) || !world.getWorldBorder().contains(pos)) return null;
         var outline = world.getBlockState(pos).getOutlineShape(world, pos, ShapeContext.of(player));
         if (outline.isEmpty()) return null;
-        Box bounds = outline.getBoundingBox().offset(pos);
+        return probeFaces(outline, pos, required, eye, reach, (face, point) -> {
+            Vec3d delta = point.subtract(eye);
+            var angles = RotationManager.anglesTo(delta.x, delta.y, delta.z);
+            float yaw = angles[0], pitch = angles[1];
+            var hit = ray(yaw, pitch);
+            if (!validHit(hit) || !pos.equals(hit.getBlockPos()) || hit.getSide() != face) return null;
+            return test(t, stack, hit, yaw, pitch);
+        });
+    }
+
+    private record Surface(Box box, Direction face, Vec3d center, Vec3d nearest) {
+        Vec3d point(int pass) {
+            if (pass == 0) return center;
+            if (pass == 1) return center.equals(nearest) ? null : nearest;
+            var uv = SAMPLES[pass - 2];
+            var p = sample(box, face, uv[0], uv[1]);
+            return p.equals(nearest) ? null : p;
+        }
+    }
+
+    static Plan probeFaces(VoxelShape outline, BlockPos pos, Direction required, Vec3d eye, double reach,
+                           BiFunction<Direction, Vec3d, Plan> tryHit) {
+        double reachSq = reach * reach;
+        var surfaces = new ArrayList<Surface>();
+        for (Box local : outline.getBoundingBoxes()) {
+            Box box = local.offset(pos);
+            if (box.squaredMagnitude(eye) > reachSq) continue;
+            for (Direction face : FACES) {
+                if (required != null && face != required) continue;
+                Vec3d center = sample(box, face, .5, .5);
+                if (eye.subtract(center).dotProduct(face.getDoubleVector()) <= 0) continue;
+                double u = face.getAxis() == Direction.Axis.X
+                        ? inset(eye.z, box.minZ, box.maxZ) : inset(eye.x, box.minX, box.maxX);
+                double v = face.getAxis() == Direction.Axis.Y
+                        ? inset(eye.z, box.minZ, box.maxZ) : inset(eye.y, box.minY, box.maxY);
+                surfaces.add(new Surface(box, face, center, sample(box, face, u, v)));
+            }
+        }
+        // Try every sub-box's center first so a hidden face cannot consume the
+        // whole budget before we reach a stair tread or a narrow fence rail.
+        int rays = 0;
         Plan fallback = null;
-        for (Direction face : FACES) {
-            if (required != null && face != required) continue;
-            Vec3d center = sample(bounds, face, .5, .5);
-            if (eye.subtract(center).dotProduct(face.getDoubleVector()) <= 0) continue;
-            for (double v : SAMPLES) for (double u : SAMPLES) {
-                Vec3d delta = sample(bounds, face, u, v).subtract(eye);
-                var angles = RotationManager.anglesTo(delta.x, delta.y, delta.z);
-                float yaw = angles[0], pitch = angles[1];
-                var hit = ray(yaw, pitch);
-                if (!validHit(hit) || !pos.equals(hit.getBlockPos()) || hit.getSide() != face) continue;
-                var plan = test(t, stack, hit, yaw, pitch);
-                if (plan == null) continue;
-                if (plan.correction == null) return plan;
+        for (int pass = 0; pass < SAMPLES.length + 2; pass++) {
+            for (Surface surface : surfaces) {
+                Vec3d point = surface.point(pass);
+                if (point == null || eye.squaredDistanceTo(point) > reachSq) continue;
+                if (++rays > MAX_RAYS_PER_SUPPORT) return fallback;
+                var plan = tryHit.apply(surface.face, point);
+                if (plan != null && plan.correction == null) return plan;
                 if (fallback == null) fallback = plan;
             }
         }
         return fallback;
+    }
+
+    private static double inset(double value, double min, double max) {
+        return MathHelper.clamp((value - min) / (max - min), EDGE, FAR);
     }
 
     static Vec3d sample(Box box, Direction face, double u, double v) {

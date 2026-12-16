@@ -156,6 +156,9 @@ public final class ShipPathfinderTest {
         var limit = (DoubleSetting)settings.get("calculation_limit");
         var radius = (DoubleSetting)settings.get("search_radius");
         var replan = (BoolSetting)settings.get("replan_on_enable");
+        var verifyContents = (BoolSetting)settings.get("verify_contents");
+        assert verifyContents == module.stock.verifyContents && verifyContents.isVisible()
+                && verifyContents.group().equals("elytra_stock") && !verifyContents.get();
         var algorithm = (EnumSetting<?>)settings.get("algorithm");
         assert mode.get() == ShipRoute.Source.XAERO && !limit.isVisible() && limit.get() == 0;
         assert !radius.isVisible() && !replan.isVisible() && algorithm.isVisible();
@@ -171,6 +174,7 @@ public final class ShipPathfinderTest {
             assert !settings.get(name).isVisible() : name;
         radius.set(4096.0);
         replan.toggle();
+        verifyContents.toggle();
         algorithm.cycle();
         limit.startEditing();
         limit.backspace();
@@ -182,11 +186,12 @@ public final class ShipPathfinderTest {
         limit.reset();
         radius.reset();
         replan.reset();
-        assert !replan.get();
+        verifyContents.reset();
+        assert !replan.get() && !verifyContents.get();
         algorithm.reset();
         registry.load(config);
         assert mode.get() == ShipRoute.Source.REALTIME && limit.get() == 3;
-        assert replan.isVisible() && replan.get();
+        assert replan.isVisible() && replan.get() && verifyContents.get();
         assert radius.get() == 4096 && algorithm.get() == ShipRoute.Algorithm.NEAREST;
     }
 
