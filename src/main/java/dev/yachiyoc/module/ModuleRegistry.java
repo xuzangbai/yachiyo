@@ -16,6 +16,7 @@ import dev.yachiyoc.module.impl.render.RenderFeatures;
 import dev.yachiyoc.module.impl.tools.AutoFenceGate;
 import dev.yachiyoc.module.impl.tools.AutoFill;
 import dev.yachiyoc.module.impl.tools.elytra.AutoElytra;
+import dev.yachiyoc.module.impl.tools.printer.SchematicPrinter;
 import dev.yachiyoc.module.impl.tools.structure.StructureFinder;
 import dev.yachiyoc.module.impl.tools.FakeAdmin;
 import dev.yachiyoc.module.setting.Setting;
@@ -50,6 +51,7 @@ public final class ModuleRegistry {
         register(new StubModule("toolbox", ModuleCategory.TOOLS));
         register(new AutoFenceGate());
         register(new AutoFill());
+        register(new SchematicPrinter());
         register(new AutoElytra());
         register(new StructureFinder());
         register(new FakeAdmin());
@@ -95,6 +97,7 @@ public final class ModuleRegistry {
             if (values == null) {
                 continue;
             }
+            if (module instanceof SchematicPrinter printer) printer.loadLegacySettings(values);
             for (Setting<?> setting : module.settings()) {
                 JsonElement element = values.get(setting.id());
                 if (element != null) {

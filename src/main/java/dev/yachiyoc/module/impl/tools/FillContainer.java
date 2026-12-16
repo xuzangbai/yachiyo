@@ -1,6 +1,5 @@
 package dev.yachiyoc.module.impl.tools;
 
-import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.block.*;
 import net.minecraft.block.enums.ChestType;
 import net.minecraft.inventory.Inventory;
@@ -10,14 +9,11 @@ import net.minecraft.screen.ScreenHandlerType;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.world.World;
 
-import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 
 record FillContainer(Block block, int size, ScreenHandlerType<?> handler) {
-    private static Method schematicWorld;
-
     static FillContainer of(BlockState state) {
         Block b = state.getBlock();
         if (b instanceof DispenserBlock) return new FillContainer(b, 9, ScreenHandlerType.GENERIC_3X3);
@@ -52,12 +48,8 @@ record FillContainer(Block block, int size, ScreenHandlerType<?> handler) {
                 ? pos.offset(ChestBlock.getFacing(state)) : pos.toImmutable();
     }
 
-    // Only the mod's stable entry point needs reflection. All vanilla calls are remapped by Loom.
     static World projection() throws ReflectiveOperationException {
-        if (!FabricLoader.getInstance().isModLoaded("litematica")) throw new ClassNotFoundException();
-        if (schematicWorld == null) schematicWorld = Class.forName(
-                "fi.dy.masa.litematica.world.SchematicWorldHandler").getMethod("getSchematicWorld");
-        return (World) schematicWorld.invoke(null);
+        return SchematicView.projection();
     }
 
     List<ItemStack> projected(World projection, BlockPos pos, BlockState actual) {

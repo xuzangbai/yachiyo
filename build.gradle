@@ -146,6 +146,16 @@ tasks.register('autoFillTest', JavaExec) {
     workingDir = layout.buildDirectory.get().asFile
 }
 
+tasks.register('schematicPrinterTest', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'dev.yachiyoc.module.impl.tools.printer.SchematicPrinterTest'
+    systemProperty 'fabric.development', 'true'
+    systemProperty 'fabric.unitTest', 'true'
+    enableAssertions = true
+    workingDir = layout.buildDirectory.get().asFile
+}
+
 ['autoEatTest': 'dev.yachiyoc.module.impl.player.AutoEatTest',
  'baritonePauseTest': 'dev.yachiyoc.platform.BaritonePauseTest'].each { taskName, testClass ->
     tasks.register(taskName, JavaExec) {
@@ -176,6 +186,7 @@ tasks.named('test', Test) {
     exclude 'dev/yachiyoc/ui/moon/MoonLayoutTest.class'
     exclude 'dev/yachiyoc/module/impl/tools/AutoSwitchTest.class'
     exclude 'dev/yachiyoc/module/impl/tools/AutoFillTest.class'
+    exclude 'dev/yachiyoc/module/impl/tools/printer/*.class'
     // These standalone mains have dedicated JavaExec tasks instead of framework test runners.
     exclude 'dev/yachiyoc/render/esp/SonarGeometryTest.class'
     exclude 'dev/yachiyoc/render/NameTagLayoutTest.class'
@@ -232,6 +243,7 @@ tasks.named('check') {
     dependsOn tasks.named('moonLayoutTest')
     dependsOn tasks.named('autoSwitchTest')
     dependsOn tasks.named('autoFillTest')
+    dependsOn tasks.named('schematicPrinterTest')
     dependsOn tasks.named('sonarGeometryTest')
     dependsOn tasks.named('nameTagLayoutTest')
     dependsOn tasks.named('loadingAnimationTest')

@@ -16,6 +16,8 @@
     "ClientPlayerEntityMixin",
     "ClientPlayerInteractionManagerAccessor",
     "ClientPlayerInteractionManagerMixin",
+    "PrinterBlockItemAccess",
+    "PrinterInputMixin",
     "ClientWorldAccessor",
     "ChatHudMixin",
     "ClickableWidgetAccessor",

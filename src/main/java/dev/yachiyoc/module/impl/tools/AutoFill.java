@@ -3,11 +3,16 @@ package dev.yachiyoc.module.impl.tools;
 import dev.yachiyoc.mixin.LocalScreenAccess;
 import dev.yachiyoc.module.Module;
 import dev.yachiyoc.module.ModuleCategory;
+import dev.yachiyoc.module.impl.tools.printer.SchematicPrinter;
 import dev.yachiyoc.module.setting.*;
+import dev.yachiyoc.net.ServerMovementState;
+import dev.yachiyoc.platform.Debug;
 import dev.yachiyoc.rotation.*;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.event.player.UseBlockCallback;
 import net.minecraft.block.BlockState;
+import net.minecraft.block.ChestBlock;
+import net.minecraft.block.entity.BlockEntity;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.screen.ingame.HandledScreen;
 import net.minecraft.client.network.ClientPlayerEntity;
@@ -57,6 +62,11 @@ public final class AutoFill extends Module {
     private boolean inspecting;
     final FillStore store = new FillStore();
     private record Target(BlockPos pos, FillContainer type, String key, List<ItemStack> goal) {}
+    private record Printed(Target target, List<BlockPos> positions, World projection, BlockState wanted,
+                           BlockEntity container) {}
+    private boolean linked;
+    private Printed job;
+    private long openUntil;
     private final Map<String, Long> retry = new HashMap<>();
     private final Set<String> verify = new HashSet<>();
     private ClientWorld world;
@@ -89,10 +99,10 @@ public final class AutoFill extends Module {
         add(new ButtonSetting(ID, "clear", this::confirmClear, () -> tr("clear")));
         ClientTickEvents.START_CLIENT_TICK.register(this::tick);
         UseBlockCallback.EVENT.register((user, level, hand, hit) -> {
-            if (enabled() && !interacting && level == world && user == player && hand == Hand.MAIN_HAND) {
-                generation++;
+            if (running() && !interacting && !SchematicPrinter.busy()
+                    && level == world && user == player && hand == Hand.MAIN_HAND) {
                 forget();
-                if (!recheck.get() && active == Mode.AUTO && seed == null && !user.isSneaking()) {
+                if (!linked && !recheck.get() && active == Mode.AUTO && seed == null && !user.isSneaking()) {
                     var pos = hit.getBlockPos().toImmutable();
                     var state = world.getBlockState(pos);
                     var type = FillContainer.of(state);
@@ -105,6 +115,60 @@ public final class AutoFill extends Module {
 
     static Text tr(String id, Object... args) {
         return Text.translatable("ui.yachiyoc.fill." + id, args);
+    }
+
+    public boolean busy() {
+        return job != null || pending != null || interacting;
+    }
+
+    // The printer hands off one confirmed container and waits for us to release it.
+    public void printed(BlockPos pos) {
+        var mc = MinecraftClient.getInstance();
+        if (!SchematicPrinter.linking() || !session(mc) || busy()) return;
+        var state = world.getBlockState(pos);
+        var type = FillContainer.of(state);
+        if (type == null) return;
+        try {
+            var view = SchematicPrinter.projection();
+            if (view == null || !view.includes(pos)) return;
+            var goal = type.projected(view.world(), pos, state);
+            if (empty(goal)) return;
+            pos = pos.toImmutable();
+            var positions = type.size() == 54 ? List.of(pos, pos.offset(ChestBlock.getFacing(state))) : List.of(pos);
+            var target = new Target(pos, type, key(type, state, pos), goal);
+            job = new Printed(target, positions, view.world(), view.world().getBlockState(pos), world.getBlockEntity(pos));
+            // The same position may have been rebuilt since the last successful fill.
+            verify.clear();
+            attempted.clear();
+            recovered.clear();
+            retry.clear();
+            scanAt = ticks + 1;
+            openUntil = ticks + 20;
+        } catch (ReflectiveOperationException | LinkageError e) {
+            hint(tr("mod"));
+        }
+    }
+
+    private boolean validJob() {
+        try {
+            if (!check.get() && !verify.isEmpty()) return false;
+            var view = SchematicPrinter.projection();
+            var t = job.target;
+            if (view == null || view.world() != job.projection || view.world().getBlockState(t.pos) != job.wanted
+                    || job.container == null || world.getBlockEntity(t.pos) != job.container) return false;
+            for (var pos : job.positions) {
+                var state = world.getBlockState(pos);
+                if (!view.includes(pos) || !t.type.equals(FillContainer.of(state))
+                        || !t.key.equals(key(t.type, state, pos))) return false;
+            }
+            return FillTransfer.equal(t.goal, t.type.projected(view.world(), t.pos, world.getBlockState(t.pos)));
+        } catch (ReflectiveOperationException | LinkageError e) {
+            hint(tr("mod"));
+            return false;
+        } catch (RuntimeException e) {
+            hint(tr("error", e.toString()));
+            return false;
+        }
     }
 
     private void edit() {
@@ -130,7 +194,6 @@ public final class AutoFill extends Module {
     }
 
     void refresh() {
-        generation++;
         lastPlacement = 0;
         retry.clear();
         verify.clear();
@@ -154,6 +217,7 @@ public final class AutoFill extends Module {
         closeOwnedScreen();
         inspecting = false;
         refresh();
+        linked = false; // Keep cursor recovery quiet while releasing a linked screen.
         seed = null;
         world = null;
         player = null;
@@ -161,8 +225,16 @@ public final class AutoFill extends Module {
     }
 
     private void say(Text message) {
+        if (linked) {
+            if (Debug.enabled("printer")) Debug.log("printer", "Auto Fill: %s", message.getString());
+            return;
+        }
         var mc = MinecraftClient.getInstance();
         if (mc.player != null) mc.player.sendMessage(Text.literal("[" + name().getString() + "] ").append(message), false);
+    }
+
+    private void status(String id, Target target) {
+        if (!linked) player.sendMessage(tr(id, target.type.name(), target.pos.toShortString()), true);
     }
 
     private void hint(Text message) {
@@ -172,7 +244,14 @@ public final class AutoFill extends Module {
 
     void failure(Exception e) {
         say(tr("error", e.toString()));
-        setEnabled(false);
+        stop();
+    }
+
+    private void stop() {
+        if (linked) {
+            closeOwnedScreen();
+            forget();
+        } else setEnabled(false);
     }
 
     private String key(FillContainer type, BlockState state, BlockPos pos) {
@@ -185,7 +264,9 @@ public final class AutoFill extends Module {
     }
 
     private void forget() {
+        generation++;
         releaseHidden();
+        job = null;
         pending = null;
         handler = null;
         received = null;
@@ -201,7 +282,7 @@ public final class AutoFill extends Module {
 
     public <T extends ScreenHandler> boolean trySilentOpen(MinecraftClient mc, ScreenHandlerType<T> type,
                                                          int syncId, Text title) {
-        if (!enabled() || !silent.get() || pending == null || pending.goal == null || hidden != null
+        if (!running() || !silent.get() || pending == null || pending.goal == null || hidden != null
                 || handler != null || ticks >= deadline || syncId == 0 || type != pending.type.handler()
                 || mc.player != player || mc.world != world || mc.currentScreen != null
                 || player.currentScreenHandler != player.playerScreenHandler) return false;
@@ -235,7 +316,7 @@ public final class AutoFill extends Module {
 
     // Only a full server inventory can authorize clicks or mark a record verified.
     public void inventory(InventoryS2CPacket packet) {
-        if (!enabled() || pending == null || player == null || packet.syncId() == 0 || handler != null) return;
+        if (!running() || pending == null || player == null || packet.syncId() == 0 || handler != null) return;
         var h = player.currentScreenHandler;
         if (h.syncId != packet.syncId() || h.getType() != pending.type.handler()
                 || packet.contents().size() != h.slots.size() || !packet.cursorStack().isEmpty()) return;
@@ -243,22 +324,49 @@ public final class AutoFill extends Module {
         received = packet.contents().subList(0, pending.type.size()).stream().map(ItemStack::copy).toList();
     }
 
-    private void tick(MinecraftClient mc) {
-        if (!enabled()) return;
-        ticks++;
-        if (world != mc.world || player != mc.player || active != mode.get()) {
-            onDisable();
+    private boolean running() {
+        return linked == SchematicPrinter.linking() && (linked || enabled());
+    }
+
+    private boolean session(MinecraftClient mc) {
+        boolean link = SchematicPrinter.linking();
+        if (!enabled() && !link) {
+            if (linked) onDisable();
+            return false;
+        }
+        boolean reset = world != mc.world || player != mc.player || (!link && active != mode.get());
+        if (reset || linked != link) {
+            if (reset) onDisable();
+            else {
+                // Switching the printer link suspends the standalone sample without replacing it.
+                closeOwnedScreen();
+                refresh();
+                inspecting = false;
+            }
+            linked = link;
             world = mc.world;
             player = mc.player;
             active = mode.get();
             if (world != null && player != null) {
                 scope = FillStore.scope(mc);
-                if (active == Mode.AUTO && !recheck.get()) say(tr("choose"));
+                if (!linked && active == Mode.AUTO && seed == null && !recheck.get()) say(tr("choose"));
             }
         }
-        if (world == null || player == null || mc.interactionManager == null) return;
+        return world != null && player != null && mc.interactionManager != null;
+    }
+
+    private void tick(MinecraftClient mc) {
+        if (!session(mc)) return;
+        ticks++;
         try {
-            if (inspecting != recheck.get()) {
+            if (linked) {
+                if (job == null) return;
+                if ((pending == null && ticks >= openUntil) || !validJob()) {
+                    closeOwnedScreen();
+                    forget();
+                    return;
+                }
+            } else if (inspecting != recheck.get()) {
                 closeOwnedScreen();
                 refresh();
                 inspecting = recheck.get();
@@ -266,7 +374,7 @@ public final class AutoFill extends Module {
                 else if (active == Mode.AUTO && seed == null) say(tr("choose"));
             }
             if (!check.get()) verify.clear();
-            if (render.get() && ticks % 5 == 0) overlay.update(mc, store, scope);
+            if (!linked && render.get() && ticks % 5 == 0) overlay.update(mc, store, scope);
             if (pending != null) process(mc);
             else if (ticks >= scanAt && ready(mc) && !RotationManager.hasPendingAttack()) {
                 scanAt = ticks + 5;
@@ -274,12 +382,16 @@ public final class AutoFill extends Module {
             }
         } catch (ReflectiveOperationException | LinkageError e) {
             say(tr("mod"));
-            setEnabled(false);
+            stop();
         } catch (IOException | RuntimeException e) { failure(e); }
     }
 
     private boolean ready(MinecraftClient mc) {
-        return enabled() && mc.world == world && mc.player == player && mode.get() == active && recheck.get() == inspecting
+        if (!running() || SchematicPrinter.busy() || mc.world != world || mc.player != player
+                || mc.interactionManager == null) return false;
+        if (linked && (job == null || mc.isPaused() || mc.getCameraEntity() != player || player.hasVehicle()
+                || player.isGliding() || player.isSleeping() || mc.interactionManager.isBreakingBlock())) return false;
+        return (linked || mode.get() == active && recheck.get() == inspecting)
                 && mc.currentScreen == null && mc.getOverlay() == null && player.isAlive()
                 && player.currentScreenHandler == player.playerScreenHandler
                 && player.currentScreenHandler.getCursorStack().isEmpty()
@@ -298,9 +410,10 @@ public final class AutoFill extends Module {
     }
 
     private void scan(MinecraftClient mc) throws ReflectiveOperationException, IOException {
-        if (!inspecting && active == Mode.AUTO && seed == null) return;
-        World projection = !inspecting && active == Mode.PROJECTION ? FillContainer.projection() : null;
-        if (!inspecting && active == Mode.SETUP && store.rules().values().stream().allMatch(AutoFill::empty)) {
+        boolean standalone = !linked && !inspecting;
+        if (standalone && active == Mode.AUTO && seed == null) return;
+        World projection = standalone && active == Mode.PROJECTION ? FillContainer.projection() : null;
+        if (standalone && active == Mode.SETUP && store.rules().values().stream().allMatch(AutoFill::empty)) {
             hint(tr("configure"));
             return;
         }
@@ -310,13 +423,17 @@ public final class AutoFill extends Module {
         Target target = null;
         Vec3d aim = null;
         boolean projected = false;
-        for (BlockPos pos : BlockPos.iterate(BlockPos.ofFloored(eye.subtract(r,r,r)), BlockPos.ofFloored(eye.add(r,r,r)))) {
+        var positions = linked ? job.positions
+                : BlockPos.iterate(BlockPos.ofFloored(eye.subtract(r,r,r)), BlockPos.ofFloored(eye.add(r,r,r)));
+        for (BlockPos pos : positions) {
             BlockState state = world.getBlockState(pos);
             FillContainer type = FillContainer.of(state);
             if (type == null) continue;
             String key = key(type, state, pos);
             List<ItemStack> goal;
-            if (inspecting) {
+            if (linked) {
+                goal = job.target.goal;
+            } else if (inspecting) {
                 if (inspected.contains(key) && !verify.contains(key)) continue;
                 var record = store.entry(key);
                 if (record == null) continue;
@@ -351,7 +468,7 @@ public final class AutoFill extends Module {
                 target = new Target(pos.toImmutable(), type, key, goal);
             }
         }
-        if (!inspecting && active == Mode.PROJECTION && !projected) hint(tr("noData"));
+        if (standalone && active == Mode.PROJECTION && !projected) hint(tr("noData"));
         if (target != null) open(mc, target, aim);
     }
 
@@ -362,18 +479,23 @@ public final class AutoFill extends Module {
     private void open(MinecraftClient mc, Target target, Vec3d aim) {
         var state = world.getBlockState(target.pos);
         long request = ++generation;
-        var turn = RotationManager.resolve(rotation.get());
+        var turn = linked ? SchematicPrinter.rotationMode() : RotationManager.resolve(rotation.get());
         float[] angles = RotationManager.anglesTo(aim.x, aim.y, aim.z);
         Runnable click = () -> {
             if (generation != request || !ready(mc) || pending != null || world.getBlockState(target.pos) != state
                     || !player.canInteractWithBlockAt(target.pos, 0)) return;
-            var hit = ray(target.pos, Vec3d.fromPolar(angles[1], angles[0]));
+            if (linked && (turn != SchematicPrinter.rotationMode() || !validJob()
+                    || turn != RotationMode.NONE && (!ServerMovementState.hasSnapshot(player)
+                    || ServerMovementState.rotationDiffers(angles[0], angles[1])))) return;
+            var hit = ray(target.pos, linked && turn != RotationMode.NONE ? Vec3d.fromPolar(ServerMovementState.pitch(), ServerMovementState.yaw())
+                    : Vec3d.fromPolar(angles[1], angles[0]));
             if (hit == null) return;
             begin(target);
             interacting = true;
             try {
                 if (mc.interactionManager.interactBlock(player, Hand.MAIN_HAND, hit).isAccepted())
                     player.swingHand(Hand.MAIN_HAND);
+                else if (linked) forget();
             } finally { interacting = false; }
         };
         if (turn == RotationMode.DELAY_MOVEMENT || turn == RotationMode.MOVEMENT_POST)
@@ -390,6 +512,7 @@ public final class AutoFill extends Module {
         var state = world.getBlockState(t.pos);
         if (!player.isAlive() || player.isSpectator() || !player.canInteractWithBlockAt(t.pos, 0)
                 || !t.type.equals(FillContainer.of(state)) || !t.key.equals(key(t.type, state, t.pos))) {
+            if (linked) closeOwnedScreen();
             forget();
             return;
         }
@@ -425,7 +548,7 @@ public final class AutoFill extends Module {
             finish();
             return;
         }
-        if (!inspecting && active == Mode.PROJECTION && !FillTransfer.equal(t.goal,
+        if (!linked && !inspecting && active == Mode.PROJECTION && !FillTransfer.equal(t.goal,
                 t.type.projected(FillContainer.projection(), t.pos, state))) {
             finish();
             return;
@@ -437,11 +560,11 @@ public final class AutoFill extends Module {
                 store.record(t.key, t.goal, received, true);
                 attempted.remove(t.key);
                 recovered.remove(t.key);
-                player.sendMessage(tr("done", t.type.name(), t.pos.toShortString()), true);
+                status("done", t);
                 finish();
                 return;
             }
-            var record = store.entry(t.key);
+            var record = linked ? null : store.entry(t.key);
             boolean knownError = record != null && record.status() == FillStore.Status.MISMATCH
                     && FillTransfer.equal(record.goal(), t.goal);
             if (inspecting || verifying || knownError) {
@@ -452,8 +575,8 @@ public final class AutoFill extends Module {
                     return;
                 }
                 repairing = true;
-                handling = FillTransfer.Handling.TAKE;
-            } else if (record == null) {
+                if (!linked) handling = FillTransfer.Handling.TAKE;
+            } else if (!linked && record == null) {
                 handling = initialHandling();
             }
             expected = received;
@@ -494,14 +617,14 @@ public final class AutoFill extends Module {
         if (next == null || ticks >= deadline) {
             if (next == null && changed) {
                 store.record(t.key, t.goal, expected, false);
-                if (!check.get()) player.sendMessage(tr("placed", t.type.name(), t.pos.toShortString()), true);
+                if (!check.get()) status("placed", t);
             }
             finish();
             return;
         }
         if (repairing && !changed) {
             attempted.add(t.key);
-            player.sendMessage(tr("repairing", t.type.name(), t.pos.toShortString()), true);
+            status("repairing", t);
         }
         changed = true;
         boolean moved;
@@ -520,7 +643,7 @@ public final class AutoFill extends Module {
                 return;
             }
             say(tr("interrupted"));
-            setEnabled(false);
+            stop();
         } else {
             lastPlacement = ticks;
             expected = handler.slots.subList(0, t.type.size()).stream().map(s -> s.getStack().copy()).toList();
@@ -546,7 +669,7 @@ public final class AutoFill extends Module {
             if (!returning && !failedPickup) return; // Transient server update cleared itself.
             if (!recovered.add(pending.key)) {
                 say(tr("interrupted"));
-                setEnabled(false);
+                stop();
                 return;
             }
             // Reload authoritative slots before resuming. Never cache the interrupted batch.
@@ -578,8 +701,14 @@ public final class AutoFill extends Module {
     }
 
     private void finish() {
-        if (changed && check.get()) verify.add(pending.key);
+        boolean recheck = changed && check.get() && (!linked || !retry.containsKey(pending.key));
+        if (recheck) verify.add(pending.key);
+        var next = recheck ? job : null;
         if (hidden == null) player.closeHandledScreen();
         forget();
+        if (next != null) {
+            job = next;
+            openUntil = ticks + 20;
+        }
     }
 }

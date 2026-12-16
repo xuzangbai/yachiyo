@@ -5,6 +5,7 @@ import dev.yachiyoc.YachiyoC;
 import dev.yachiyoc.module.impl.combat.PacketMine;
 import dev.yachiyoc.module.impl.tools.AutoFill;
 import dev.yachiyoc.module.impl.tools.elytra.AutoElytra;
+import dev.yachiyoc.module.impl.tools.printer.SchematicPrinter;
 import net.minecraft.network.packet.s2c.play.PlayerActionResponseS2CPacket;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.network.ClientPlayNetworkHandler;
@@ -55,6 +56,7 @@ public abstract class ClientPlayNetworkHandlerMixin {
         if (mine != null) mine.onActionResponse(packet.sequence());
         var e = yachiyoc$expedition();
         if (e != null) e.acknowledged(packet.sequence());
+        SchematicPrinter.acknowledge(packet.sequence());
     }
 
     @Inject(method = "onBlockUpdate", at = @At("TAIL"))

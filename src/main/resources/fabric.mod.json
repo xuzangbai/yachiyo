@@ -16,7 +16,7 @@
     ]
   },
   "accessWidener": "yachiyoc.accesswidener",
-  "suggests": { "baritone-meteor": "*" },
+  "suggests": { "baritone-meteor": "*", "litematica": "*", "malilib": "*" },
   "mixins": [
     "yachiyoc.mixins.json"
   ],

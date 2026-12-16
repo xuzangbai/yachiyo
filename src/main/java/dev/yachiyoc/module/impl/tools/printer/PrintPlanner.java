@@ -1,0 +1,295 @@
+package dev.yachiyoc.module.impl.tools.printer;
+
+import dev.yachiyoc.mixin.PrinterBlockItemAccess;
+import dev.yachiyoc.module.impl.tools.SchematicView;
+import dev.yachiyoc.rotation.RotationManager;
+import net.minecraft.block.*;
+import net.minecraft.block.enums.BedPart;
+import net.minecraft.block.enums.ChestType;
+import net.minecraft.block.enums.DoubleBlockHalf;
+import net.minecraft.client.network.ClientPlayerEntity;
+import net.minecraft.component.DataComponentTypes;
+import net.minecraft.component.type.BlockStateComponent;
+import net.minecraft.entity.player.PlayerEntity;
+import net.minecraft.entity.projectile.ProjectileUtil;
+import net.minecraft.fluid.Fluids;
+import net.minecraft.item.BlockItem;
+import net.minecraft.item.ItemPlacementContext;
+import net.minecraft.item.ItemStack;
+import net.minecraft.item.Items;
+import net.minecraft.registry.tag.ItemTags;
+import net.minecraft.state.property.Properties;
+import net.minecraft.util.ActionResult;
+import net.minecraft.util.Hand;
+import net.minecraft.util.hit.BlockHitResult;
+import net.minecraft.util.hit.HitResult;
+import net.minecraft.util.math.*;
+import net.minecraft.world.RaycastContext;
+import net.minecraft.world.World;
+import net.minecraft.world.attribute.EnvironmentAttributes;
+
+import java.util.Arrays;
+
+/** Search real, visible faces. A placement is usable only when the item predicts the requested state. */
+final class PrintPlanner {
+    record Target(BlockPos pos, BlockState projected, PrintStep step, BlockState before, int slot, double distance) {
+        boolean adjust() { return step.kind() == PrintStep.Kind.ADJUST; }
+        boolean bucket() { return step.kind() == PrintStep.Kind.BUCKET; }
+        BlockState wanted() { return step.wanted(); }
+    }
+    record Facing(float yaw, float pitch) {}
+    record Plan(Target target, BlockPos support, Direction face, float yaw, float pitch, boolean sneak, Facing correction) {}
+
+    private static final Direction[] FACES = { Direction.UP, Direction.NORTH, Direction.SOUTH,
+            Direction.WEST, Direction.EAST, Direction.DOWN };
+    private static final double[] SAMPLES = { 0.5, 0.24, 0.76 };
+    private final ClientPlayerEntity player;
+    private final World world;
+    private final Vec3d eye;
+    private final double reach;
+    private final boolean autoSneak;
+    private final boolean noRotation;
+    private final boolean correctFacing;
+
+    PrintPlanner(ClientPlayerEntity player, double reach, boolean autoSneak, boolean noRotation, boolean correctFacing) {
+        this.player = player;
+        this.world = player.getEntityWorld();
+        this.eye = player.getEyePos();
+        this.reach = reach;
+        this.autoSneak = autoSneak;
+        this.noRotation = noRotation;
+        this.correctFacing = correctFacing && !noRotation;
+    }
+
+    // Check both halves before placing a multi-cell block or joining a double chest.
+    static boolean complete(SchematicView view, World world, BlockPos pos, BlockState projected, BlockState wanted) {
+        BlockPos other;
+        BlockState partner;
+        if (wanted.contains(Properties.BED_PART)) {
+            if (wanted.get(Properties.BED_PART) != BedPart.FOOT) return false;
+            other = pos.offset(wanted.get(Properties.HORIZONTAL_FACING));
+            partner = wanted.with(Properties.BED_PART, BedPart.HEAD);
+        } else if (wanted.contains(Properties.DOUBLE_BLOCK_HALF)) {
+            if (wanted.get(Properties.DOUBLE_BLOCK_HALF) != DoubleBlockHalf.LOWER) return false;
+            other = pos.up();
+            partner = wanted.with(Properties.DOUBLE_BLOCK_HALF, DoubleBlockHalf.UPPER);
+        } else if (wanted.contains(Properties.CHEST_TYPE) && wanted.get(Properties.CHEST_TYPE) != ChestType.SINGLE) {
+            other = pos.offset(ChestBlock.getFacing(wanted));
+            partner = wanted.with(Properties.CHEST_TYPE, wanted.get(Properties.CHEST_TYPE).getOpposite());
+        } else return true;
+        if (!view.includes(other) || !world.isInBuildLimit(other) || !world.getWorldBorder().contains(other)
+                || !world.getChunkManager().isChunkLoaded(other.getX() >> 4, other.getZ() >> 4)) return false;
+        var second = view.world().getBlockState(other);
+        if (!second.isOf(projected.getBlock())) return false;
+        if (wanted.getBlock() != projected.getBlock())
+            second = SimilarBlockUtils.copyProperties(second, wanted.getBlock());
+        var actual = world.getBlockState(other);
+        if (partner.contains(Properties.CHEST_TYPE)) {
+            // Each half can have a different waterlogged state.
+            partner = partner.with(Properties.WATERLOGGED, second.getOrEmpty(Properties.WATERLOGGED).orElse(false));
+            if (!actual.isReplaceable() && !PrintStates.matches(partner.with(Properties.CHEST_TYPE, ChestType.SINGLE), actual))
+                return false;
+        } else if (!actual.isReplaceable()) return false;
+        return PrintStates.matches(partner, second);
+    }
+
+    Plan find(Target t, ItemStack stack) {
+        if (t.bucket() && noRotation) {
+            var hit = ray(player.getYaw(), player.getPitch());
+            return validHit(hit) ? test(t, stack, hit, player.getYaw(), player.getPitch()) : null;
+        }
+        if (!t.before.isAir()) {
+            // Adjustments, replaceable plants and second layers can be clicked directly.
+            var direct = probe(t, stack, t.pos, null);
+            if (direct != null || t.adjust()) return direct;
+        }
+        Plan fallback = null;
+        for (Direction face : FACES) {
+            BlockPos support = t.pos.offset(face.getOpposite());
+            if (world.getBlockState(support).isReplaceable()) continue;
+            Plan plan = probe(t, stack, support, face);
+            if (plan == null) continue;
+            if (plan.correction == null && (!plan.sneak || player.isSneaking())) return plan;
+            if (fallback == null || fallback.correction != null && plan.correction == null) fallback = plan;
+        }
+        return fallback;
+    }
+
+    private Plan probe(Target t, ItemStack stack, BlockPos pos, Direction required) {
+        if (!player.canInteractWithBlockAt(pos, 0) || !world.getWorldBorder().contains(pos)) return null;
+        var outline = world.getBlockState(pos).getOutlineShape(world, pos, ShapeContext.of(player));
+        if (outline.isEmpty()) return null;
+        Box bounds = outline.getBoundingBox().offset(pos);
+        Plan fallback = null;
+        for (Direction face : FACES) {
+            if (required != null && face != required) continue;
+            Vec3d center = sample(bounds, face, .5, .5);
+            if (eye.subtract(center).dotProduct(face.getDoubleVector()) <= 0) continue;
+            for (double v : SAMPLES) for (double u : SAMPLES) {
+                Vec3d delta = sample(bounds, face, u, v).subtract(eye);
+                var angles = RotationManager.anglesTo(delta.x, delta.y, delta.z);
+                float yaw = angles[0], pitch = angles[1];
+                var hit = ray(yaw, pitch);
+                if (!validHit(hit) || !pos.equals(hit.getBlockPos()) || hit.getSide() != face) continue;
+                var plan = test(t, stack, hit, yaw, pitch);
+                if (plan == null) continue;
+                if (plan.correction == null) return plan;
+                if (fallback == null) fallback = plan;
+            }
+        }
+        return fallback;
+    }
+
+    static Vec3d sample(Box box, Direction face, double u, double v) {
+        double d = face.getDirection() == Direction.AxisDirection.POSITIVE ? 1 : 0;
+        return switch (face.getAxis()) {
+            case X -> new Vec3d(MathHelper.lerp(d, box.minX, box.maxX), MathHelper.lerp(v, box.minY, box.maxY),
+                    MathHelper.lerp(u, box.minZ, box.maxZ));
+            case Y -> new Vec3d(MathHelper.lerp(u, box.minX, box.maxX), MathHelper.lerp(d, box.minY, box.maxY),
+                    MathHelper.lerp(v, box.minZ, box.maxZ));
+            case Z -> new Vec3d(MathHelper.lerp(u, box.minX, box.maxX), MathHelper.lerp(v, box.minY, box.maxY),
+                    MathHelper.lerp(d, box.minZ, box.maxZ));
+        };
+    }
+
+    private BlockHitResult ray(float yaw, float pitch) {
+        return world.raycast(new RaycastContext(eye, eye.add(Vec3d.fromPolar(pitch, yaw).multiply(reach)),
+                RaycastContext.ShapeType.OUTLINE, RaycastContext.FluidHandling.NONE, player));
+    }
+
+    private boolean validHit(BlockHitResult hit) {
+        return hit.getType() == HitResult.Type.BLOCK && !hit.isInsideBlock() && !hit.isAgainstWorldBorder()
+                && world.getWorldBorder().contains(hit.getBlockPos()) && player.canInteractWithBlockAt(hit.getBlockPos(), 0);
+    }
+
+    // Reconstruct the hit from the actual view. Movement, the new crouching eye height and
+    // neighbor changes can all invalidate an apparently good plan between two client ticks.
+    BlockHitResult check(Plan plan, ItemStack stack) {
+        var hit = noRotation && !plan.target.bucket() ? ray(plan.yaw, plan.pitch) : ray(player.getYaw(), player.getPitch());
+        if (!validHit(hit) || !plan.support.equals(hit.getBlockPos()) || plan.face != hit.getSide()
+                || player.isSneaking() != player.getLastPlayerInput().sneak()
+                || plan.sneak && !player.shouldCancelInteraction()) return null;
+        var checked = test(plan.target, stack, hit, player.getYaw(), player.getPitch());
+        if (checked == null || checked.sneak && !player.shouldCancelInteraction()
+                || !java.util.Objects.equals(checked.correction, plan.correction)) return null;
+        return hit;
+    }
+
+    private Plan test(Target t, ItemStack stack, BlockHitResult hit, float yaw, float pitch) {
+        // NONE keeps the real view for directional placement, independently of the face being clicked.
+        float facingYaw = noRotation ? player.getYaw() : yaw;
+        float facingPitch = noRotation ? player.getPitch() : pitch;
+        Facing correction = null;
+        // Stacking an identical item (notably candles) requires normal use, even on an
+        // interactive block. canBuildOn already restricts this to supported stack types.
+        boolean stacking = t.pos.equals(hit.getBlockPos()) && t.before.isOf(t.wanted().getBlock());
+        boolean sneak = !t.adjust() && !stacking && !t.bucket() && interactive(world.getBlockState(hit.getBlockPos()));
+        if (sneak && !player.isSneaking() && !autoSneak) return null;
+        if (t.bucket()) {
+            if (!bucketHit(t, hit)) return null;
+        } else if (t.adjust()) {
+            if (!hit.getBlockPos().equals(t.pos) || player.shouldCancelInteraction()) return null;
+            if (t.before.isOf(Blocks.NOTE_BLOCK) && hit.getSide() == Direction.UP
+                    && stack.isIn(ItemTags.NOTEBLOCK_TOP_INSTRUMENTS)) return null;
+            // Opening a gate from behind would also reverse it.
+            if (t.before.getBlock() instanceof FenceGateBlock && t.wanted().get(Properties.OPEN)
+                    && t.wanted().get(Properties.HORIZONTAL_FACING) == Direction.fromHorizontalDegrees(facingYaw).getOpposite())
+                return null;
+        } else if (!predict(t, stack, hit, facingYaw, facingPitch)) {
+            if (!correctFacing || !canCorrect(stack)) return null;
+            correction = placementFacing(t, stack, hit, yaw);
+            if (correction == null) return null;
+        }
+        var end = hit.getPos();
+        if (ProjectileUtil.raycast(player, eye, end, new Box(eye, end).expand(1),
+                e -> !e.isSpectator() && e.canHit(), eye.squaredDistanceTo(end)) != null) return null;
+        return new Plan(t, hit.getBlockPos().toImmutable(), hit.getSide(), yaw, pitch, sneak, correction);
+    }
+
+    // A placement-facing item use must be inert. Exclude buckets, food, equipment and custom use actions.
+    static boolean canCorrect(ItemStack stack) {
+        return stack.getItem().getClass() == BlockItem.class && !stack.contains(DataComponentTypes.CONSUMABLE)
+                && !stack.contains(DataComponentTypes.EQUIPPABLE) && !stack.contains(DataComponentTypes.KINETIC_WEAPON);
+    }
+
+    // SLM BlockRotate separates the clicked face from the yaw used to orient the block.
+    // Try both conventions (stairs face forward, furnaces face back) and keep only a vanilla match.
+    private Facing placementFacing(Target t, ItemStack stack, BlockHitResult hit, float yaw) {
+        var state = t.wanted();
+        var direction = state.getOrEmpty(Properties.HORIZONTAL_FACING)
+                .or(() -> state.getOrEmpty(Properties.FACING)).orElse(null);
+        if (direction != null && direction.getAxis().isVertical()) {
+            if (predict(t, stack, hit, yaw, 90)) return new Facing(yaw, 90);
+            if (predict(t, stack, hit, yaw, -90)) return new Facing(yaw, -90);
+            return null;
+        }
+        float base;
+        if (direction != null) base = direction.getPositiveHorizontalDegrees();
+        else if (state.contains(Properties.ROTATION)) base = state.get(Properties.ROTATION) * 22.5f;
+        else if (state.getBlock() instanceof AbstractRailBlock) base = 0;
+        else return null;
+        float first = yaw + MathHelper.wrapDegrees(base - yaw);
+        if (predict(t, stack, hit, first, 0)) return new Facing(first, 0);
+        float second = yaw + MathHelper.wrapDegrees(base + (state.getBlock() instanceof AbstractRailBlock ? 90 : 180) - yaw);
+        return predict(t, stack, hit, second, 0) ? new Facing(second, 0) : null;
+    }
+
+    private boolean bucketHit(Target t, BlockHitResult hit) {
+        if (t.step.item() == Items.WATER_BUCKET) {
+            if (world.getEnvironmentAttributes().getAttributeValue(EnvironmentAttributes.WATER_EVAPORATES_GAMEPLAY, t.pos))
+                return false;
+            var state = world.getBlockState(hit.getBlockPos());
+            if (state.getBlock() instanceof FluidFillable fillable
+                    && fillable.canFillWithFluid(player, world, hit.getBlockPos(), state, Fluids.WATER))
+                return t.pos.equals(hit.getBlockPos()) && !t.wanted().isLiquid();
+        }
+        return t.wanted().isLiquid() && t.pos.equals(hit.getBlockPos().offset(hit.getSide()));
+    }
+
+    private boolean predict(Target t, ItemStack stack, BlockHitResult hit, float yaw, float pitch) {
+        if (!(stack.getItem() instanceof BlockItem item) || !stack.isOf(t.step.item())
+                || !item.isEnabled(world.getEnabledFeatures())) return false;
+        // Some blocks consult the entity directly. Restore both angles before any input or network work.
+        float oldYaw = player.getYaw(), oldPitch = player.getPitch();
+        try {
+            player.setYaw(yaw);
+            player.setPitch(pitch);
+            var input = new ItemPlacementContext(player, Hand.MAIN_HAND, stack, hit);
+            if (!input.canPlace()) return false;
+            var context = item.getPlacementContext(input);
+            if (context == null || !context.getBlockPos().equals(t.pos)) return false;
+            var result = ((PrinterBlockItemAccess) item).yachiyoc$placementState(context);
+            if (result == null) return false;
+            result = stack.getOrDefault(DataComponentTypes.BLOCK_STATE, BlockStateComponent.DEFAULT).applyToState(result);
+            if (t.wanted().contains(Properties.CHEST_TYPE) && t.wanted().get(Properties.CHEST_TYPE) != ChestType.SINGLE
+                    && result.isOf(t.wanted().getBlock()) && result.get(Properties.CHEST_TYPE) == ChestType.SINGLE
+                    && !world.getBlockState(t.pos.offset(ChestBlock.getFacing(t.wanted()))).isReplaceable()) return false;
+            return PrintStates.progress(t.wanted(), t.before, result);
+        } finally {
+            player.setYaw(oldYaw);
+            player.setPitch(oldPitch);
+        }
+    }
+
+    // Calling onUse to test a support could open a menu or flip a switch. Detect overrides by
+    // their types once per block class, independent of Yarn/intermediary names.
+    private static final ClassValue<Boolean> USE_ACTION = new ClassValue<>() {
+        @Override protected Boolean computeValue(Class<?> type) {
+            for (Class<?> c = type; c != Block.class && c != AbstractBlock.class; c = c.getSuperclass()) {
+                for (var method : c.getDeclaredMethods()) {
+                    if (method.getReturnType() != ActionResult.class) continue;
+                    var args = method.getParameterTypes();
+                    if (Arrays.equals(args, new Class<?>[]{BlockState.class, World.class, BlockPos.class,
+                            PlayerEntity.class, BlockHitResult.class})
+                            || Arrays.equals(args, new Class<?>[]{ItemStack.class, BlockState.class, World.class,
+                            BlockPos.class, PlayerEntity.class, Hand.class, BlockHitResult.class})) return true;
+                }
+            }
+            return false;
+        }
+    };
+
+    static boolean interactive(BlockState state) {
+        return state.hasBlockEntity() || USE_ACTION.get(state.getBlock().getClass());
+    }
+}

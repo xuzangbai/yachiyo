@@ -62,6 +62,13 @@ public final class ServerMovementState {
     private ServerMovementState() {
     }
 
+    /** Modern vanilla item use carries its own angles, independent of movement. */
+    public static void onItemRotation(ClientPlayerEntity player) {
+        if (!hasSnapshot(player)) return;
+        yaw = player.getYaw();
+        pitch = player.getPitch();
+    }
+
     /** Folds one outgoing movement packet into the mirror. */
     public static void onMovePacket(PlayerMoveC2SPacket packet) {
         if (packet == null) {

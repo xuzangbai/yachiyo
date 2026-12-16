@@ -203,6 +203,7 @@ public final class YachiyoC implements ClientModInitializer {
      * 尖括号里是这次被切换的功能名 + 它的新状态。
      */
     private static void notifySetting(Module module, Setting<?> setting, Text sign, Text state) {
+        if (!module.toggleFeedback()) return;
         boolean moduleOn = module.enabled();
         Text line = Chat.prefix()
                 .append(Text.literal(moduleOn ? "+ " : "- ")
