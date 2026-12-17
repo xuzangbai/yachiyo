@@ -1,5 +1,6 @@
 package dev.yachiyoc.combat;
 
+import net.minecraft.entity.Entity;
 import net.minecraft.util.math.Box;
 import net.minecraft.util.math.MathHelper;
 import net.minecraft.util.math.Vec3d;
@@ -124,6 +125,22 @@ public final class GrimReach {
                 MathHelper.clamp(eye.x, box.minX, box.maxX),
                 MathHelper.clamp(eye.y, box.minY, box.maxY),
                 MathHelper.clamp(eye.z, box.minZ, box.maxZ));
+    }
+
+    /** 按实际碰撞箱选方向。目标超出射程时返回 null，接近上限时尽量让瞄点落在箱内。 */
+    public static Vec3d clientDirection(Vec3d eye, Entity target, double reach) {
+        // 远端怪物停下后仍可能保留击退速度。按速度平移会让下一刻的真实碰撞箱检查连续失败。
+        Box box = target.getBoundingBox();
+        Vec3d closest = closestPoint(eye, box);
+        double room = reach - eye.distanceTo(closest);
+        if (room < 0.0D) return null;
+        Vec3d center = box.getCenter();
+        Vec3d dir = center.subtract(eye).normalize();
+        if (dir.lengthSquared() < EPS) return new Vec3d(0, 0, 1);
+        if (!Double.isNaN(entry(eye, dir, box, reach))) return dir;
+        // 从最近点朝中心走的距离不超过剩余射程，三角不等式保证瞄点仍在范围内。
+        Vec3d inside = closest.add(center.subtract(closest).normalize().multiply(room));
+        return inside.subtract(eye).normalize();
     }
 
     /**

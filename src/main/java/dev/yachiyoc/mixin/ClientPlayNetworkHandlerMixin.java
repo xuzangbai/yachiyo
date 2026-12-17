@@ -6,6 +6,7 @@ import dev.yachiyoc.module.impl.combat.PacketMine;
 import dev.yachiyoc.module.impl.tools.AutoFill;
 import dev.yachiyoc.module.impl.tools.elytra.AutoElytra;
 import dev.yachiyoc.module.impl.tools.printer.SchematicPrinter;
+import dev.yachiyoc.rotation.ClientSilentRotation;
 import net.minecraft.network.packet.s2c.play.PlayerActionResponseS2CPacket;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.network.ClientPlayNetworkHandler;
@@ -36,6 +37,14 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
  */
 @Mixin(ClientPlayNetworkHandler.class)
 public abstract class ClientPlayNetworkHandlerMixin {
+    // Let vanilla apply absolute or relative corrections to the user's current view.
+    @Inject(method = {"onPlayerPositionLook", "onPlayerRotation"}, at = @At(value = "INVOKE", target =
+            "Lnet/minecraft/network/NetworkThreadUtils;forceMainThread(Lnet/minecraft/network/packet/Packet;Lnet/minecraft/network/listener/PacketListener;Lnet/minecraft/network/PacketApplyBatcher;)V",
+            shift = At.Shift.AFTER))
+    private void yachiyoc$releaseCamera(CallbackInfo ci) {
+        ClientSilentRotation.cancel();
+    }
+
     private static AutoElytra yachiyoc$expedition() {
         var modules = YachiyoC.modules();
         return modules != null && modules.byId("auto_elytra") instanceof AutoElytra e && e.enabled() ? e : null;

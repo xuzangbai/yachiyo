@@ -3,6 +3,7 @@ package dev.yachiyoc.module.impl.render;
 import dev.yachiyoc.module.TriggerMode;
 import dev.yachiyoc.module.setting.BoolSetting;
 import dev.yachiyoc.module.setting.DoubleSetting;
+import dev.yachiyoc.rotation.ClientSilentRotation;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.option.Perspective;
 import net.minecraft.util.math.MathHelper;
@@ -86,8 +87,8 @@ public final class CameraOptions {
         public void tickWorld(MinecraftClient client) {
             if (tracking) return;
             tracking = true;
-            yaw = client.player.getYaw();
-            pitch = client.player.getPitch();
+            yaw = ClientSilentRotation.viewYaw(client.player, client.player.getYaw());
+            pitch = ClientSilentRotation.viewPitch(client.player, client.player.getPitch());
             previous = client.options.getPerspective();
             tookPerspective = previous.isFirstPerson() && thirdPerson.get();
             if (tookPerspective) client.options.setPerspective(Perspective.THIRD_PERSON_BACK);

@@ -47,7 +47,7 @@ public final class Config extends Module {
     public final DoubleSetting loadingVolume = add(new DoubleSetting("client.config", "loading_volume", 0.5, 0, 1, 0.05));
     public final EnumSetting<RotationMode> rotationMode = add(new EnumSetting<>(
             "client.config", "rotation_mode", RotationMode.class,
-            RotationMode.SILENT_MOVEMENT, RotationManager::setDefaultMode));
+            RotationManager.DEFAULT_MODE, RotationManager::setDefaultMode));
     public final FontSetting font = add(new FontSetting("client.config", "font"));
     public final StringSetting displayPrefix =
             add(new StringSetting("client.config", "chat_prefix", "YachiyoC", Chat::setDisplayName));

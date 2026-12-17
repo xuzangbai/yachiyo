@@ -6,5 +6,6 @@ public enum RotationMode {
     DELAY_MOVEMENT,
     MOVEMENT_POST,
     LEGACY_SILENT,
-    SILENT_MOVEMENT
+    SILENT_MOVEMENT,
+    CLIENT_SILENT
 }

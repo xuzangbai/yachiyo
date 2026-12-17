@@ -19,6 +19,8 @@ import net.minecraft.util.math.MathHelper;
  *       转头包再出手）实测在低版本服务端上会被按 Post 判掉、并触发拉回，所以保留旧别名。</li>
  *   <li>{@link RotationMode#SILENT_MOVEMENT}: Hachimi style, the entity rotation is held for the
  *       whole tick so the movement packet carries it, and the camera is restored at tick end.</li>
+ *   <li>{@link RotationMode#CLIENT_SILENT}: keep the player turned through the next action, with
+ *       independent mouse look, camera and camera-relative keyboard input.</li>
  *   <li>{@link RotationMode#LEGACY_SILENT}: "低版本静默". A real movement packet carrying the aim
  *       rotation is pushed at the <em>server known position</em>, the action runs in the very same
  *       tick right after it, and the camera is never touched. Vanilla pushes the camera rotation
@@ -29,7 +31,8 @@ public final class RotationManager {
     /** How far the mirrored server position may be from the player before it is not trusted. */
     private static final double POSITION_TRUST_SQ = 3.0D * 3.0D;
 
-    private static RotationMode defaultMode = RotationMode.SILENT_MOVEMENT;
+    public static final RotationMode DEFAULT_MODE = RotationMode.CLIENT_SILENT;
+    private static RotationMode defaultMode = DEFAULT_MODE;
     private static boolean pending;
     private static RotationMode pendingMode;
     private static float oldYaw;
@@ -54,7 +57,10 @@ public final class RotationManager {
     private static float postAttackPitch;
 
     static {
-        ClientTickEvents.START_CLIENT_TICK.register(client -> flushPostAttack());
+        ClientTickEvents.START_CLIENT_TICK.register(client -> {
+            ClientSilentRotation.startTick(client.player);
+            flushPostAttack();
+        });
         ClientTickEvents.END_CLIENT_TICK.register(client -> endTick());
     }
 
@@ -69,7 +75,7 @@ public final class RotationManager {
     }
 
     public static void setDefaultMode(RotationMode mode) {
-        defaultMode = mode == null ? RotationMode.SILENT_MOVEMENT : mode;
+        defaultMode = mode == null ? DEFAULT_MODE : mode;
     }
 
     public static RotationMode resolve(RotationChoice choice) {
@@ -83,6 +89,7 @@ public final class RotationManager {
             case MOVEMENT_POST -> RotationMode.MOVEMENT_POST;
             case LEGACY_SILENT -> RotationMode.LEGACY_SILENT;
             case SILENT_MOVEMENT -> RotationMode.SILENT_MOVEMENT;
+            case CLIENT_SILENT -> RotationMode.CLIENT_SILENT;
         };
     }
 
@@ -94,6 +101,11 @@ public final class RotationManager {
         }
         if (mode == null || mode == RotationMode.NONE) {
             action.run();
+            return;
+        }
+        if (ClientSilentRotation.active()) return;
+        if (mode == RotationMode.CLIENT_SILENT) {
+            if (!hasPendingAttack()) ClientSilentRotation.begin(player, yaw, pitch, action);
             return;
         }
         if (mode == RotationMode.MOVEMENT_POST) {
@@ -129,7 +141,7 @@ public final class RotationManager {
     /** Applies the aim only while sending movement and runs the action on the next tick. */
     public static boolean runAfterMovementAim(float yaw, float pitch, Runnable action) {
         ClientPlayerEntity player = MinecraftClient.getInstance().player;
-        if (player == null || hasPendingAttack()) return false;
+        if (player == null || hasPendingAttack() || ClientSilentRotation.active()) return false;
         scheduleMovement(player, RotationMode.DELAY_MOVEMENT, yaw, pitch, action, true);
         return true;
     }
@@ -284,6 +296,7 @@ public final class RotationManager {
      * tick, so the attack goes out {@code move(aim) → attack → move(camera)}.
      */
     public static void afterMovementPacket(ClientPlayerEntity player) {
+        ClientSilentRotation.afterMovement(player);
         if (!applied) {
             return;
         }
@@ -299,12 +312,13 @@ public final class RotationManager {
         pendingAction = null;
     }
 
-    /** 这一 tick 之后是否还有一次延后出手（延迟移动 / 静默移动会把攻击推到下一 tick）。 */
+    /** True only while an action is queued, including the wait for vanilla movement. */
     public static boolean hasPendingAttack() {
-        return pending || postAttack != null || hachimiActive;
+        return pending || postAttack != null || hachimiActive || ClientSilentRotation.hasPendingAction();
     }
 
     public static void clearAim() {
+        ClientSilentRotation.cancel();
         if (pending && !applied && !rotateOnSend && pendingMode == RotationMode.DELAY_MOVEMENT) {
             // 请求还没过 sendMovementPackets 就被取消（例如同一 tick 里模块被关掉），
             // 这里必须把实体角度还原，否则视角会永远停在瞄准角。

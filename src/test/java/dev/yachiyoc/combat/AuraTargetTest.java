@@ -14,6 +14,7 @@ import net.minecraft.entity.passive.PandaEntity;
 import net.minecraft.network.packet.c2s.common.SyncedClientOptions;
 import net.minecraft.server.network.ServerPlayerEntity;
 import net.minecraft.server.world.ServerWorld;
+import net.minecraft.util.math.Vec3d;
 import net.minecraft.world.level.ServerWorldProperties;
 
 import java.util.List;
@@ -37,6 +38,7 @@ public final class AuraTargetTest {
         player.setPosition(0, 64, 0);
         player.setYaw(0);
         player.setPitch(0);
+        checkClientAim(world, player.getEyePos());
         var aura = new Aura();
         var settings = aura.settings();
         assert settings.stream().anyMatch(s -> s.id().equals("filter_neutral") && Boolean.TRUE.equals(s.get()));
@@ -137,6 +139,32 @@ public final class AuraTargetTest {
         golem.onDamaged(world.getDamageSources().playerAttack(player));
         assert !neutral.allows(golem) : "Recent damage alone must not keep a calm mob selected";
         System.out.println("Aura priority and neutral mob checks passed");
+    }
+
+    private static void checkClientAim(ServerWorld world, Vec3d eye) {
+        var zombie = EntityType.ZOMBIE.create(world, SpawnReason.COMMAND);
+        var chicken = EntityType.CHICKEN.create(world, SpawnReason.COMMAND);
+        zombie.setPosition(0, 64, 1.3);
+        chicken.setPosition(0, 64, 0.48);
+        for (var target : List.of(zombie, chicken)) {
+            var basic = GrimReach.clientDirection(eye, target, 3);
+            assert basic != null;
+            target.setVelocity(0.25, 0, 0);
+            var dir = GrimReach.clientDirection(eye, target, 3);
+            assert basic.equals(dir) : "Residual knockback must not move a stationary target";
+            assert !Double.isNaN(GrimReach.entry(eye, dir, target.getBoundingBox(), 3));
+            assert Double.isNaN(GrimReach.entry(eye, dir, target.getBoundingBox().offset(2, 0, 0), 3))
+                    : "Recheck the actual box if the target moves away during the turn";
+        }
+
+        // Only the near corner is reachable. Aiming at the center misses at this distance.
+        zombie.setPosition(2.4, 64, 2.4);
+        var box = zombie.getBoundingBox();
+        assert Double.isNaN(GrimReach.entry(eye, box.getCenter().subtract(eye).normalize(), box, 3));
+        var dir = GrimReach.clientDirection(eye, zombie, 3);
+        assert dir != null && !Double.isNaN(GrimReach.entry(eye, dir, box, 3));
+        assert GrimReach.clientDirection(eye, zombie, 2.85) == null : "Respect the reach margin";
+        assert GrimReach.clientDirection(box.getCenter(), zombie, 3).lengthSquared() > 0;
     }
 
     private static void syncFlags(MobEntity source, MobEntity mirror) {

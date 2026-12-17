@@ -24,6 +24,7 @@ import dev.yachiyoc.render.Render3DCallbacks;
 import dev.yachiyoc.render.esp.EspMode;
 import dev.yachiyoc.render.esp.EspRenderer;
 import dev.yachiyoc.render.esp.EspStyle;
+import dev.yachiyoc.rotation.ClientSilentRotation;
 import dev.yachiyoc.rotation.RotationChoice;
 import dev.yachiyoc.rotation.RotationManager;
 import dev.yachiyoc.rotation.RotationMode;
@@ -299,9 +300,14 @@ public final class Aura extends Module {
 
     private Entity priorityTarget(ClientPlayerEntity player, List<Entity> nearby) {
         if (priorityTargets.count() == 0) return null;
-        var filter = TargetSelector.Filter.priority(range.get(), Set.copyOf(priorityTargets.selected()),
-                grimEyeHeight.get());
+        boolean clientSilent = RotationManager.resolve(rotation.get()) == RotationMode.CLIENT_SILENT;
+        var filter = TargetSelector.Filter.priority(clientSilent ? clientReach(player) : range.get(),
+                Set.copyOf(priorityTargets.selected()), !clientSilent && grimEyeHeight.get());
         return TargetSelector.findBest(player, nearby, filter);
+    }
+
+    private double clientReach(ClientPlayerEntity player) {
+        return Math.min(range.get(), player.getEntityInteractionRange());
     }
 
     private static boolean expeditionUsingHand() {
@@ -316,12 +322,21 @@ public final class Aura extends Module {
         return priorityTargets.count() == 0 || priorityTarget(player, TargetSelector.nearby(player, range.get())) == null;
     }
 
-    /** 弹射物可能在下一个 tick 就命中，直接用当前手持物出手，不等待换手或延迟旋转。 */
+    /** 优先目标始终使用当前手持物。客户端静默需要等原版同步朝向。 */
     private void attackPriority(MinecraftClient client, ClientPlayerEntity player, Entity target) {
         attackTarget = target;
         RotationManager.clearAim();
         Vec3d direction = GrimReach.directionFor(player.getEyePos(), target.getBoundingBox(), range.get());
         float[] angles = RotationManager.anglesTo(direction.x, direction.y, direction.z);
+        if (RotationManager.resolve(rotation.get()) == RotationMode.CLIENT_SILENT) {
+            RotationManager.run(RotationMode.CLIENT_SILENT, angles[0], angles[1], () -> {
+                if (enabled() && target.getEntityWorld() == client.world && stillAimedAt(player, target)
+                        && priorityTarget(player, TargetSelector.nearby(player, range.get())) == target) {
+                    AttackScheduler.attackNow(client, player, target);
+                }
+            });
+            return;
+        }
         RotationManager.snapAim(player, angles[0], angles[1]);
         try {
             AttackScheduler.attackNow(client, player, target);
@@ -354,22 +369,28 @@ public final class Aura extends Module {
             logGate("paused (eating)");
             return;
         }
+        RotationMode rotationMode = RotationManager.resolve(rotation.get());
+        boolean clientSilent = rotationMode == RotationMode.CLIENT_SILENT;
+        boolean multipleEyes = !clientSilent && grimEyeHeight.get();
+        // 避免普通目标在射程余量内一直抢占更近、可以实际命中的目标。
+        double selectionRange = clientSilent
+                ? Math.min(clientReach(player), range.get() - reachMargin.get()) : range.get();
         Entity target;
         if (cabinGuard != null) {
-            var filter = new TargetSelector.Filter(range.get(), Set.of("minecraft:shulker"), false,
-                    grimEyeHeight.get(), targetPriority.get(), entity -> entity == cabinGuard);
+            var filter = new TargetSelector.Filter(selectionRange, Set.of("minecraft:shulker"), false,
+                    multipleEyes, targetPriority.get(), entity -> entity == cabinGuard);
             target = cabinGuard.getBlockPos().equals(guardPosition)
                     ? TargetSelector.findBest(player, nearby, filter) : null;
         } else {
             target = TargetSelector.findBest(player, nearby,
-                    new TargetSelector.Filter(range.get(), Set.copyOf(targets.selected()),
-                            throughWalls.get(), grimEyeHeight.get(), targetPriority.get(),
+                    new TargetSelector.Filter(selectionRange, Set.copyOf(targets.selected()),
+                            throughWalls.get(), multipleEyes, targetPriority.get(),
                             entity -> !filterNeutral.get() || neutralMobs.allows(entity)));
         }
         if (target == null) {
             RotationManager.clearAim();
             attackTarget = null;
-            logNearestDistances(client, player);
+            logNearestDistances(client, player, multipleEyes, selectionRange);
             // 没有目标了才把手切回去（“攻击后切回”模式的语义：范围里还有人就一直拿着刀）
             if (swap) {
                 GhostHand.release(player);
@@ -379,7 +400,7 @@ public final class Aura extends Module {
         // 渲染层画的就是这一个（换目标时框会直接跟过去）
         attackTarget = target;
         Debug.logThrottled("aura", 2000L, "target %s %s (range %.2f)",
-                target.getType(), TargetSelector.describeDistances(player, target), range.get());
+                target.getType(), TargetSelector.describeDistances(player, target), selectionRange);
         // 切锤：满足条件时这一 tick 用锤，否则用配置的武器种类
         WeaponCategory category = maceMode(player) ? WeaponCategory.MACE : weaponType.get();
         // 切锤固定走静默换手（换上去 → 打 → 同一 tick 换回），不受“切换模式”影响
@@ -389,74 +410,28 @@ public final class Aura extends Module {
             GhostHand.hold(player, category, swapInventory.get(), true);
         }
 
-        RotationMode rotationMode = RotationManager.resolve(rotation.get());
-        // 这两档是"本 tick 把角度写进实体、下一 tick 才出刀"：出刀那一刻你的脚底已经又走了一 tick，
-        // 垂直速度（跳/落）动辄 0.4~1.5 格，比水平 0.28 大得多 —— 高低差对拼时 Reach 就是这么爆的。
-        // 所以按"下一 tick 的位置"来量、来瞄。
-        boolean deferredAttack = rotationMode == RotationMode.SILENT_MOVEMENT
-                || rotationMode == RotationMode.DELAY_MOVEMENT;
-        Vec3d feet = deferredAttack ? player.getEntityPos().add(player.getVelocity()) : player.getEntityPos();
-        // 量距离 / 选方向都用「和 Grim 同口径」的箱子：
-        //   ① 客户端看到的（插值后）
-        //   ② 服务端已知位置的箱（getTrackedPosition）—— Grim 量距离用的就是它那边的位置
-        //
-        // 不再用 withHistory 按"目标速度"把上一 tick 位置并进来：那是个**单向放宽**——
-        // Grim 的插值并集 3 步就收敛了，而客户端手里的 getVelocity()（击退/跳跃后）会保留很久，
-        // 结果是"我们的箱子比它宽 0.4~0.6"，第一刀就被放行、然后被它按真实箱子报出来。
-        // ② 只会让箱子变小/变远（更严），不会再犯这个错。
-        Box targetBox = target.getBoundingBox();
-        if (deferredAttack) {
-            targetBox = targetBox.offset(target.getVelocity());
-        }
-        // 两份箱子，取"更差的（距离更大的）"那份当门限：
-        //   ① 现在的位置（客户端箱 ∪ 服务端已知位置箱）
-        //   ② 目标下一 tick 的位置（按它当前速度外推）
-        //
-        // 为什么要有 ②：客户端看到的目标位置永远滞后一个 tick ——
-        //   · 目标**靠近**时，我们手里的位置比真实更远 → 量出来偏大 → 本来就保守，②不会更差；
-        //   · 目标**后退**时，我们手里的位置比真实更近 → 量出来偏小 → 被放行，然后 Grim 按
-        //     "又走远了一 tick"的箱子报出来。把 ② 并进判定，刚好补掉这一 tick。
-        Box boxNow = serverAwareBox(targetBox, target);
-        Box boxNext = boxNow.offset(target.getVelocity());
-        // 逐候选眼高（1.62 / 1.27 / 0.4）各算一套方向，取入射距离最短的那一组。
-        // 目标是"我们在高处、目标在低处"时，0.4 那只眼能比 1.62 少算 0.5 格以上。
-        // 关掉「Grim 眼高」就只传真实眼高 —— 方向从真实眼算、距离也只按真实眼量，退回单眼口径。
-        double[] eyes = grimEyeHeight.get()
-                ? GrimReach.GRIM_EYES
-                : new double[]{player.getEyeHeight(player.getPose())};
-        GrimReach.Aim aim = worse(GrimReach.bestAim(feet, boxNow, range.get(), eyes),
-                GrimReach.bestAim(feet, boxNext, range.get(), eyes));
-        if (aim == null) {
-            logGate(grimEyeHeight.get()
-                    ? "wait — 三只候选眼都打不进箱子（会吃 Hitboxes）"
-                    : "wait — 真实眼打不进箱子（会吃 Hitboxes）");
-            return;
-        }
-        float[] angles = RotationManager.anglesTo(aim.dir().x, aim.dir().y, aim.dir().z);
         double delay = attackDelay.get();
-        if (!cooldownReady(player, delay)) {
-            return;
-        }
-        // 门限按 range 整打（SLM 的 combat.att-range 默认 0 = 按 3.0 整打，一点不扣），
-        // 只留 0.01 吸收 yaw/pitch 的浮点量化。
-        if (!(aim.distance() <= range.get() - reachMargin.get())) {
-            logGate("wait — grimReach=%.3f (limit %.3f, eye=%.2f, eyes=%s, yaw=%.1f pitch=%.1f, deferred=%s)",
-                    aim.distance(), range.get() - reachMargin.get(),
-                    aim.eyeHeight(), grimEyeHeight.get() ? "grim" : "single",
-                    angles[0], angles[1], deferredAttack);
-            return;
-        }
+        if (!cooldownReady(player, delay)) return;
+
+        boolean deferredAttack = clientSilent || rotationMode == RotationMode.SILENT_MOVEMENT
+                || rotationMode == RotationMode.DELAY_MOVEMENT;
+        float[] angles = clientSilent
+                ? clientAngles(player, target, selectionRange)
+                : predictedAngles(player, target, deferredAttack, multipleEyes);
+        if (angles == null) return;
         RotationManager.run(rotationMode, angles[0], angles[1], () -> {
             if ((deferredAttack || rotationMode == RotationMode.MOVEMENT_POST)
                     && !canFinishAttack(client, player, target)) {
                 return;
             }
+            if (clientSilent && !stillAimedAt(player, target)) {
+                logGate("wait — aim changed before attack, target=%s eye=%.3f yaw=%.1f pitch=%.1f",
+                        target.getType(), TargetSelector.reach(player.getEyePos(), target), player.getYaw(), player.getPitch());
+                return;
+            }
             try {
-                // 出手前先把「位置 + 瞄准角」立刻发给服务端，再出刀。
-                // SLM 的 LegacySnapRotManager#snapAt、Hachimi 的 MovementTracker#Mj 都是这一步：
-                // 少了它，服务端手里的朝向/位置还是上一 tick 的，判距离时会算大（实测 3.16~3.42），
-                // 于是 Reach 报超距、伤害也被吞。
-                RotationManager.snapAim(player, angles[0], angles[1]);
+                // 客户端静默交给原版移动同步，其他模式保留原来的发包时序。
+                if (!clientSilent) RotationManager.snapAim(player, angles[0], angles[1]);
                 if (!swap) {
                     AttackScheduler.attack(client, player, target, delay);
                     return;
@@ -479,12 +454,66 @@ public final class Aura extends Module {
                     }
                 }
             } finally {
-                // 出刀后无条件再补一包瞄准角：它是"攻击后第一个 update 包"，
-                // 保证 Grim 那三个候选朝向全都是瞄准角，不会退化成用相机角量距离
-                // （站着不动 + 相机正好等于瞄准角时，原版一个朝向包都不发，就会出这种偏差）。
-                RotationManager.snapAfterAttack(player, angles[0], angles[1]);
+                if (!clientSilent) RotationManager.snapAfterAttack(player, angles[0], angles[1]);
             }
         });
+    }
+
+    /** 角色要走完一刻才出手。站在地面时，重力留下的负速度不会降低眼位。 */
+    private float[] clientAngles(ClientPlayerEntity player, Entity target, double reach) {
+        Vec3d velocity = player.getVelocity();
+        Vec3d eye = player.getEyePos().add(velocity.x,
+                player.isOnGround() ? Math.max(0, velocity.y) : velocity.y, velocity.z);
+        Vec3d dir = GrimReach.clientDirection(eye, target, reach);
+        if (dir == null) {
+            logGate("wait — target=%s predicted eye distance=%.3f (limit %.3f)",
+                    target.getType(), TargetSelector.reach(eye, target), reach);
+            return null;
+        }
+        float[] angles = RotationManager.anglesTo(dir.x, dir.y, dir.z);
+        if (player.input.getMovementInput().lengthSquared() > 0) {
+            Box box = target.getBoundingBox();
+            double radius = Math.min(box.getLengthX(), box.getLengthZ()) * 0.25;
+            double distance = box.getCenter().subtract(eye).horizontalLength();
+            float allowance = (float) Math.toDegrees(Math.atan2(radius, distance));
+            float aligned = ClientSilentRotation.alignYaw(player.getYaw(), angles[0], allowance);
+            if (!Double.isNaN(GrimReach.entry(eye, GrimReach.look(aligned, angles[1]), box, reach))) {
+                angles[0] = aligned;
+            }
+        }
+        return angles;
+    }
+
+    /** 其余旋转模式沿用原有的距离预测和眼高设置。 */
+    private float[] predictedAngles(ClientPlayerEntity player, Entity target, boolean deferredAttack, boolean multipleEyes) {
+        Vec3d feet = deferredAttack ? player.getEntityPos().add(player.getVelocity()) : player.getEntityPos();
+        Box box = target.getBoundingBox();
+        if (deferredAttack) box = box.offset(target.getVelocity());
+        Box boxNow = serverAwareBox(box, target);
+        Box boxNext = boxNow.offset(target.getVelocity());
+        double[] eyes = multipleEyes ? GrimReach.GRIM_EYES : new double[]{player.getEyeHeight(player.getPose())};
+        GrimReach.Aim aim = worse(GrimReach.bestAim(feet, boxNow, range.get(), eyes),
+                GrimReach.bestAim(feet, boxNext, range.get(), eyes));
+        if (aim == null) {
+            logGate(multipleEyes ? "wait — 三只候选眼都打不进箱子" : "wait — 真实眼打不进箱子");
+            return null;
+        }
+        float[] angles = RotationManager.anglesTo(aim.dir().x, aim.dir().y, aim.dir().z);
+        if (!(aim.distance() <= range.get() - reachMargin.get())) {
+            logGate("wait — grimReach=%.3f (limit %.3f, eye=%.2f, eyes=%s, yaw=%.1f pitch=%.1f, deferred=%s)",
+                    aim.distance(), range.get() - reachMargin.get(), aim.eyeHeight(), multipleEyes ? "grim" : "single",
+                    angles[0], angles[1], deferredAttack);
+            return null;
+        }
+        return angles;
+    }
+
+    /** Movement or the target may have changed since the turn was requested. */
+    private boolean stillAimedAt(ClientPlayerEntity player, Entity target) {
+        if (RotationManager.resolve(rotation.get()) != RotationMode.CLIENT_SILENT
+                || !target.isAlive() || (!throughWalls.get() && !player.canSee(target))) return false;
+        return !Double.isNaN(GrimReach.entry(player.getEyePos(), player.getRotationVec(1.0F),
+                target.getBoundingBox(), clientReach(player)));
     }
 
     /**
@@ -493,7 +522,8 @@ public final class Aura extends Module {
      * <p>{@code eye} = 真实眼睛(脚+1.62) → 箱子最近点；{@code bestEye} = 候选眼高里最近的；
      * {@code boxes} = 两个碰撞箱之间。哪个数超过 {@code 范围}，就是哪个口径在卡我们。
      */
-    private void logNearestDistances(MinecraftClient client, ClientPlayerEntity player) {
+    private void logNearestDistances(MinecraftClient client, ClientPlayerEntity player,
+                                     boolean multipleEyes, double selectionRange) {
         if (!Debug.enabled("aura") || client.world == null) {
             return;
         }
@@ -505,7 +535,7 @@ public final class Aura extends Module {
                     || living.isDead() || living.getHealth() <= 0.0F) {
                 continue;
             }
-            double distance = TargetSelector.nearest(player, entity);
+            double distance = TargetSelector.nearest(player, entity, multipleEyes);
             if (distance < best) {
                 best = distance;
                 nearest = entity;
@@ -513,7 +543,7 @@ public final class Aura extends Module {
         }
         if (nearest != null) {
             Debug.logThrottled("aura", 2000L, "no target — nearest %s %s (range %.2f)",
-                    nearest.getType(), TargetSelector.describeDistances(player, nearest), range.get());
+                    nearest.getType(), TargetSelector.describeDistances(player, nearest), selectionRange);
         }
     }
 

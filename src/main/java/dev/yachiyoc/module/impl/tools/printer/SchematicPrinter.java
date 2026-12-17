@@ -228,6 +228,7 @@ public final class SchematicPrinter extends Module {
         }
     }
 
+    // Client Silent starts earlier so KeyboardInput.tick can compensate for the new facing.
     private static boolean aimsOnMovement(RotationMode mode) {
         return mode == RotationMode.DELAY_MOVEMENT || mode == RotationMode.MOVEMENT_POST
                 || mode == RotationMode.SILENT_MOVEMENT;
@@ -295,7 +296,9 @@ public final class SchematicPrinter extends Module {
             continuation = null;
             return;
         }
-        RotationManager.runAfterMovementAim(continuation.yaw(), continuation.pitch(), () -> {});
+        if (mode == RotationMode.CLIENT_SILENT)
+            RotationManager.run(mode, continuation.yaw(), continuation.pitch(), () -> {});
+        else RotationManager.runAfterMovementAim(continuation.yaw(), continuation.pitch(), () -> {});
     }
 
     private PrintPlanner planner() {

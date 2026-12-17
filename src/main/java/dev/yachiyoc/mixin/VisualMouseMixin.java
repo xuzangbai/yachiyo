@@ -5,6 +5,7 @@ import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import dev.yachiyoc.module.impl.render.CameraOptions;
 import dev.yachiyoc.module.impl.render.RenderModule;
+import dev.yachiyoc.rotation.ClientSilentRotation;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.Mouse;
 import net.minecraft.client.network.ClientPlayerEntity;
@@ -34,6 +35,7 @@ abstract class VisualMouseMixin {
             target = "Lnet/minecraft/client/network/ClientPlayerEntity;changeLookDirection(DD)V"))
     private void yachiyoc$rotateCamera(ClientPlayerEntity player, double x, double y, Operation<Void> original) {
         var module = RenderModule.active("free_look", CameraOptions.FreeLook.class);
-        if (module == null || !module.move(MinecraftClient.getInstance(), x, y)) original.call(player, x, y);
+        if (module != null && module.move(MinecraftClient.getInstance(), x, y)) return;
+        if (!ClientSilentRotation.mouse(player, x, y)) original.call(player, x, y);
     }
 }

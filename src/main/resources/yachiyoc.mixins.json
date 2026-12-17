@@ -18,6 +18,7 @@
     "ClientPlayerInteractionManagerMixin",
     "PrinterBlockItemAccess",
     "PrinterInputMixin",
+    "RotationInputMixin",
     "ClientWorldAccessor",
     "ChatHudMixin",
     "ClickableWidgetAccessor",

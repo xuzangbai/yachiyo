@@ -129,6 +129,13 @@ tasks.register('breakConfirmationTest', JavaExec) {
     enableAssertions = true
 }
 
+tasks.register('clientSilentRotationTest', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'dev.yachiyoc.rotation.ClientSilentRotationTest'
+    enableAssertions = true
+}
+
 tasks.register('moonLayoutTest', JavaExec) {
     dependsOn testClasses
     classpath = sourceSets.test.runtimeClasspath
@@ -176,6 +183,7 @@ tasks.named('test', Test) {
     exclude 'dev/yachiyoc/item/FoodChecks.class'
     exclude 'dev/yachiyoc/platform/BaritonePauseTest.class'
     exclude 'dev/yachiyoc/combat/AuraTargetTest.class'
+    exclude 'dev/yachiyoc/rotation/ClientSilentRotationTest.class'
     exclude 'dev/yachiyoc/module/impl/combat/BreakConfirmationTest.class'
     exclude 'dev/yachiyoc/module/impl/tools/elytra/ShipPathfinderTest.class'
     exclude 'dev/yachiyoc/module/impl/tools/elytra/ShipPathfinderTest$*.class'
@@ -237,6 +245,7 @@ tasks.named('check') {
     dependsOn tasks.named('autoEatTest'), tasks.named('baritonePauseTest')
     dependsOn tasks.named('breakConfirmationTest')
     dependsOn tasks.named('auraTargetTest')
+    dependsOn tasks.named('clientSilentRotationTest')
     dependsOn tasks.named('shipPathfinderTest')
     dependsOn tasks.named('structureFinderTest')
     dependsOn tasks.named('shipRouteTest')

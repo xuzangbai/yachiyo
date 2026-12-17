@@ -5,6 +5,7 @@ import com.llamalad7.mixinextras.injector.ModifyReturnValue;
 import dev.yachiyoc.module.impl.render.HandView;
 import dev.yachiyoc.render.v1_21_11.BalloonWrist;
 import dev.yachiyoc.render.v1_21_11.HandViewRenderer;
+import dev.yachiyoc.rotation.ClientSilentRotation;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.network.AbstractClientPlayerEntity;
 import net.minecraft.client.render.command.OrderedRenderCommandQueue;
@@ -26,9 +27,24 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 public abstract class HeldItemRendererMixin {
     @Shadow @Final private MinecraftClient client;
 
-    @ModifyVariable(method = "renderItem(FLnet/minecraft/client/util/math/MatrixStack;"
+    private static final String YACHIYOC_RENDER_HANDS = "renderItem(FLnet/minecraft/client/util/math/MatrixStack;"
             + "Lnet/minecraft/client/render/command/OrderedRenderCommandQueue;"
-            + "Lnet/minecraft/client/network/ClientPlayerEntity;I)V", at = @At("STORE"), ordinal = 0)
+            + "Lnet/minecraft/client/network/ClientPlayerEntity;I)V";
+
+    @ModifyExpressionValue(method = YACHIYOC_RENDER_HANDS, at = @At(value = "INVOKE",
+            target = "Lnet/minecraft/client/network/ClientPlayerEntity;getYaw(F)F"))
+    private float yachiyoc$handYaw(float yaw) {
+        return ClientSilentRotation.viewYaw(client.player, yaw);
+    }
+
+    @ModifyExpressionValue(method = YACHIYOC_RENDER_HANDS, at = {
+            @At(value = "INVOKE", target = "Lnet/minecraft/client/network/ClientPlayerEntity;getPitch(F)F"),
+            @At(value = "INVOKE", target = "Lnet/minecraft/client/network/ClientPlayerEntity;getLerpedPitch(F)F")})
+    private float yachiyoc$handPitch(float pitch) {
+        return ClientSilentRotation.viewPitch(client.player, pitch);
+    }
+
+    @ModifyVariable(method = YACHIYOC_RENDER_HANDS, at = @At("STORE"), ordinal = 0)
     private Hand yachiyoc$displayedSwingHand(Hand original) {
         HandView view = HandView.activeFor(client.player);
         return view == null ? original : view.displayedSwingHand(original);

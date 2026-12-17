@@ -1,7 +1,6 @@
 package dev.yachiyoc.combat;
 
 import dev.yachiyoc.mixin.ClientPlayerEntityAccessor;
-import dev.yachiyoc.net.PostManager;
 import dev.yachiyoc.platform.Debug;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.minecraft.client.MinecraftClient;
@@ -12,7 +11,6 @@ import net.minecraft.entity.player.PlayerInventory;
 import net.minecraft.item.ItemStack;
 import net.minecraft.network.packet.c2s.play.ClientCommandC2SPacket;
 import net.minecraft.network.packet.c2s.play.PlayerInputC2SPacket;
-import net.minecraft.network.packet.c2s.play.UpdateSelectedSlotC2SPacket;
 import net.minecraft.screen.slot.SlotActionType;
 import net.minecraft.util.PlayerInput;
 
@@ -24,8 +22,8 @@ import java.util.OptionalInt;
  *
  * <p>把目标武器换到手上，用完再换回来：
  * <ul>
- *   <li><b>快捷栏</b>：{@code PlayerInventory#setSelectedSlot} + 发
- *       {@code UpdateSelectedSlotC2SPacket}，等价于 SLM 的 {@code syncSelectedHotbar}；</li>
+ *   <li><b>快捷栏</b>：只修改本地选中格。原版交互管理器在 tick 和攻击前同步槽位，
+ *       同时更新它的槽位记录。手动补包会重复发送，延迟补包还可能覆盖下一次切换。</li>
  *   <li><b>背包（9..35）</b>：容器 {@code ClickSlot(SWAP)} 把背包格子换进当前手。
  *       点之前先 {@link #flushForInventoryAction}（停冲刺 + 清一次输入包），
  *       对应 SLM 的 {@code sendPacketsForInventoryAction}。</li>
@@ -90,19 +88,8 @@ public final class GhostHand {
         hotBarRestore = null;
         if (restore != null) {
             player.getInventory().setSelectedSlot(restore);
-            slideSyncHotbar(restore);
         }
         serviceSilent(player);
-    }
-
-    /** 快捷栏换回：本地槽位立刻改，包推到下一个服务器事务（SLM 的 {@code addNextTransactionAction}）。 */
-    private static void slideSyncHotbar(int slot) {
-        PostManager.queueNextTransaction(() -> {
-            ClientPlayerEntity current = MinecraftClient.getInstance().player;
-            if (current != null) {
-                sendSelectedSlot(current, slot);
-            }
-        });
     }
 
     /**
@@ -130,7 +117,7 @@ public final class GhostHand {
             if (pending == null && remember) {
                 pending = Pending.hotbar(selected, true);
             }
-            setHotbar(player, index);
+            inventory.setSelectedSlot(index);
             return true;
         }
         // 背包格子：已经换过一次就不动（SLM 里点容器是不看界面的，ClickGUI 开着也能换，这里保持一致）
@@ -156,7 +143,7 @@ public final class GhostHand {
             return;
         }
         if (state.hotbarSlot >= 0) {
-            // 快捷栏：tick 末尾改本地，包走下一个事务
+            // 在本刻的攻击结束后切回，由原版同步最终选中格。
             hotBarRestore = state.hotbarSlot;
             return;
         }
@@ -365,17 +352,6 @@ public final class GhostHand {
         return !expected.isEmpty() && !stack.isEmpty()
                 && stack.getItem() == expected.getItem()
                 && stack.getCount() == expected.getCount();
-    }
-
-    private static void setHotbar(ClientPlayerEntity player, int slot) {
-        player.getInventory().setSelectedSlot(slot);
-        sendSelectedSlot(player, slot);
-    }
-
-    private static void sendSelectedSlot(ClientPlayerEntity player, int slot) {
-        if (player.networkHandler != null) {
-            player.networkHandler.sendPacket(new UpdateSelectedSlotC2SPacket(slot));
-        }
     }
 
     /** 容器 SWAP 点击：把 {@code handlerSlot} 和 {@code hotbarButton} 那一格互换；点前后处理冲刺/输入包。 */
