@@ -19,12 +19,16 @@ final class ShipTakeoff {
     /** Search outwards in small batches. Baritone can choose any reachable site in a batch. */
     static final class SiteSearch {
         private final BlockPos origin;
+        private final Vec3d standingVelocity;
         private final Iterator<BlockPos> remaining;
         private final List<BlockPos> sites = new ArrayList<>();
         private int walkingTicks;
 
-        SiteSearch(BlockPos origin) {
+        SiteSearch(BlockPos origin, double gravity) {
             this.origin = origin;
+            // Grounded movement retains gravity and drag. Zero would admit level
+            // paths along the floor that the real takeoff rejects on arrival.
+            standingVelocity = new Vec3d(0,-gravity*.98,0);
             remaining = BlockPos.iterateOutwards(origin,16,12,16).iterator();
         }
 
@@ -41,7 +45,7 @@ final class ShipTakeoff {
                 float yaw = (float)Math.toDegrees(Math.atan2(-delta.x,delta.z));
                 Box body = Box.of(feet.add(0,.9,0),.6,1.8,.6);
                 // Probe on a separate instance so speculative sites never become the real launch.
-                if (new ShipTakeoff(clear).choose(body,Vec3d.ZERO,yaw,climbPitch,true) != null)
+                if (new ShipTakeoff(clear).choose(body,standingVelocity,yaw,climbPitch,true) != null)
                     sites.add(at.toImmutable());
             }
         }
@@ -73,6 +77,12 @@ final class ShipTakeoff {
     }
 
     Course launchCourse() { return guidingLaunch ? course : null; }
+
+    static boolean readyToDeploy(double verticalSpeed, boolean jumpedLastTick) {
+        // At the highest position gravity has already made the next step non-positive.
+        // Vanilla opens the wings only on a fresh jump press.
+        return verticalSpeed <= 0 && !jumpedLastTick;
+    }
 
     boolean landedBackThreeTimes(Box body, boolean grounded) {
         if (!guidingLaunch) return false;
@@ -111,23 +121,22 @@ final class ShipTakeoff {
             }
             return course;
         }
+        course = findCourse(targetYaw,climbPitch,candidate -> clearAhead(body,velocity,candidate,headroom,
+                preview == null ? null : candidate.equals(direct) ? preview.forward : preview.candidate));
+        if (preview != null && course != null) preview.selectCandidate(!course.equals(direct));
+        return course;
+    }
+
+    static Course findCourse(float targetYaw, float climbPitch, Predicate<Course> allowed) {
         for (float pitch : new float[]{climbPitch, -85, -30, 0}) {
             for (int turn : TURNS) {
-                Course candidate = new Course(targetYaw + turn, pitch);
-                boolean straight = turn == 0 && pitch == climbPitch;
-                FlightPreview.Trace path = preview == null ? null : straight ? preview.forward : preview.candidate;
-                if (clearAhead(body, velocity, candidate, headroom, path)) {
-                    if (preview != null && !straight) preview.selectCandidate(true);
-                    course = candidate;
-                    return course;
-                }
+                Course candidate = new Course(turn == 0 ? targetYaw : targetYaw + turn, pitch);
+                if (allowed.test(candidate)) return candidate;
             }
         }
         // A narrow shaft can have clear sky directly overhead with no diagonal exit.
         Course vertical = new Course(targetYaw, -90);
-        course = clearAhead(body, velocity, vertical, headroom, preview == null ? null : preview.candidate) ? vertical : null;
-        if (preview != null && course != null) preview.selectCandidate(true);
-        return course;
+        return allowed.test(vertical) ? vertical : null;
     }
 
     boolean canJoinCruise(Box body, Vec3d velocity, float targetYaw, float cruisePitch, boolean followingRoute) {

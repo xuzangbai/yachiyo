@@ -297,9 +297,22 @@ final class ShipActions {
         return true;
     }
 
+    private int readyRocketSlot(double intervalSeconds) {
+        if (!rocketTimer.ready(mc.player.age,intervalSeconds)) return -1;
+        return useSlot(mc.player.getInventory(),equipmentHandler(),Items.FIREWORK_ROCKET);
+    }
+
     boolean rocketAvailable(double intervalSeconds) {
-        return rocketTimer.ready(mc.player.age,intervalSeconds)
-                && useSlot(mc.player.getInventory(),equipmentHandler(),Items.FIREWORK_ROCKET) >= 0;
+        return readyRocketSlot(intervalSeconds) >= 0;
+    }
+
+    boolean prepareLaunchRocket(double intervalSeconds) {
+        int slot = readyRocketSlot(intervalSeconds);
+        if (slot < 0) return false;
+        if (slot == PlayerInventory.OFF_HAND_SLOT || PlayerInventory.isValidHotbarIndex(slot)) return true;
+        // A backpack swap costs a tick. Finish it on the ground so we can boost on the first glide tick.
+        equip(slot);
+        return false;
     }
 
     void boost(double intervalSeconds) {

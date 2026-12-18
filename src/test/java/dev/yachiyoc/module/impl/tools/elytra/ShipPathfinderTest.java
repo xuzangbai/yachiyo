@@ -102,7 +102,12 @@ public final class ShipPathfinderTest {
         checkLaunchSearch();
         var shipTakeoff = new ShipTakeoff(clearOfHull);
         var deckBody = new Box(6.2,11,7.2,6.8,12.8,7.8);
-        assert shipTakeoff.choose(deckBody, Vec3d.ZERO, 180, -65, true) != null : "No departure from the vanilla deck";
+        var launch = shipTakeoff.choose(deckBody, Vec3d.ZERO, 180, -65, true);
+        assert launch != null : "No departure from the vanilla deck";
+        var gliding = new FlightAvoidance.Motion(Box.of(deck.add(0,1.413,0),.6,.6,.6),
+                new Vec3d(0,-.1393,-.002),.08,false,true);
+        assert new FlightAvoidance(clearOfHull).steerLaunch(gliding,new FlightAvoidance.Course(180,-65,true),
+                launch,null,null).boost() : "No ignition from the vanilla deck";
         checkTakeoff();
         checkAirborneShipArrival(BlockPos.ofFloored(deck), clearOfHull);
         checkBowSafety(blocks,target);
@@ -266,7 +271,7 @@ public final class ShipPathfinderTest {
             assert sites.stream().allMatch(p -> p.getY()>opening.getY() && standable.test(p)
                     && !p.equals(opening.up())) : sites;
         }
-        var search = new ShipTakeoff.SiteSearch(roof.down(3));
+        var search = new ShipTakeoff.SiteSearch(roof.down(3),.08);
         while (search.searching()) search.scan(standable,clear,deck.toBottomCenterPos(),-65);
         assert search.sites().stream().anyMatch(p -> p.getY()>roof.getY()) : search.sites();
     }
@@ -275,7 +280,7 @@ public final class ShipPathfinderTest {
         BlockPos start = new BlockPos(0,70,0), low = start.east(), open = start.east(4);
         Box ceiling = new Box(-2,72,-2,3,74,3);
         Predicate<Box> clear = box -> !ceiling.intersects(box);
-        var search = new ShipTakeoff.SiteSearch(start);
+        var search = new ShipTakeoff.SiteSearch(start,.08);
         Set<BlockPos> supported = Set.of(start,low,open);
         Vec3d target = new Vec3d(0,130,100);
         int scans = 0;
@@ -287,7 +292,7 @@ public final class ShipPathfinderTest {
         search.reject(open);
         assert !search.searching() && search.sites().isEmpty();
 
-        var alternatives = new ShipTakeoff.SiteSearch(start);
+        var alternatives = new ShipTakeoff.SiteSearch(start,.08);
         while (alternatives.searching()) alternatives.scan(p -> p.getY()==70,clear,target,-65);
         Set<BlockPos> unreachable = Set.copyOf(alternatives.sites());
         assert !unreachable.isEmpty();
@@ -295,6 +300,14 @@ public final class ShipPathfinderTest {
         assert alternatives.walkTimedOut() && alternatives.searching();
         while (alternatives.searching()) alternatives.scan(p -> p.getY()==70,clear,target,-65);
         assert !alternatives.sites().isEmpty() && Collections.disjoint(unreachable,alternatives.sites());
+
+        // A level probe with zero vertical speed would approve every spot under this roof.
+        var covered = new Box(-7,74,-7,8,75,8);
+        var outside = start.east(9);
+        var sites = new ShipTakeoff.SiteSearch(start,.08);
+        while (sites.searching()) sites.scan(Set.of(low,outside)::contains,
+                b -> b.minY >= 70 && !covered.intersects(b),target,-65);
+        assert sites.sites().equals(List.of(outside)) : "Selected a site that rejects ignition on arrival";
     }
 
     private static void checkMiningDetour(Map<BlockPos,List<Box>> ship, Set<BlockPos> hull,
@@ -420,7 +433,13 @@ public final class ShipPathfinderTest {
     }
 
     private static void checkTakeoff() {
+        checkLaunchJump(.42,6);
+        checkLaunchJump(.62,8); // Jump Boost II
+        assert !ShipTakeoff.readyToDeploy(-.1,true) : "Release jump before trying to open the wings again";
+        assert ShipTakeoff.readyToDeploy(0,false) : "A flat apex is already high enough";
+        assert ShipTakeoff.readyToDeploy(-.4,false) : "No extra jump when already falling";
         checkLaunchBoost();
+        checkLaunchClearance();
         var obstacles = new ArrayList<Box>();
         var takeoff = new ShipTakeoff(area -> obstacles.stream().noneMatch(area::intersects));
         var body = new Box(.2,70,.2,.8,71.8,.8);
@@ -469,6 +488,55 @@ public final class ShipPathfinderTest {
         assert vertical != null && vertical.pitch() == -90;
         assert !shaft.canJoinCruise(body.offset(0, 12, 0), Vec3d.ZERO, 0, -65, false);
         assert shaft.canJoinCruise(body.offset(0, 21, 0), Vec3d.ZERO, 0, -65, false);
+    }
+
+    private static void checkLaunchJump(double speed,int apexTick) {
+        for (int tick=1;tick<=apexTick;tick++) {
+            speed = (speed-.08)*.98;
+            assert ShipTakeoff.readyToDeploy(speed,tick==1) == (tick==apexTick)
+                    : "Wrong wing timing at jump tick "+tick+" of "+apexTick;
+        }
+    }
+
+    private static void checkLaunchClearance() {
+        var direct = new FlightAvoidance.Course(0,-65,true);
+        var target = new Vec3d(.5,70,500);
+        var preview = new FlightPreview();
+        var wall = new Box(1,70,-2,2,79,6);
+        Predicate<Box> clear = box -> box.minY >= 70 && !wall.intersects(box);
+        // Reproduce a parallel departure with 0.165 blocks to spare and one only 0.01 from the wall.
+        for (double x : new double[]{.535,.69}) {
+            var takeoff = new ShipTakeoff(clear);
+            var deck = Box.of(new Vec3d(x,70.9,.5),.6,1.8,.6);
+            var heading = takeoff.choose(deck,new Vec3d(0,-.0784,0),0,-65,true);
+            assert heading != null;
+            var planner = new FlightAvoidance(clear);
+            var body = Box.of(new Vec3d(x,71.412903,.5),.6,.6,.6);
+            var first = new FlightAvoidance.Motion(body,new Vec3d(0,-.1393,.002),.08,false,true);
+            var course = planner.steerLaunch(first,direct,heading,preview,target);
+            assert course.boost() && course.yaw()>0 && !preview.detour.blocked : "No powered exit beside wall: "+course;
+            assert preview.detour.points.size()==29 && !planner.followingRoute();
+            // Thrust may not be visible yet. Restarting the full delay here predicts a false floor hit.
+            var pending = new FlightAvoidance.Motion(body.offset(0,-.201,.005),new Vec3d(0,-.201,.005),.08,true,false);
+            assert course.equals(planner.steerLaunch(pending,direct,heading,preview,target));
+            assert !preview.detour.blocked;
+
+            var towardsWall = new FlightAvoidance.Motion(body,new Vec3d(.25,-.1393,0),.08,false,true);
+            planner.reset();
+            assert !planner.steerLaunch(towardsWall,direct,heading,preview,target).boost()
+                    : "A real collision must prevent ignition";
+            assert planner.launchBlocked() : "Don't retry the same obstructed launch site";
+            planner.reset();
+            assert !planner.launchBlocked() && planner.steerLaunch(first,direct,heading,null,target).boost();
+        }
+        // A distant wall appears beyond the ground probe, but within the powered glide.
+        var tower = new Box(-2,98,14,3,114,15);
+        var planner = new FlightAvoidance(b -> b.minY>=70 && !tower.intersects(b));
+        var motion = new FlightAvoidance.Motion(Box.of(new Vec3d(.5,71.412903,.5),.6,.6,.6),
+                new Vec3d(0,-.1393,.002),.08,false,true);
+        var course = planner.steerLaunch(motion,direct,new ShipTakeoff.Course(0,-65),preview,target);
+        assert course.boost() && course.yaw()!=0 && course.pitch()==-65 && preview.forward.blocked
+                && !preview.detour.blocked : "Must be able to turn and boost before leaving the deck";
     }
 
     private static void checkLaunchBoost() {

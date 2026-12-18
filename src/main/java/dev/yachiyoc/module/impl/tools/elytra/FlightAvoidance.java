@@ -20,6 +20,8 @@ final class FlightAvoidance {
     private final Predicate<Box> clear;
     private final Predicate<Vec3d> loaded;
     private Course detour;
+    private ShipTakeoff.Course ignition;
+    private boolean launchBlocked;
     private int clearTicks, probeTicks;
     private final FlightRoute route;
     private final FlightPreview.Trace trial = new FlightPreview.Trace();
@@ -34,27 +36,50 @@ final class FlightAvoidance {
 
     void reset() {
         detour = null;
+        ignition = null;
+        launchBlocked = false;
         clearTicks = probeTicks = 0;
         route.reset();
     }
 
     boolean followingRoute() { return route.active(); }
+    boolean launchBlocked() { return launchBlocked; }
 
     Course steerLaunch(Motion m, Course direct, ShipTakeoff.Course launch, FlightPreview preview, Vec3d destination) {
-        if (launch!=null && !route.active() && (m.rocketAvailable || m.rocketActive)) {
-            Course powered=new Course(launch.yaw(),launch.pitch(),true);
-            if (preview!=null) preview.clear();
-            // Near the ground the rocket is what makes the launch possible. Check
-            // the whole climb with both immediate thrust and two ticks of delay.
-            FlightPreview.Trace selected = preview==null ? null : powered.equals(direct) ? preview.forward : preview.detour;
-            if (trace(m,powered,null,null,LOOKAHEAD,true,null,2)==LOOKAHEAD
-                    && trace(m,powered,null,null,LOOKAHEAD,true,selected)==LOOKAHEAD) {
-                if (preview!=null && !powered.equals(direct))
-                    trace(m,direct,null,null,LOOKAHEAD,m.rocketActive || direct.boost && m.rocketAvailable,preview.forward);
-                return powered;
+        if (launch==null || route.active() || !m.rocketAvailable && !m.rocketActive)
+            return steer(m,direct,null,preview,destination);
+        if (preview!=null) preview.clear();
+        if (m.rocketAvailable) {
+            // Recheck the deck heading with the actual glide velocity. Try other powered
+            // exits before cruise steering demands six ticks of unpowered coasting.
+            ignition = ShipTakeoff.findCourse(launch.yaw(),launch.pitch(),c -> clearLaunch(m,c,direct,preview));
+            launchBlocked = ignition == null;
+            if (launchBlocked) {
+                // Glide back down without firing. On touchdown we'll seek another launch site.
+                var glide = new Motion(m.body,m.velocity,m.gravity,false,false);
+                return steer(glide,new Course(direct.yaw,0,false),null,preview,null);
             }
+        } else {
+            // Once fired, keep the selected exit without restarting the ignition delay.
+            if (ignition == null) ignition = launch;
+            if (!clearLaunch(m,ignition,direct,preview)) return steer(m,direct,null,preview,destination);
         }
-        return steer(m,direct,null,preview,destination);
+        Course powered = new Course(ignition.yaw(),ignition.pitch(),true);
+        if (preview!=null && !powered.equals(direct)) traceLaunch(m,direct,preview.forward,0);
+        return powered;
+    }
+
+    private boolean clearLaunch(Motion m, ShipTakeoff.Course heading, Course direct, FlightPreview preview) {
+        Course c = new Course(heading.yaw(),heading.pitch(),true);
+        if (!m.rocketActive && (!traceLaunch(m,c,null,2) || !traceLaunch(m,c,null,1))) return false;
+        FlightPreview.Trace path = preview == null ? null : c.equals(direct) ? preview.forward : preview.candidate;
+        if (!traceLaunch(m,c,path,0)) return false;
+        if (preview!=null) preview.selectCandidate(!c.equals(direct));
+        return true;
+    }
+
+    private boolean traceLaunch(Motion m, Course course, FlightPreview.Trace path, int delay) {
+        return trace(m,course,null,null,LOOKAHEAD,m.rocketActive || course.boost,path,delay,true)==LOOKAHEAD;
     }
 
     Course steer(Motion motion, Course direct, Landing landing) {
@@ -268,11 +293,11 @@ final class FlightAvoidance {
     }
 
     private int trace(Motion motion, Course course, Landing landing, Correction correction, int ticks, boolean powered, FlightPreview.Trace path) {
-        return trace(motion,course,landing,correction,ticks,powered,path,0);
+        return trace(motion,course,landing,correction,ticks,powered,path,0,false);
     }
 
     private int trace(Motion motion, Course course, Landing landing, Correction correction, int ticks, boolean powered,
-                      FlightPreview.Trace path, int boostDelay) {
+                      FlightPreview.Trace path, int boostDelay, boolean launching) {
         if (correction!=null && correction.delay==0) course = correction.apply(course);
         Vec3d look = Vec3d.fromPolar(course.pitch, course.yaw);
         Vec3d forward = Vec3d.fromPolar(0, course.yaw);
@@ -321,6 +346,11 @@ final class FlightAvoidance {
                 swept = swept.withMinY(Math.max(landing.floor.y, swept.minY));
             }
             boolean open = clear.test(swept);
+            if (!open && launching && tick <= boostDelay + 1) {
+                // A wall alongside the starting position may already lie inside the
+                // cruise margin. Keep the entire swept body and both vertical margins.
+                open = clear.test(segment.expand(0,0.05,0));
+            }
             if (!open && landing!=null && low) {
                 // The cruise margin and a diagonal union can both clip a nearby corner even
                 // when the actual gliding body passes it. Check shorter sweeps before turning.

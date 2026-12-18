@@ -727,14 +727,18 @@ public final class AutoElytra extends Module {
         float cruisePitch = mc.player.getY() >= high.get() && flight.get() == Flight.ROCKET_GLIDE
                 ? angle.get().floatValue() : climbPitch;
         if (grounded) {
-            if (!a.rocketAvailable(rocketInterval.get())) { releaseJump(); return; }
-            var course = departure.choose(body,velocity,targetYaw,climbPitch,true,showFlightPaths.get() ? flightPreview : null);
+            // A landing can be reported one tick before the gliding pose ends.
+            if (gliding) { releaseJump(); return; }
+            if (!a.prepareLaunchRocket(rocketInterval.get())) { releaseJump(); return; }
+            var course = flightAvoidance.launchBlocked() ? null
+                    : departure.choose(body,velocity,targetYaw,climbPitch,true,showFlightPaths.get() ? flightPreview : null);
+            flightAvoidance.reset();
             if (course==null) {
                 releaseJump();
                 a.stopWalking();
                 departure = null;
                 if (launchSearch == null) {
-                    launchSearch = new ShipTakeoff.SiteSearch(mc.player.getBlockPos());
+                    launchSearch = new ShipTakeoff.SiteSearch(mc.player.getBlockPos(),mc.player.getFinalGravity());
                     Chat.info(label("seek_launch"));
                 } else launchSearch.reject(mc.player.getBlockPos());
                 return;
@@ -742,12 +746,20 @@ public final class AutoElytra extends Module {
             launchSearch = null;
             mc.player.setYaw(course.yaw());
             mc.player.setPitch(course.pitch());
-            takeoffJump=true;
-            mc.options.jumpKey.setPressed(true);
+            pressJump();
             return;
         }
         releaseJump();
-        if (!gliding && !a.openWings()) return;
+        if (!gliding) {
+            if (!ShipTakeoff.readyToDeploy(velocity.y,mc.player.input.playerInput.jump())) return;
+            // Let vanilla handle the second press and wait for gliding before using a rocket.
+            // Double-tapping jump with creative flight available would toggle flying instead.
+            if (!mc.player.getAbilities().allowFlying) {
+                pressJump();
+                return;
+            }
+            if (!a.openWings()) return;
+        }
         if (!returning && departure.canJoinCruise(body,velocity,targetYaw,cruisePitch,flightAvoidance.followingRoute())) {
             climbing=true;
             change(Phase.CRUISE);
@@ -820,6 +832,10 @@ public final class AutoElytra extends Module {
                     for (Box obstacle:shapes) if (box.intersects(obstacle)) return false;
                 }
         return true;
+    }
+    private void pressJump() {
+        takeoffJump = true;
+        mc.options.jumpKey.setPressed(true);
     }
     private void releaseJump() {
         if (takeoffJump) mc.options.jumpKey.setPressed(false);
@@ -1422,10 +1438,7 @@ public final class AutoElytra extends Module {
                 if (grounded && a.find(stack -> a.supportBlock(stack)==climbBlock)<0) climbStep = null;
                 return true;
             }
-            if (grounded) {
-                takeoffJump = true;
-                mc.options.jumpKey.setPressed(true);
-            }
+            if (grounded) pressJump();
             // Aim vertically from takeoff. Near the apex even the preceding movement
             // update has cleared the block, so the server can place it under our feet.
             mc.player.setPitch(90);
