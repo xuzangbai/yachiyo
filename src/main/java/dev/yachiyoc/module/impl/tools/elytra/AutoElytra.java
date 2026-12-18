@@ -9,7 +9,8 @@ import dev.yachiyoc.platform.Debug;
 import dev.yachiyoc.render.Render3DCallbacks;
 import dev.yachiyoc.ui.ShipStockScreen;
 import dev.yachiyoc.module.impl.tools.elytra.ShipStock.HeadRoute;
-import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import dev.yachiyoc.rotation.RotationManager;
+import dev.yachiyoc.rotation.RotationSource;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.fabricmc.loader.api.FabricLoader;
@@ -144,7 +145,7 @@ public final class AutoElytra extends Module {
                 clearButton(ExpeditionLog.Clear.STOPS),clearButton(ExpeditionLog.Clear.HEADS),
                 clearButton(ExpeditionLog.Clear.ALL));
         angle.visibleWhen(() -> flight.get() == Flight.ROCKET_GLIDE);
-        ClientTickEvents.START_CLIENT_TICK.register(this::tick);
+        RotationManager.registerFlight(this::planningFlight, this::tick);
         ClientPlayConnectionEvents.DISCONNECT.register((handler,client) -> { if (enabled()) setEnabled(false); });
         ClientLifecycleEvents.CLIENT_STOPPING.register(client -> { if (enabled()) setEnabled(false); });
         Render3DCallbacks.register(() -> {
@@ -363,6 +364,7 @@ public final class AutoElytra extends Module {
         if (trip.next < trip.route.size()) Chat.info(label("started",trip.next+1,trip.route.size()));
     }
     @Override public void onDisable() {
+        RotationManager.release(RotationSource.AUTO_ELYTRA);
         if (realtime != null) {
             realtime.cancel();
             realtime = null;
@@ -370,6 +372,7 @@ public final class AutoElytra extends Module {
         }
         flightPreview.clear();
         if (a != null) {
+            a.releasePacketMine();
             if (guard != null) guard.release();
             releaseJump();
             walker.stop();
@@ -412,6 +415,17 @@ public final class AutoElytra extends Module {
         if (guard != null && !inCabin()) guard.reset();
     }
     private boolean inCabin() { return phase == Phase.FRAME || phase == Phase.COLLECT || phase == Phase.CHESTS; }
+    private boolean planningFlight(MinecraftClient client) {
+        if (!enabled() || phase == null || client.player == null || client.world != world) return false;
+        // Levitation recovery walks back over the deck at the ordinary module rank.
+        if (client.player.hasStatusEffect(StatusEffects.LEVITATION)) return false;
+        return switch (phase) {
+            case TAKEOFF, RETURN, CRUISE -> true;
+            case FIND_SHIP, START, LAND -> !client.player.isOnGround() || client.player.isGliding();
+            default -> false;
+        };
+    }
+
     private void tick(MinecraftClient client) {
         if (previewWorld != client.world && (client.world == null || client.player != null)) {
             previewWorld = client.world;
@@ -467,6 +481,9 @@ public final class AutoElytra extends Module {
             }
         } catch (RuntimeException e) {
             fail("io",e.toString());
+        } finally {
+            // Mining permission lasts one tick, including when combat or a fall interrupts it.
+            if (a != null && !a.minedThisTick) a.releasePacketMine();
         }
     }
 
@@ -552,7 +569,8 @@ public final class AutoElytra extends Module {
         if (lifted) {
             // Stay over the ship while vertical movement is controlled by the status effect.
             if (recoveryLanding.subtract(player.getEntityPos()).horizontalLength() > 1 && (atShip || phase == Phase.SERVICE || phase == Phase.QUARRY || phase == Phase.LAND)) {
-                a.yaw(recoveryLanding); movingToLedge = true; mc.options.forwardKey.setPressed(true);
+                if (!a.yaw(recoveryLanding)) { releaseLedge(); return true; }
+                movingToLedge = true; mc.options.forwardKey.setPressed(true);
             } else releaseLedge();
             return true;
         }
@@ -566,8 +584,7 @@ public final class AutoElytra extends Module {
             }
             if (phase == Phase.HEAD && horizontal(head) < .7 && player.getY() < head.getY()+1.5)
                 walker.holdSneak();
-            a.yaw(ShipLanding.glideAim(recoveryLanding,player.getVelocity()));
-            player.setPitch(0);
+            RotationManager.steer(player, a.yawTo(ShipLanding.glideAim(recoveryLanding,player.getVelocity())), 0);
         }
         return true;
     }
@@ -615,9 +632,7 @@ public final class AutoElytra extends Module {
     private void waitInFlight(boolean circle) {
         if (mc.player.isOnGround() || !mc.player.isGliding() && !a.openWings()) return;
         boolean climb = mc.player.getY() < low.get();
-        if (circle) mc.player.setYaw(mc.player.getYaw()+2);
-        mc.player.setPitch(climb ? -climbAngle.get().floatValue() : 0);
-        steerFlight(climb);
+        steerFlight(mc.player.getYaw() + (circle ? 2 : 0), climb ? -climbAngle.get().floatValue() : 0, climb);
     }
 
     private void finishRealtime() {
@@ -744,13 +759,16 @@ public final class AutoElytra extends Module {
                 return;
             }
             launchSearch = null;
-            mc.player.setYaw(course.yaw());
-            mc.player.setPitch(course.pitch());
+            RotationManager.steer(RotationSource.ELYTRA_TAKEOFF, mc.player, course.yaw(), course.pitch(), null);
             pressJump();
             return;
         }
         releaseJump();
         if (!gliding) {
+            // Hold the chosen exit between the first jump and the tick that opens the wings.
+            var exit = departure.launchCourse();
+            RotationManager.steer(RotationSource.ELYTRA_TAKEOFF, mc.player, exit == null ? mc.player.getYaw() : exit.yaw(),
+                    exit == null ? mc.player.getPitch() : exit.pitch(), null);
             if (!ShipTakeoff.readyToDeploy(velocity.y,mc.player.input.playerInput.jump())) return;
             // Let vanilla handle the second press and wait for gliding before using a rocket.
             // Double-tapping jump with creative flight available would toggle flying instead.
@@ -766,9 +784,8 @@ public final class AutoElytra extends Module {
             cruise();
             return;
         }
-        mc.player.setYaw(targetYaw);
-        mc.player.setPitch(returning ? climbPitch : cruisePitch);
-        steerFlight(mc.player.getPitch()<0);
+        float pitch = returning ? climbPitch : cruisePitch;
+        steerFlight(targetYaw, pitch, pitch < 0);
     }
 
     private boolean reachLaunchSite(Vec3d destination, float climbPitch) {
@@ -861,36 +878,36 @@ public final class AutoElytra extends Module {
             if (scanning && tryShipLanding()) return;
             if (horizontal(p) <= 32 && world.getChunkManager().isChunkLoaded(p.getX()>>4,p.getZ()>>4)) {
                 if (scanning && retryScan(p)) return;
-                a.yaw(p.toCenterPos()); mc.player.setPitch(0); steerFlight(false); return;
+                steerFlight(a.yawTo(p.toCenterPos()), 0, false); return;
             }
         }
-        a.yaw(p.toCenterPos());
+        float cruisePitch;
         boolean boost;
         if (flight.get() == Flight.ROCKET_GLIDE) {
             if (mc.player.getY() <= low.get()) climbing = true;
             if (mc.player.getY() >= high.get()) climbing = false;
-            mc.player.setPitch(climbing ? -climbAngle.get().floatValue() : angle.get().floatValue());
+            cruisePitch = climbing ? -climbAngle.get().floatValue() : angle.get().floatValue();
             boost = climbing;
         } else if (climbing && mc.player.getY() < high.get()) {
-            mc.player.setPitch(-climbAngle.get().floatValue());
+            cruisePitch = -climbAngle.get().floatValue();
             boost = true;
         } else {
             climbing = false;
             float pitch = plannedCruisePitch;
             if (mc.player.getY() <= low.get() && pitch >= 32) pitchUp = true;
             if (pitch <= -54 || mc.player.getY() >= high.get()) pitchUp = false;
-            mc.player.setPitch(pitchUp ? Math.max(-55,pitch-5.5f) : Math.min(38,pitch+0.9f));
+            cruisePitch = pitchUp ? Math.max(-55,pitch-5.5f) : Math.min(38,pitch+0.9f);
             boost = false;
         }
-        steerFlight(boost);
+        steerFlight(a.yawTo(p.toCenterPos()), cruisePitch, boost);
     }
 
-    private void steerFlight(boolean boost) {
+    private void steerFlight(float yaw, float pitch, boolean boost) {
         flightTiles.clear();
         flightQueries=0;
         var player = mc.player;
-        if (phase == Phase.CRUISE) plannedCruisePitch = player.getPitch();
-        var direct = new FlightAvoidance.Course(player.getYaw(), player.getPitch(), boost);
+        if (phase == Phase.CRUISE) plannedCruisePitch = pitch;
+        var direct = new FlightAvoidance.Course(yaw, pitch, boost);
         var motion = new FlightAvoidance.Motion(player.getBoundingBox(), player.getVelocity(), player.getFinalGravity(),
                 a.rocketActive(), a.rocketAvailable(rocketInterval.get()));
         var landing = phase == Phase.LAND ? new FlightAvoidance.Landing(land,
@@ -898,18 +915,20 @@ public final class AutoElytra extends Module {
         Vec3d destination = landing != null || phase == Phase.FIND_SHIP ? null
                 : phase == Phase.RETURN ? land : target().toCenterPos();
         var preview = showFlightPaths.get() ? flightPreview : null;
-        var course = phase==Phase.TAKEOFF || phase==Phase.RETURN
+        boolean launching = phase == Phase.TAKEOFF || phase == Phase.RETURN;
+        var course = launching
                 ? flightAvoidance.steerLaunch(motion,direct,departure.launchCourse(),preview,destination)
                 : flightAvoidance.steer(motion,direct,landing,preview,destination);
-        player.setYaw(course.yaw());
-        player.setPitch(course.pitch());
         if (Debug.enabled(ID)) {
             Debug.logThrottled(ID,1000,"Flight %s y=%.1f pitch=%.1f boost=%s active=%s available=%s rockets=%s screen=%s focused=%s",
                     phase,player.getY(),course.pitch(),course.boost(),motion.rocketActive(),motion.rocketAvailable(),
                     player.getInventory().count(Items.FIREWORK_ROCKET),
                     mc.currentScreen == null ? "-" : mc.currentScreen.getClass().getSimpleName(),mc.isWindowFocused());
         }
-        if (course.boost()) a.boost(rocketInterval.get());
+        var source = flightAvoidance.avoiding() ? RotationSource.ELYTRA_AVOIDANCE
+                : launching ? RotationSource.ELYTRA_TAKEOFF : RotationSource.AUTO_ELYTRA;
+        RotationManager.steer(source, player, course.yaw(), course.pitch(),
+                course.boost() ? () -> a.boost(rocketInterval.get()) : null);
     }
 
     private boolean lockRealtimeShip() {
@@ -1072,8 +1091,10 @@ public final class AutoElytra extends Module {
         if (ShipLanding.enterLow(distance,mc.player.getEyeY(),land.y,approachOffset)) approachLow = true;
         // Once over the site, lower the lock with the player to avoid climbing back to the approach height.
         approachPoint = ShipLanding.lock(land,approachLow ? 0 : approachOffset,mc.player.getEyeY());
-        a.face(approachPoint);
-        if (mc.player.isGliding()) steerFlight(!approachLow && mc.player.getEyeY() < approachPoint.y-3 && age % 60 == 1);
+        float yaw = a.yawTo(approachPoint), pitch = a.pitchTo(approachPoint);
+        if (mc.player.isGliding()) steerFlight(yaw, pitch,
+                !approachLow && mc.player.getEyeY() < approachPoint.y-3 && age % 60 == 1);
+        else RotationManager.steer(mc.player, yaw, pitch);
     }
 
     private void visitFrame() {
@@ -1169,7 +1190,9 @@ public final class AutoElytra extends Module {
             if (horizontal(cutColumn)>1.2 || mc.player.getY()>rimY+0.1) {
                 releaseLedge(); a.walkInCabin(beside);
             } else {
-                a.stopWalking(); a.yaw(cutColumn.toCenterPos()); movingToLedge = true;
+                a.stopWalking();
+                if (!a.yaw(cutColumn.toCenterPos())) { releaseLedge(); return; }
+                movingToLedge = true;
                 a.sneak(false); mc.options.forwardKey.setPressed(true);
             }
             return;
@@ -1189,7 +1212,8 @@ public final class AutoElytra extends Module {
         if (Math.hypot(mc.player.getX()-point.x,mc.player.getZ()-point.z) <= tolerance) {
             releaseLedge(); return true;
         }
-        a.yaw(point); movingToLedge = true;
+        if (!a.yaw(point)) { releaseLedge(); return false; }
+        movingToLedge = true;
         a.sneak(true); mc.options.forwardKey.setPressed(true);
         return false;
     }
@@ -1403,8 +1427,7 @@ public final class AutoElytra extends Module {
         // START_CLIENT_TICK runs before vanilla sends the new view angles.
         BlockHitResult actual = a.aimedSupport(head,supportAim,hit);
         if (actual == null) {
-            a.face(hit.getPos());
-            supportAim = hit;
+            supportAim = a.face(hit.getPos()) ? hit : null;
             return;
         }
         supportAim = null;
@@ -1438,10 +1461,10 @@ public final class AutoElytra extends Module {
                 if (grounded && a.find(stack -> a.supportBlock(stack)==climbBlock)<0) climbStep = null;
                 return true;
             }
+            if (!a.lookDown()) { releaseJump(); return true; }
             if (grounded) pressJump();
             // Aim vertically from takeoff. Near the apex even the preceding movement
             // update has cleared the block, so the server can place it under our feet.
-            mc.player.setPitch(90);
             double height = mc.player.getBoundingBox().minY-climbStep.getY();
             if (height < 1.15 || mc.player.getVelocity().y < -0.08 || horizontal(climbStep)>0.29) return true;
             if (!(mc.player.raycast(mc.player.getBlockInteractionRange(),1,false) instanceof BlockHitResult hit)

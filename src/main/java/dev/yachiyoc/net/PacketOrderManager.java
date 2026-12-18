@@ -1,5 +1,6 @@
 package dev.yachiyoc.net;
 
+import dev.yachiyoc.rotation.RotationManager;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.network.ClientPlayerEntity;
@@ -26,7 +27,8 @@ public final class PacketOrderManager {
     private PacketOrderManager() {
     }
 
-    static {
+    /** Register before the rotation handlers so a new tick never inherits the previous attack. */
+    public static void initialize() {
         ClientTickEvents.START_CLIENT_TICK.register(client -> {
             movementThisTick = false;
             attackThisTick = false;
@@ -82,15 +84,6 @@ public final class PacketOrderManager {
         if (player == null) {
             return;
         }
-        float oldYaw = player.getYaw();
-        float oldPitch = player.getPitch();
-        try {
-            player.setYaw(yaw);
-            player.setPitch(pitch);
-            action.run();
-        } finally {
-            player.setYaw(oldYaw);
-            player.setPitch(oldPitch);
-        }
+        RotationManager.withLocalLook(player, yaw, pitch, action);
     }
 }

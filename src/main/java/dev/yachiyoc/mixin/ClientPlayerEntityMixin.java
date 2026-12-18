@@ -3,7 +3,6 @@ package dev.yachiyoc.mixin;
 import com.llamalad7.mixinextras.injector.ModifyExpressionValue;
 import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
-import dev.yachiyoc.module.impl.tools.printer.SchematicPrinter;
 import dev.yachiyoc.rotation.ClientSilentRotation;
 import dev.yachiyoc.rotation.RotationManager;
 import net.minecraft.client.MinecraftClient;
@@ -74,10 +73,23 @@ public abstract class ClientPlayerEntityMixin {
     private void yachiyoc$stationaryBody(CallbackInfo ci) {
         if (dev.yachiyoc.module.impl.tools.FakeAdmin.isBody((ClientPlayerEntity)(Object)this)) ci.cancel();
     }
+    // Riding skips sendMovementPackets and synchronizes the rider's look in tick itself.
+    @ModifyExpressionValue(method = "tick", at = @At(value = "INVOKE",
+            target = "Lnet/minecraft/client/network/ClientPlayerEntity;hasVehicle()Z"))
+    private boolean yachiyoc$beforeRidingLook(boolean mounted) {
+        if (mounted) RotationManager.beforeMovementPacket((ClientPlayerEntity) (Object) this);
+        return mounted;
+    }
+
+    @Inject(method = "tick", at = @At(value = "INVOKE",
+            target = "Lnet/minecraft/client/network/ClientPlayerEntity;getRootVehicle()Lnet/minecraft/entity/Entity;"))
+    private void yachiyoc$afterRidingLook(CallbackInfo ci) {
+        RotationManager.afterMovementPacket((ClientPlayerEntity) (Object) this);
+    }
+
     @Inject(method = "sendMovementPackets", at = @At("HEAD"))
     private void yachiyoc$beforeMovementPacket(CallbackInfo ci) {
         var player = (ClientPlayerEntity) (Object) this;
-        SchematicPrinter.beforeMovement(player);
         RotationManager.beforeMovementPacket(player);
     }
 

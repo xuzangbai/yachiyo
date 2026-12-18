@@ -45,7 +45,8 @@ public final class ClickGuiScreen extends Screen {
     private final List<CategoryTab> tabs = new ArrayList<>();
     private final Map<ModuleCategory, List<ModuleCard>> cardsByCategory = new LinkedHashMap<>();
     private final List<ModuleCard> visibleCards = new ArrayList<>();
-    private final HudRailButton hudRail = new HudRailButton();
+    private final HudRailButton hudRail = new HudRailButton("hud.yachiyoc.editor.short");
+    private final HudRailButton rotationRail = new HudRailButton("ui.yachiyoc.rotation_priority.title");
     private ModuleSettingsWindow moduleWindow;
     private final Anim open = new Anim(0.0F, 280L, Easing.OUT_EXPO);
     private final Anim switchAnim = new Anim(1.0F, 240L, Easing.OUT_EXPO);
@@ -78,6 +79,7 @@ public final class ClickGuiScreen extends Screen {
     private float sidebarY;
     private float sidebarWidth;
     private float sidebarHeight;
+    private float railActionsY;
 
     public ClickGuiScreen() {
         super(Text.literal("YachiyoC"));
@@ -153,9 +155,13 @@ public final class ClickGuiScreen extends Screen {
         search.setBounds(contentX + contentWidth - 176.0F, contentY + 4.0F, 172.0F, Theme.SEARCH_HEIGHT);
 
         float tabTop = sidebarY + 24.0F;
-        int railItems = tabs.size() + 1;
-        float tabTotal = railItems * (Theme.TAB_HEIGHT + Theme.TAB_GAP) - Theme.TAB_GAP;
-        float tabMaxScroll = Math.min(0.0F, (sidebarY + sidebarHeight - 6.0F) - (tabTop + tabTotal));
+        // Keep both editor shortcuts in view while the category list scrolls independently.
+        railActionsY = sidebarY + sidebarHeight - 32.0F;
+        float available = railActionsY - 6.0F - tabTop;
+        float tabHeight = Math.clamp((available + Theme.TAB_GAP) / tabs.size() - Theme.TAB_GAP,
+                21.0F, (float) Theme.TAB_HEIGHT);
+        float tabTotal = tabs.size() * (tabHeight + Theme.TAB_GAP) - Theme.TAB_GAP;
+        float tabMaxScroll = Math.min(0.0F, available - tabTotal);
         sidebarScroll = Math.min(0.0F, Math.max(tabMaxScroll, sidebarScroll));
         sidebarMotion.set(sidebarScroll);
 
@@ -163,15 +169,16 @@ public final class ClickGuiScreen extends Screen {
         float tabX = sidebarX + 8.0F;
         float tabWidth = sidebarWidth - 16.0F;
         for (CategoryTab tab : tabs) {
-            tab.setBounds(tabX, tabY, tabWidth, Theme.TAB_HEIGHT);
+            tab.setBounds(tabX, tabY, tabWidth, tabHeight);
             if (tab.category() == selected) {
                 railY.set(tabY);
-                railHeight.set(Theme.TAB_HEIGHT);
+                railHeight.set(tabHeight);
             }
-            tabY += Theme.TAB_HEIGHT + Theme.TAB_GAP;
+            tabY += tabHeight + Theme.TAB_GAP;
         }
-        // HUD editor is the last rail entry, after all module categories.
-        hudRail.setBounds(tabX, tabY, tabWidth, Theme.TAB_HEIGHT);
+        float hudWidth = tabWidth * .30F;
+        hudRail.setBounds(tabX, railActionsY, hudWidth, 24);
+        rotationRail.setBounds(tabX + hudWidth + 4, railActionsY, tabWidth - hudWidth - 4, 24);
 
         List<ModuleCard> filtered = visibleCards.stream().filter(card -> search.matches(card.module())).toList();
         float total = 0.0F;
@@ -297,14 +304,15 @@ public final class ClickGuiScreen extends Screen {
         Text2D.draw(ctx, Text.translatable("ui.yachiyoc.categories"),
                 sidebarX + 12.0F, sidebarY + 8.0F, Theme.TEXT_MUTED, false);
         Render2D.scissor(ctx, sidebarX + 2.0F, sidebarY + 20.0F,
-                sidebarWidth - 4.0F, sidebarHeight - 24.0F);
+                sidebarWidth - 4.0F, Math.max(0, railActionsY - sidebarY - 24.0F));
         Render2D.roundedRect(ctx, sidebarX + 5.0F, railY.value(), 3.0F, railHeight.value(),
                 1.5F, selected.accent());
         for (CategoryTab tab : tabs) {
             tab.render(ctx, mouseX, mouseY, tab.category().accent());
         }
-        hudRail.render(ctx, mouseX, mouseY);
         Render2D.unscissor(ctx);
+        hudRail.render(ctx, mouseX, mouseY);
+        rotationRail.render(ctx, mouseX, mouseY);
 
         // footer
         Render2D.horizontalLine(ctx, windowX + Theme.PADDING, windowY + windowHeight - 24.0F,
@@ -410,15 +418,21 @@ public final class ClickGuiScreen extends Screen {
 
         if (click.x() >= sidebarX && click.x() <= sidebarX + sidebarWidth
                 && click.y() >= sidebarY && click.y() <= sidebarY + sidebarHeight) {
-            for (CategoryTab tab : tabs) {
-                if (tab.mouseClicked(click)) {
-                    selectCategory(tab.category(), true);
-                    return true;
+            if (click.y() >= sidebarY + 20 && click.y() < railActionsY - 4) {
+                for (CategoryTab tab : tabs) {
+                    if (tab.mouseClicked(click)) {
+                        selectCategory(tab.category(), true);
+                        return true;
+                    }
                 }
             }
             if (hudRail.mouseClicked(click)) {
                 YachiyoC.config().save();
                 this.client.setScreen(new HudEditorScreen());
+                return true;
+            }
+            if (rotationRail.mouseClicked(click)) {
+                this.client.setScreen(new RotationPriorityScreen(this));
                 return true;
             }
         }

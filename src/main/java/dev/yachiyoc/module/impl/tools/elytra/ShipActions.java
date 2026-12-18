@@ -1,5 +1,7 @@
 package dev.yachiyoc.module.impl.tools.elytra;
 
+import dev.yachiyoc.rotation.RotationManager;
+import dev.yachiyoc.rotation.RotationSource;
 import baritone.api.BaritoneAPI;
 import baritone.api.pathing.goals.Goal;
 import baritone.api.pathing.goals.GoalBlock;
@@ -9,6 +11,8 @@ import dev.yachiyoc.combat.GhostHand;
 import dev.yachiyoc.mixin.ClientPlayerInteractionManagerAccessor;
 import dev.yachiyoc.mixin.ClientWorldAccessor;
 import dev.yachiyoc.mixin.LocalFireworkAccess;
+import dev.yachiyoc.module.impl.combat.PacketMine;
+import dev.yachiyoc.module.impl.tools.FakeAdmin;
 import dev.yachiyoc.net.ServerMovementState;
 import dev.yachiyoc.platform.Debug;
 import net.minecraft.block.*;
@@ -63,6 +67,7 @@ final class ShipActions {
     private BlockPos pending;
     private int actionSequence = -1, acknowledged = -1;
     private BlockState reported;
+    private PacketMine packetMiner;
     boolean minedThisTick;
 
     ShipActions(MinecraftClient mc,ShipStock stock) { this.mc = mc; this.stock = stock; }
@@ -413,16 +418,26 @@ final class ShipActions {
         return wing.isOf(Items.ELYTRA) ? 100.0 * (wing.getMaxDamage() - wing.getDamage()) / wing.getMaxDamage() : 0;
     }
 
-    void face(Vec3d point) {
+    float yawTo(Vec3d point) {
         var delta = point.subtract(mc.player.getEyePos());
-        mc.player.setYaw((float)Math.toDegrees(Math.atan2(-delta.x, delta.z)));
-        mc.player.setPitch((float)-Math.toDegrees(Math.atan2(delta.y, delta.horizontalLength())));
+        return (float)Math.toDegrees(Math.atan2(-delta.x, delta.z));
     }
 
-    void yaw(Vec3d point) {
-        float pitch = mc.player.getPitch();
-        face(point);
-        mc.player.setPitch(pitch);
+    float pitchTo(Vec3d point) {
+        var delta = point.subtract(mc.player.getEyePos());
+        return (float)-Math.toDegrees(Math.atan2(delta.y, delta.horizontalLength()));
+    }
+
+    boolean face(Vec3d point) {
+        return RotationManager.look(RotationSource.AUTO_ELYTRA, mc.player, yawTo(point), pitchTo(point));
+    }
+
+    boolean yaw(Vec3d point) {
+        return RotationManager.look(RotationSource.AUTO_ELYTRA, mc.player, yawTo(point), mc.player.getPitch());
+    }
+
+    boolean lookDown() {
+        return RotationManager.look(RotationSource.AUTO_ELYTRA, mc.player, mc.player.getYaw(), 90);
     }
 
     BlockHitResult hit(BlockPos pos) {
@@ -753,13 +768,14 @@ final class ShipActions {
 
     boolean aimed(Vec3d point) {
         float yaw = mc.player.getYaw(), pitch = mc.player.getPitch();
-        face(point);
+        if (!face(point)) return false;
         return Math.abs(MathHelper.wrapDegrees(yaw - mc.player.getYaw())) < 3
                 && Math.abs(pitch - mc.player.getPitch()) < 3;
     }
 
     BlockHitResult aimedSupport(BlockPos head, BlockHitResult previous, BlockHitResult hit) {
         var player = mc.player;
+        if (!RotationManager.look(RotationSource.AUTO_ELYTRA, player, player.getYaw(), player.getPitch())) return null;
         boolean rotationSent = ServerMovementState.hasSnapshot(player)
                 && !ServerMovementState.rotationDiffers(player.getYaw(),player.getPitch());
         Vec3d eyes = player.getEyePos();
@@ -810,7 +826,20 @@ final class ShipActions {
     void mine(BlockHitResult hit) {
         if (!aimed(hit.getPos())) return;
         minedThisTick = true;
+        var mine = PacketMine.active();
+        if (mine != null && !FakeAdmin.isLocalManager(mc.interactionManager)) {
+            packetMiner = mine;
+            // Packet mining has no local prediction. Wait for the server's block update.
+            if (mine.mineForExpedition(hit)) return;
+        }
+        releasePacketMine();
         if (mc.interactionManager.updateBlockBreakingProgress(hit.getBlockPos(), hit.getSide())) mc.player.swingHand(Hand.MAIN_HAND);
         sent();
+    }
+
+    void releasePacketMine() {
+        if (packetMiner == null) return;
+        packetMiner.releaseExpedition();
+        packetMiner = null;
     }
 }

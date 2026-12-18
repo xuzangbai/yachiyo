@@ -285,13 +285,15 @@ final class ShipService {
                     if (window.ready(h)) change(Step.INVENTORY);
                     break;
                 }
-                if (window.requested() && !a.confirmed(this::isContainer)) break;
-                window.reset();
-                if (age >= retryAt) {
-                    // A low deck beam can obscure the center while the lower face remains visible.
-                    var hit = a.hullHit(pos);
-                    var type = kind == Kind.ENDER ? ScreenHandlerType.GENERIC_9X3 : ScreenHandlerType.SHULKER_BOX;
-                    if (hit != null && window.interact(a,hit,type)) retryAt = age+10;
+                // A block acknowledgement can precede the window or never arrive. Keep accepting
+                // a late window until the next successful click replaces the pending request.
+                if (age < retryAt) break;
+                // A low deck beam can obscure the center while the lower face remains visible.
+                var hit = a.hullHit(pos);
+                var type = kind == Kind.ENDER ? ScreenHandlerType.GENERIC_9X3 : ScreenHandlerType.SHULKER_BOX;
+                if (hit != null && window.interact(a,hit,type)) {
+                    if (retryAt > 0) Debug.log("auto_elytra","BoxCheck retry step=%s kind=%s age=%d",step,kind,age);
+                    retryAt = age+10;
                 }
             }
             case INVENTORY -> inventory();
@@ -439,7 +441,7 @@ final class ShipService {
         if (age % 8 == 0) {
             var hand = a.prepare(Items.EXPERIENCE_BOTTLE);
             if (hand == null) return;
-            mc.player.setPitch(90);
+            if (!a.lookDown()) return;
             mc.interactionManager.interactItem(mc.player, hand);
         }
     }

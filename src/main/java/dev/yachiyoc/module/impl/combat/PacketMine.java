@@ -17,7 +17,7 @@ import dev.yachiyoc.render.ShapeMode;
 import dev.yachiyoc.rotation.RotationChoice;
 import dev.yachiyoc.rotation.RotationManager;
 import dev.yachiyoc.rotation.RotationMode;
-import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import dev.yachiyoc.rotation.RotationSource;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.minecraft.block.BlockState;
 import net.minecraft.block.Blocks;
@@ -112,6 +112,7 @@ public final class PacketMine extends Module {
     private long attemptId;
     private float fastestDelta;
     private boolean started;
+    private boolean expedition;
     private BreakConfirmation pendingBreak;
     private Direction startSide;
     private boolean extraCandidate;
@@ -150,8 +151,8 @@ public final class PacketMine extends Module {
                 sideStartColor, sideEndColor, lineStartColor, lineEndColor,
                 secondSideStartColor, secondSideEndColor, secondLineStartColor, secondLineEndColor);
         reset();
-        ClientTickEvents.START_CLIENT_TICK.register(client -> {
-            if (ready()) tickMining();
+        RotationManager.register(RotationSource.PACKET_MINE, client -> {
+            if (ready() && !expedition) tickMining();
         });
         Render3DCallbacks.register(this::renderMining);
         ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> reset());
@@ -172,6 +173,7 @@ public final class PacketMine extends Module {
 
     @Override
     public void onDisable() {
+        RotationManager.release(RotationSource.PACKET_MINE);
         if (mc.player != null && mc.world == miningWorld && mc.getNetworkHandler() != null) abortPrimary();
         reset();
     }
@@ -239,9 +241,44 @@ public final class PacketMine extends Module {
         if (pos.equals(secondPos)) clearSecondary();
     }
 
-    public boolean onStartBreakingBlock(BlockPos pos, Direction side) {
-        if (mc.player.isCreative() || mc.player.isSpectator() || !PacketMineTools.canBreak(mc, pos)) return false;
+    private boolean canTakeOver(BlockPos pos) {
+        return !mc.player.isCreative() && !mc.player.isSpectator() && PacketMineTools.canBreak(mc, pos);
+    }
+
+    // The expedition already aimed at this face and equipped its required tool.
+    // Advance only on its request, regardless of which module runs first in the tick.
+    public boolean mineForExpedition(BlockHitResult hit) {
+        BlockPos pos = hit.getBlockPos();
+        if (!canTakeOver(pos)) return false;
         checkWorld();
+        if (!expedition || !pos.equals(targetPos)) {
+            if (!expedition && pendingBreak != null && !pendingBreak.corrected()) return true;
+            // Taking over a vanilla dig or a temporary tool swap must leave the
+            // expedition's selected slot intact.
+            mc.interactionManager.cancelBlockBreaking();
+            changedClientSlot = false;
+            abortPrimary();
+            clearSecondary();
+            selectPrimary(pos);
+            expedition = true;
+        }
+        startSide = hit.getSide();
+        ((ClientPlayerInteractionManagerAccessor) mc.interactionManager).yachiyoc$syncSelectedSlot();
+        tickMining();
+        return true;
+    }
+
+    public void releaseExpedition() {
+        if (!expedition) return;
+        expedition = false;
+        if (ready() && mc.world == miningWorld) abortPrimary();
+        else reset();
+    }
+
+    public boolean onStartBreakingBlock(BlockPos pos, Direction side) {
+        if (!canTakeOver(pos)) return false;
+        checkWorld();
+        if (expedition) return true;
         if (pos.equals(targetPos) || pos.equals(secondPos) || pendingBreak != null && !pendingBreak.corrected()) return true;
         if (doubleBreak.get() && secondPos == null && started && pendingBreak == null && extraCandidate && canContinue(targetPos)) {
             secondPos = targetPos;
@@ -364,7 +401,7 @@ public final class PacketMine extends Module {
         fastestDelta = PacketMineTools.breakingDelta(mc, targetPos, toolSlot);
         startSide = side;
         reusableStart = fastestDelta < 1;
-        extraCandidate = recoveryStartedNanos == 0 && reusableStart && doubleBreak.get() && secondPos == null;
+        extraCandidate = !expedition && recoveryStartedNanos == 0 && reusableStart && doubleBreak.get() && secondPos == null;
         if (!grim.get() && secondPos != null && reusableStart) {
             primaryHeldSlot = extraHeldSlot;
         } else if (!grim.get() && extraCandidate) {
@@ -449,7 +486,7 @@ public final class PacketMine extends Module {
         pendingBreak = null;
         recoveryStartedNanos = 0;
         progress = 0;
-        if (instantMine.get()) {
+        if (!expedition && instantMine.get()) {
             completed = true;
             started = false;
             publicProgress = 100;
@@ -568,12 +605,12 @@ public final class PacketMine extends Module {
 
     private boolean actOnBlock(BlockPos pos, Direction face, Consumer<Direction> action) {
         if (!mc.player.canInteractWithBlockAt(pos, 0)) return false;
-        RotationMode mode = miningRotation();
+        RotationMode mode = expedition ? RotationMode.NONE : miningRotation();
         if (mode == RotationMode.NONE) {
             action.accept(face);
             return true;
         }
-        if (RotationManager.hasPendingAttack()) return false;
+        if (RotationManager.blocked(RotationSource.PACKET_MINE)) return false;
 
         HitResult aimed = mc.player.raycast(mc.player.getBlockInteractionRange(), 1, false);
         if (aimed instanceof BlockHitResult hit && isTargetHit(hit, pos)) {
@@ -597,10 +634,9 @@ public final class PacketMine extends Module {
             }
         };
         if (mode == RotationMode.DELAY_MOVEMENT || mode == RotationMode.MOVEMENT_POST) {
-            return RotationManager.runAfterMovementAim(angles[0], angles[1], finish);
+            return RotationManager.runAfterMovementAim(RotationSource.PACKET_MINE, angles[0], angles[1], finish);
         }
-        RotationManager.run(mode, angles[0], angles[1], finish);
-        return true;
+        return RotationManager.run(RotationSource.PACKET_MINE, mode, angles[0], angles[1], finish);
     }
 
     private RotationMode miningRotation() {
@@ -625,7 +661,8 @@ public final class PacketMine extends Module {
     }
 
     private boolean paused() {
-        if (grim.get() && (PacketOrderManager.attackThisTick() || RotationManager.hasPendingAttack())) return true;
+        RotationSource owner = expedition ? RotationSource.AUTO_ELYTRA : RotationSource.PACKET_MINE;
+        if (grim.get() && (PacketOrderManager.attackThisTick() || RotationManager.blocked(owner))) return true;
         return usingPause.get() && checkPause(onlyMain.get());
     }
 
@@ -744,7 +781,8 @@ public final class PacketMine extends Module {
     }
     private int getTool(BlockPos pos) {
         int selected = mc.player.getInventory().getSelectedSlot();
-        if (autoSwitch.get() == MineSwitchMode.None) return selected;
+        // In particular, a faster pick without Silk Touch would destroy an ender chest.
+        if (expedition || autoSwitch.get() == MineSwitchMode.None) return selected;
         int bestSlot = selected;
         float bestDamage = PacketMineTools.breakingDelta(mc, pos, selected);
         for (int slot = 0; slot < 9; slot++) {
@@ -850,6 +888,7 @@ public final class PacketMine extends Module {
     }
 
     public void reset() {
+        expedition = false;
         hasSwitch = false;
         changedClientSlot = false;
         serverSlot = -1;

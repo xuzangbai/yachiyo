@@ -9,11 +9,14 @@ import net.minecraft.client.gui.Click;
 import net.minecraft.client.gui.DrawContext;
 import net.minecraft.text.Text;
 
-/**
- * A non-category rail action placed after all category tabs. It opens the
- * HUD editor instead of switching a module category.
- */
+/** Rail actions that open a separate editor without switching module category. */
 public final class HudRailButton {
+    private final Text label;
+
+    public HudRailButton(String translationKey) {
+        label = Text.translatable(translationKey);
+    }
+
     private final Anim hover = new Anim(0.0F, 120L, Easing.OUT_CUBIC);
     private float x;
     private float y;
@@ -30,18 +33,17 @@ public final class HudRailButton {
     public void render(DrawContext ctx, float mouseX, float mouseY) {
         boolean hovered = contains(mouseX, mouseY);
         hover.set(hovered ? 1.0F : 0.0F);
-        int accent = Theme.ACCENT;
-        Render2D.roundedRect(ctx, x, y, width, height, Theme.SMALL_RADIUS,
-                Render2D.withAlpha(accent, 0.10F + hover.value() * 0.12F));
-        Render2D.roundedRect(ctx, x, y + 5.0F, 3.0F, height - 10.0F, 1.5F, accent);
-        Text2D.draw(ctx, Text.translatable("hud.yachiyoc.editor.short"), x + 14.0F,
-                y + (height - Text2D.height()) / 2.0F + 1.0F, Theme.TEXT_DIM, false);
-        Text2D.draw(ctx, Text.literal(">"), x + width - 10.0F,
-                y + (height - Text2D.height()) / 2.0F + 1.0F, Theme.TEXT_MUTED, false);
+        Render2D.roundedBox(ctx, x, y, width, height, Theme.SMALL_RADIUS,
+                Render2D.mix(Theme.OUTLINE, Theme.ACCENT, hover.value()),
+                Render2D.mix(Theme.CARD, Theme.PRIMARY_CONTAINER, hover.value()));
+        float textWidth = Math.max(1, Text2D.width(label));
+        float scale = Math.min(1, (width - 8) / textWidth);
+        Text2D.drawScaled(ctx, label, x + (width - textWidth * scale) / 2,
+                y + (height - Text2D.height() * scale) / 2 + 1, scale, Theme.TEXT, false);
     }
 
     public boolean mouseClicked(Click click) {
-        return contains(click.x(), click.y());
+        return click.button() == 0 && contains(click.x(), click.y());
     }
 
     public boolean contains(double mouseX, double mouseY) {

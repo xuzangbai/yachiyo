@@ -25,7 +25,7 @@ import dev.yachiyoc.render.ShapeMode;
 import dev.yachiyoc.rotation.RotationChoice;
 import dev.yachiyoc.rotation.RotationManager;
 import dev.yachiyoc.rotation.RotationMode;
-import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import dev.yachiyoc.rotation.RotationSource;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.minecraft.block.BlockState;
 import net.minecraft.client.MinecraftClient;
@@ -85,7 +85,6 @@ public final class SchematicPrinter extends Module {
     private Plan plan;
     private Plan continuation;
     private List<Target> candidates = List.of();
-    private boolean awaitingMovement;
     private boolean crouch;
     private int scanOffset;
     private long ticks, next, expires;
@@ -106,7 +105,7 @@ public final class SchematicPrinter extends Module {
         failColor.visibleWhen(render::get);
         for (var setting : settings()) if (setting.owner().equals(ID) && setting != replacements)
             setting.description(() -> Text.translatable(setting.translationKey() + ".description"));
-        ClientTickEvents.START_CLIENT_TICK.register(this::tick);
+        RotationManager.register(RotationSource.PRINTER, this::tick);
         ClientPlayConnectionEvents.DISCONNECT.register((handler, mc) -> {
             inventory.disconnected();
             onDisable();
@@ -171,12 +170,12 @@ public final class SchematicPrinter extends Module {
     private void release() {
         plan = null;
         candidates = List.of();
-        awaitingMovement = false;
         crouch = false;
         inventory.release(player, restore.get());
     }
 
     @Override public void onDisable() {
+        RotationManager.release(RotationSource.PRINTER);
         release();
         continuation = null;
         batch.clear();
@@ -198,7 +197,8 @@ public final class SchematicPrinter extends Module {
                 || mc.interactionManager.isBreakingBlock() || FakeAdmin.isLocalManager(mc.interactionManager)
                 || GhostHand.silentBusy(player) || fill().busy()) return false;
         var modules = YachiyoC.modules();
-        return !(modules.byId("aura") instanceof Aura aura && aura.hasAttackTarget())
+        return !(RotationManager.ahead(RotationSource.AURA, RotationSource.PRINTER)
+                && modules.byId("aura") instanceof Aura aura && aura.hasAttackTarget())
                 && !(modules.byId("auto_elytra") instanceof AutoElytra ship && ship.needsHand());
     }
 
@@ -211,7 +211,6 @@ public final class SchematicPrinter extends Module {
         }
         if (world == null || player == null) return;
         ticks++;
-        awaitingMovement = false;
         markers.values().removeIf(marker -> marker.until <= ticks);
         try {
             settle();
@@ -221,7 +220,6 @@ public final class SchematicPrinter extends Module {
             }
             continuation = null;
             if (!ready(mc)) release();
-            else if (aimsOnMovement(rotationMode())) awaitingMovement = true;
             else print(mc);
         } catch (ReflectiveOperationException | LinkageError | RuntimeException error) {
             fail(error);
@@ -234,15 +232,6 @@ public final class SchematicPrinter extends Module {
                 || mode == RotationMode.SILENT_MOVEMENT;
     }
 
-    // Vanilla has moved and sampled the input by this point. Aim from the new eye position
-    // without rotating the player's movement input for the tick that just ran.
-    public static void beforeMovement(ClientPlayerEntity actor) {
-        var printer = instance;
-        if (printer == null || !printer.awaitingMovement || printer.player != actor) return;
-        printer.awaitingMovement = false;
-        if (printer.enabled() && aimsOnMovement(rotationMode())) printer.print(MinecraftClient.getInstance());
-    }
-
     private void print(MinecraftClient mc) {
         try {
             if (inventory.overridden(player.getInventory())) {
@@ -250,7 +239,7 @@ public final class SchematicPrinter extends Module {
                 next = ticks + 8;
                 return;
             }
-            if (!ready(mc) || RotationManager.hasPendingAttack()) {
+            if (!ready(mc) || RotationManager.blocked(RotationSource.PRINTER)) {
                 release();
                 return;
             }
@@ -297,8 +286,8 @@ public final class SchematicPrinter extends Module {
             return;
         }
         if (mode == RotationMode.CLIENT_SILENT)
-            RotationManager.run(mode, continuation.yaw(), continuation.pitch(), () -> {});
-        else RotationManager.runAfterMovementAim(continuation.yaw(), continuation.pitch(), () -> {});
+            RotationManager.run(RotationSource.PRINTER, mode, continuation.yaw(), continuation.pitch(), () -> {});
+        else RotationManager.runAfterMovementAim(RotationSource.PRINTER, continuation.yaw(), continuation.pitch(), () -> {});
     }
 
     private PrintPlanner planner() {
@@ -450,7 +439,7 @@ public final class SchematicPrinter extends Module {
         RotationMode turn = rotationMode();
         SwitchMode hand = switchMode.get();
         Runnable place = () -> {
-            if (plan != request) return;
+            if (plan == null || plan.target() != t) return;
             try {
                 if (!ready(mc) || turn != rotationMode() || hand != switchMode.get()) {
                     release();
@@ -461,9 +450,21 @@ public final class SchematicPrinter extends Module {
                 fail(error);
             }
         };
-        if (turn == RotationMode.DELAY_MOVEMENT || turn == RotationMode.MOVEMENT_POST)
-            RotationManager.runAfterMovementAim(request.yaw(), request.pitch(), place);
-        else RotationManager.run(turn, request.yaw(), request.pitch(), place);
+        if (aimsOnMovement(turn)) {
+            // Reserve only a real placement, so an idle printer never blocks a lower priority turn.
+            RotationManager.runAfterMovementAim(RotationSource.PRINTER, () -> {
+                if (plan != request || !ready(mc) || rotationMode() != turn) return null;
+                try {
+                    var updated = planner().find(t, stack(t));
+                    if (updated == null || updated.sneak() && !player.isSneaking()) return null;
+                    plan = updated;
+                    return new float[]{updated.yaw(), updated.pitch()};
+                } catch (LinkageError | RuntimeException error) {
+                    fail(error);
+                    return null;
+                }
+            }, place);
+        } else RotationManager.run(RotationSource.PRINTER, turn, request.yaw(), request.pitch(), place);
     }
 
     private void click(MinecraftClient mc, SchematicView view, RotationMode turn) {
@@ -475,27 +476,18 @@ public final class SchematicPrinter extends Module {
             release();
             return;
         }
-        // LEGACY_SILENT only turns the server. Vanilla item prediction must see that same view.
-        var actor = player;
-        float oldYaw = actor.getYaw(), oldPitch = actor.getPitch();
         batch.begin();
         try {
-            if (turn == RotationMode.LEGACY_SILENT) {
-                actor.setYaw(yaw);
-                actor.setPitch(pitch);
-            }
-            var hit = planner().check(plan, stack(t));
-            if (hit == null) return;
-            if (t.slot() >= 0 && switchMode.get() == SwitchMode.SILENT) {
-                inventory.withSilentHand(mc, t.slot(), () -> placeBatch(mc, view, hit));
-            } else if (t.slot() < 0 || actor.getInventory().getSelectedSlot() == t.slot()) {
-                placeBatch(mc, view, hit);
-            }
+            RotationManager.withLocalLook(player, yaw, pitch, () -> {
+                var hit = planner().check(plan, stack(t));
+                if (hit == null) return;
+                if (t.slot() >= 0 && switchMode.get() == SwitchMode.SILENT) {
+                    inventory.withSilentHand(mc, t.slot(), () -> placeBatch(mc, view, hit));
+                } else if (t.slot() < 0 || player.getInventory().getSelectedSlot() == t.slot()) {
+                    placeBatch(mc, view, hit);
+                }
+            });
         } finally {
-            if (turn == RotationMode.LEGACY_SILENT || actor.getYaw() != oldYaw || actor.getPitch() != oldPitch) {
-                actor.setYaw(oldYaw);
-                actor.setPitch(oldPitch);
-            }
             if (batch.placed() == 0) release();
             else {
                 next = ticks + delay.get().intValue();
@@ -542,8 +534,7 @@ public final class SchematicPrinter extends Module {
         var correction = request.correction();
         if (correction != null) {
             if (!correctFacing.get() || !PrintPlanner.canCorrect(player.getMainHandStack())) return false;
-            player.setYaw(correction.yaw());
-            player.setPitch(correction.pitch());
+            if (!RotationManager.look(RotationSource.PRINTER, player, correction.yaw(), correction.pitch())) return false;
             int sequence = updates.getSequence();
             var use = mc.interactionManager.interactItem(player, Hand.MAIN_HAND);
             if (updates.getSequence() == sequence) return false;

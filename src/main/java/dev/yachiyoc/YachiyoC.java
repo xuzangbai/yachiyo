@@ -3,6 +3,9 @@ package dev.yachiyoc;
 import dev.yachiyoc.command.CommandManager;
 import dev.yachiyoc.config.ConfigManager;
 import dev.yachiyoc.hud.HudManager;
+import dev.yachiyoc.net.PacketOrderManager;
+import dev.yachiyoc.rotation.RotationManager;
+import dev.yachiyoc.rotation.RotationSource;
 import dev.yachiyoc.module.Module;
 import dev.yachiyoc.module.ModuleRegistry;
 import dev.yachiyoc.module.TriggerMode;
@@ -78,9 +81,11 @@ public final class YachiyoC implements ClientModInitializer {
         config.load();
         dev.yachiyoc.platform.Debug.setAll(config.data().debugFeatures);
 
+        PacketOrderManager.initialize();
         modules = new ModuleRegistry();
         modules.bootstrap();
         modules.load(config.data());
+        RotationManager.configure(config.data().rotationPriority);
 
         HudManager.bootstrap();
         HudManager.load(config.data());
@@ -285,6 +290,7 @@ public final class YachiyoC implements ClientModInitializer {
         }
         try {
             modules.save(config.data());
+            config.data().rotationPriority = RotationSource.ids(RotationManager.order());
             HudManager.save(config.data());
             config.save();
         } catch (Throwable t) {
@@ -299,6 +305,7 @@ public final class YachiyoC implements ClientModInitializer {
             client.reloadResources();
         }
         modules.load(config.data());
+        RotationManager.configure(config.data().rotationPriority);
         HudManager.load(config.data());
         Keybinds.apply(config.data().openKey);
     }

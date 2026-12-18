@@ -8,6 +8,6 @@ public enum WeaponSwitchMode {
     SILENT,
     /** 每次攻击切到武器并保持（原来默认的行为）。 */
     PER_ATTACK,
-    /** 攻击时本地切到武器，出完手立刻切回原来那一格。 */
+    /** 有目标时保持手持武器，失去目标后切回原来的快捷栏格。 */
     SWAP_BACK
 }

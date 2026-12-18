@@ -1,5 +1,6 @@
 package dev.yachiyoc.module.impl.tools.elytra;
 
+import dev.yachiyoc.rotation.GlideMotion;
 import net.minecraft.util.math.Box;
 import net.minecraft.util.math.Vec3d;
 
@@ -21,7 +22,7 @@ final class FlightAvoidance {
     private final Predicate<Vec3d> loaded;
     private Course detour;
     private ShipTakeoff.Course ignition;
-    private boolean launchBlocked;
+    private boolean launchBlocked, avoiding;
     private int clearTicks, probeTicks;
     private final FlightRoute route;
     private final FlightPreview.Trace trial = new FlightPreview.Trace();
@@ -38,14 +39,17 @@ final class FlightAvoidance {
         detour = null;
         ignition = null;
         launchBlocked = false;
+        avoiding = false;
         clearTicks = probeTicks = 0;
         route.reset();
     }
 
     boolean followingRoute() { return route.active(); }
     boolean launchBlocked() { return launchBlocked; }
+    boolean avoiding() { return avoiding; }
 
     Course steerLaunch(Motion m, Course direct, ShipTakeoff.Course launch, FlightPreview preview, Vec3d destination) {
+        avoiding = false;
         if (launch==null || route.active() || !m.rocketAvailable && !m.rocketActive)
             return steer(m,direct,null,preview,destination);
         if (preview!=null) preview.clear();
@@ -102,6 +106,7 @@ final class FlightAvoidance {
         FlightPreview.Trace forward = preview!=null ? preview.forward : probe ? trial : null;
         int available = clearance(motion,direct,landing,null,forward,probe ? CRUISE_LOOKAHEAD : LOOKAHEAD);
         boolean directClear = available >= LOOKAHEAD;
+        avoiding = !directClear;
         boolean belowLanding = landing!=null && !landing.low && landing.offset>0 &&
                 (route.climbing() || landing.floor.y>motion.body.maxY+2 && direct.pitch < -15 && !directClear);
         if (belowLanding) destination=landing.floor.add(0,landing.offset,0);
@@ -125,7 +130,12 @@ final class FlightAvoidance {
             Vec3d waypoint = blocked || route.active() ? route.update(motion.body,destination,!blocked,preview,mode,climbLeg) : null;
             if (waypoint != null) {
                 Course guided = guide(motion,direct,waypoint,preview,true);
-                if (guided != null) { detour = null; clearTicks = 0; return guided; }
+                if (guided != null) {
+                    avoiding = true;
+                    detour = null;
+                    clearTicks = 0;
+                    return guided;
+                }
             }
         }
         if (directClear && detour == null) {
@@ -137,6 +147,7 @@ final class FlightAvoidance {
             return direct;
         }
         if (detour != null && clearance(motion, detour, null, null, preview == null ? null : preview.candidate) == LOOKAHEAD) {
+            avoiding = true;
             if (preview != null) preview.selectCandidate(!detour.equals(direct));
             return detour;
         }
@@ -377,15 +388,7 @@ final class FlightAvoidance {
         return Math.abs(center.x - floor.x) < 0.75 && Math.abs(center.z - floor.z) < 0.75;
     }
 
-    // Vanilla elytra gravity, lift, yaw response and drag for a tick at a fixed look angle.
     static Vec3d glide(Vec3d velocity, Vec3d forward, double gravity, double lift, double noseUp) {
-        double speed = velocity.horizontalLength();
-        double y = velocity.y + gravity * (0.75 * lift - 1);
-        double dive = Math.max(0, -y) * 0.1 * lift;
-        double climb = speed * noseUp * 0.04;
-        double x = velocity.x + forward.x * (dive - climb);
-        double z = velocity.z + forward.z * (dive - climb);
-        return new Vec3d((x + (forward.x * speed - x) * 0.1) * 0.99,
-                (y + dive + climb * 3.2) * 0.98, (z + (forward.z * speed - z) * 0.1) * 0.99);
+        return GlideMotion.step(velocity, forward, gravity, lift, noseUp);
     }
 }

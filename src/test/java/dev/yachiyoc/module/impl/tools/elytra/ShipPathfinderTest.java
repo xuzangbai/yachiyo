@@ -817,9 +817,13 @@ public final class ShipPathfinderTest {
         var landing = new FlightAvoidance.Landing(new Vec3d(0, 100, 6.5),20,true,.4);
         var preview = new FlightPreview();
         assert approach.steer(motion, direct, landing, preview).equals(direct) : "Avoided the intended touchdown";
+        assert !approach.avoiding() : "The landing surface should not request obstacle priority";
         assert !preview.forward.blocked && preview.forward.points.size() < 29 && preview.detour.points.isEmpty();
         approach.reset();
         assert !approach.steer(motion, direct, null).equals(direct) : "Ignored terrain below a descending glide";
+        assert approach.avoiding();
+        approach.reset();
+        assert !approach.avoiding();
 
         var blind = new FlightAvoidance(area -> false);
         assert !blind.steer(motion, new FlightAvoidance.Course(0, -65, true), null).boost()
@@ -948,6 +952,7 @@ public final class ShipPathfinderTest {
         var planner = new FlightAvoidance(b -> !edge.intersects(b));
         var preview = new FlightPreview();
         var corrected = planner.steer(motion,direct,landing,preview);
+        assert planner.avoiding() : "An actual landing correction should request obstacle priority";
         assert preview.forward.blocked && !preview.detour.blocked && !preview.detour.points.isEmpty();
         assert Math.abs(corrected.yaw())<=8 && !corrected.boost() : "Oversteered at a grazing obstacle: "+corrected;
         assert preview.detour.points.getLast().z<preview.detour.points.get(17).z : "Did not simulate relocking";

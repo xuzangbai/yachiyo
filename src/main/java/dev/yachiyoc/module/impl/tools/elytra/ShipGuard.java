@@ -5,6 +5,7 @@ import dev.yachiyoc.combat.GhostHand;
 import dev.yachiyoc.module.impl.combat.Aura;
 import dev.yachiyoc.module.setting.DoubleSetting;
 import dev.yachiyoc.rotation.RotationManager;
+import dev.yachiyoc.rotation.RotationSource;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.entity.mob.ShulkerEntity;
 import net.minecraft.registry.tag.ItemTags;
@@ -33,7 +34,8 @@ final class ShipGuard {
     }
 
     boolean combatBusy() {
-        return aura.hasAttackTarget() || RotationManager.hasPendingAttack() || GhostHand.silentBusy(mc.player);
+        return RotationManager.blocked(RotationSource.AUTO_ELYTRA) || GhostHand.silentBusy(mc.player)
+                || (RotationManager.ahead(RotationSource.AURA, RotationSource.AUTO_ELYTRA) && aura.hasAttackTarget());
     }
 
     void release() {

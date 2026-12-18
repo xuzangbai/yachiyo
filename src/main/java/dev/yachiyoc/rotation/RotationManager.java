@@ -3,71 +3,205 @@ package dev.yachiyoc.rotation;
 import dev.yachiyoc.mixin.ClientPlayerEntityAccessor;
 import dev.yachiyoc.net.ServerMovementState;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.network.packet.c2s.play.PlayerMoveC2SPacket;
+import net.minecraft.util.PlayerInput;
 import net.minecraft.util.math.MathHelper;
+import net.minecraft.world.World;
 
-/**
- * Rotation timing for combat actions.
- *
- * <ul>
- *   <li>{@link RotationMode#NONE}: no rotation at all, the action runs immediately.</li>
- *   <li>{@link RotationMode#DELAY_MOVEMENT}: the entity rotation is written before the movement
- *       packet and restored right after it, the action is sent on the next tick.</li>
- *   <li>{@link RotationMode#MOVEMENT_POST}: 与 {@code DELAY_MOVEMENT} 同实现。真后置（移动包之后补
- *       转头包再出手）实测在低版本服务端上会被按 Post 判掉、并触发拉回，所以保留旧别名。</li>
- *   <li>{@link RotationMode#SILENT_MOVEMENT}: Hachimi style, the entity rotation is held for the
- *       whole tick so the movement packet carries it, and the camera is restored at tick end.</li>
- *   <li>{@link RotationMode#CLIENT_SILENT}: keep the player turned through the next action, with
- *       independent mouse look, camera and camera-relative keyboard input.</li>
- *   <li>{@link RotationMode#LEGACY_SILENT}: "低版本静默". A real movement packet carrying the aim
- *       rotation is pushed at the <em>server known position</em>, the action runs in the very same
- *       tick right after it, and the camera is never touched. Vanilla pushes the camera rotation
- *       back later in the same tick (see {@link #beforeMovementPacket}).</li>
- * </ul>
- */
+import java.util.EnumMap;
+import java.util.List;
+import java.util.function.Consumer;
+import java.util.function.Predicate;
+import java.util.function.Supplier;
+
+/** Coordinates modules before vanilla samples input, then commits the winning look on movement. */
 public final class RotationManager {
-    /** How far the mirrored server position may be from the player before it is not trusted. */
     private static final double POSITION_TRUST_SQ = 3.0D * 3.0D;
-
     public static final RotationMode DEFAULT_MODE = RotationMode.CLIENT_SILENT;
     private static RotationMode defaultMode = DEFAULT_MODE;
-    private static boolean pending;
-    private static RotationMode pendingMode;
-    private static float oldYaw;
-    private static float oldPitch;
-    private static float targetYaw;
-    private static float targetPitch;
-    private static Runnable pendingAction;
-    private static boolean applied;
-    private static boolean rotateOnSend;
+    private static boolean legacySilentMovementSync;
+    private static final RotationPriority priority = new RotationPriority();
+    private static final EnumMap<RotationSource, Consumer<MinecraftClient>> ticks =
+            new EnumMap<>(RotationSource.class);
+    private static Turn turn;
+    private static boolean collecting;
+    private static boolean moved;
+    private static boolean legacyAirAction;
+    private static Predicate<MinecraftClient> flightActive = client -> false;
+    private static boolean planningFlight;
+    private static FlightCourse flightCourse;
 
-    private static boolean hachimiActive;
-    private static float hachimiYaw;
-    private static float hachimiPitch;
-    private static float hachimiOldYaw;
-    private static float hachimiOldPitch;
-    private static float hachimiOldHeadYaw;
-    private static float hachimiOldBodyYaw;
-    private static Runnable hachimiAction;
+    private record FlightCourse(RotationSource source, ClientPlayerEntity player, float yaw, float pitch, Runnable boost) {}
 
-    private static Runnable postAttack;
-    private static float postAttackYaw;
-    private static float postAttackPitch;
+    @FunctionalInterface
+    public interface InputAim {
+        float[] resolve(PlayerInput keys, float viewYaw);
+    }
+
+    private static final class Turn {
+        final RotationSource source;
+        final ClientPlayerEntity player;
+        final World world;
+        final RotationMode mode;
+        float yaw, pitch;
+        final Supplier<float[]> placementAim;
+        InputAim inputAim;
+        final Runnable action;
+        final boolean onlyOnSend;
+        float oldYaw, oldPitch, oldHead, oldBody;
+        boolean applied, sent, appliedAtSend, airborne;
+
+        Turn(RotationSource source, ClientPlayerEntity player, RotationMode mode,
+             float yaw, float pitch, boolean onlyOnSend, Supplier<float[]> placementAim,
+             InputAim inputAim, Runnable action) {
+            this.source = source;
+            this.player = player;
+            this.world = player.getEntityWorld();
+            this.mode = mode;
+            this.yaw = continuousYaw(player, yaw);
+            this.pitch = MathHelper.clamp(pitch, -90F, 90F);
+            this.onlyOnSend = onlyOnSend;
+            this.placementAim = placementAim;
+            this.inputAim = inputAim;
+            this.action = action;
+        }
+
+        boolean updateAim(float[] aim) {
+            if (turn != this) return false;
+            if (aim == null) {
+                release(source);
+                return false;
+            }
+            yaw = continuousYaw(player, aim[0]);
+            pitch = MathHelper.clamp(aim[1], -90F, 90F);
+            return true;
+        }
+
+        void apply(boolean sending) {
+            if (!applied) {
+                if (!sending) {
+                    if (player.hasVehicle()) return;
+                    airborne |= usesAirborneSync(mode, player);
+                    if (onlyOnSend && !airborne) return;
+                }
+                // Resolve a placement on first use. Travel and movement sync must share that look.
+                if (placementAim != null && !updateAim(placementAim.get())) return;
+                oldYaw = player.getYaw();
+                oldPitch = player.getPitch();
+                oldHead = player.getHeadYaw();
+                oldBody = player.getBodyYaw();
+                applied = true;
+                appliedAtSend = sending;
+                if (!sending && (mode == RotationMode.CLIENT_SILENT || airborne)) {
+                    ClientSilentRotation.begin(player, yaw, pitch);
+                    return;
+                }
+                if (!sending && mode == RotationMode.SILENT_MOVEMENT) {
+                    player.setHeadYaw(yaw);
+                    player.setBodyYaw(yaw);
+                }
+            }
+            // A pathfinder can update the actor between sampling input and sending movement.
+            player.setYaw(yaw);
+            player.setPitch(pitch);
+        }
+
+        void restore() {
+            if (!applied) return;
+            applied = false;
+            if (ClientSilentRotation.controls(player)) {
+                ClientSilentRotation.cancel();
+            } else {
+                player.setYaw(yawNear(player.getYaw(), oldYaw));
+                player.setPitch(oldPitch);
+                if (mode == RotationMode.SILENT_MOVEMENT && !appliedAtSend) {
+                    player.setHeadYaw(oldHead);
+                    player.setBodyYaw(oldBody);
+                }
+            }
+        }
+
+        void finish(MinecraftClient client) {
+            if (!sent || client.player != player || client.world != world || player.getEntityWorld() != world
+                    || !player.isAlive() || player.isRemoved() || client.interactionManager == null
+                    || !ServerMovementState.hasSnapshot(player) || ServerMovementState.rotationDiffers(yaw, pitch)) return;
+            // The local actor may already be back on its flight course. Replay only for the action.
+            withLocalLook(player, yaw, pitch, action);
+        }
+    }
 
     static {
-        ClientTickEvents.START_CLIENT_TICK.register(client -> {
-            ClientSilentRotation.startTick(client.player);
-            flushPostAttack();
+        ClientTickEvents.START_CLIENT_TICK.register(RotationManager::startTick);
+        ClientTickEvents.END_CLIENT_TICK.register(client -> {
+            if (turn == null) return;
+            if (client.player != turn.player || !turn.sent) {
+                reset();
+            } else if (!turn.airborne && turn.mode == RotationMode.SILENT_MOVEMENT) turn.restore();
         });
-        ClientTickEvents.END_CLIENT_TICK.register(client -> endTick());
+        ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> reset());
     }
 
-    private RotationManager() {
+    private RotationManager() {}
+
+    public static void register(RotationSource source, Consumer<MinecraftClient> tick) {
+        ticks.put(source, tick);
     }
 
-    public static void initialize() {
+    public static void registerFlight(Predicate<MinecraftClient> active, Consumer<MinecraftClient> tick) {
+        flightActive = active;
+        register(RotationSource.AUTO_ELYTRA, tick);
+    }
+
+    public static List<RotationSource> order() { return priority.order(); }
+
+    public static void configure(List<String> ids) {
+        reset();
+        priority.configure(ids);
+    }
+
+    public static boolean ahead(RotationSource source, RotationSource other) {
+        return priority.ahead(source, other);
+    }
+
+    private static void startTick(MinecraftClient client) {
+        Turn previous = turn;
+        turn = null;
+        if (previous != null) previous.restore();
+        priority.beginTick();
+        legacyAirAction = false;
+        moved = false;
+        ManualBlockUse.beginTick(client, previous != null && previous.source == RotationSource.AURA);
+        collecting = true;
+        try {
+            boolean planned = false;
+            for (var source : priority.order()) {
+                if (previous != null && previous.source == source && priority.available(source)) {
+                    previous.finish(client);
+                }
+                // Plan once at the first flight rank. Only the selected action can turn or fire a rocket.
+                if (source.belongsTo(RotationSource.AUTO_ELYTRA)) {
+                    if (!planned && (source == RotationSource.AUTO_ELYTRA || flightActive.test(client))) {
+                        planned = true;
+                        planningFlight = true;
+                        var handler = ticks.get(RotationSource.AUTO_ELYTRA);
+                        if (handler != null) handler.accept(client);
+                        planningFlight = false;
+                    }
+                    if (flightCourse != null && flightCourse.source == source) applyCourse(flightCourse);
+                    continue;
+                }
+                var handler = ticks.get(source);
+                if (handler != null) handler.accept(client);
+            }
+        } finally {
+            planningFlight = false;
+            flightCourse = null;
+            collecting = false;
+        }
+        if (turn != null) turn.apply(false);
     }
 
     public static RotationMode defaultMode() {
@@ -76,6 +210,12 @@ public final class RotationManager {
 
     public static void setDefaultMode(RotationMode mode) {
         defaultMode = mode == null ? DEFAULT_MODE : mode;
+    }
+
+    public static void setLegacySilentMovementSync(boolean enabled) {
+        legacySilentMovementSync = enabled;
+        // A turn queued while sync was on must not also fire after switching to immediate actions.
+        if (!enabled && turn != null && turn.mode == RotationMode.LEGACY_SILENT) release(turn.source);
     }
 
     public static RotationMode resolve(RotationChoice choice) {
@@ -93,95 +233,185 @@ public final class RotationManager {
         };
     }
 
-    public static void run(RotationMode mode, float yaw, float pitch, Runnable action) {
-        MinecraftClient client = MinecraftClient.getInstance();
-        ClientPlayerEntity player = client.player;
-        if (player == null) {
-            return;
-        }
-        if (mode == null || mode == RotationMode.NONE) {
-            action.run();
-            return;
-        }
-        if (ClientSilentRotation.active()) return;
-        if (mode == RotationMode.CLIENT_SILENT) {
-            if (!hasPendingAttack()) ClientSilentRotation.begin(player, yaw, pitch, action);
-            return;
-        }
-        if (mode == RotationMode.MOVEMENT_POST) {
-            // 真后置（移动包 → 补转头包 → 出手）实测更差：低版本服务端按 Post 判掉、还会拉回，
-            // 所以这里继续沿用延迟移动的实现。
-            mode = RotationMode.DELAY_MOVEMENT;
-        }
-        if (mode == RotationMode.LEGACY_SILENT) {
-            runLegacySilent(player, yaw, pitch, action);
-            return;
-        }
-        if (mode == RotationMode.SILENT_MOVEMENT) {
-            if (!hachimiActive) {
-                hachimiOldYaw = player.getYaw();
-                hachimiOldPitch = player.getPitch();
-                hachimiOldHeadYaw = player.getHeadYaw();
-                hachimiOldBodyYaw = player.getBodyYaw();
-            }
-            hachimiActive = true;
-            hachimiYaw = yaw;
-            hachimiPitch = pitch;
-            hachimiAction = action;
-            player.setYaw(yaw);
-            player.setPitch(pitch);
-            player.setHeadYaw(yaw);
-            player.setBodyYaw(yaw);
-            return;
-        }
-
-        scheduleMovement(player, mode, yaw, pitch, action, false);
+    /** Requests are collected in priority order. Only an actual request consumes a turn. */
+    public static boolean run(RotationSource owner, RotationMode mode, float yaw, float pitch, Runnable action) {
+        return run(owner, mode, yaw, pitch, null, action);
     }
 
-    /** Applies the aim only while sending movement and runs the action on the next tick. */
-    public static boolean runAfterMovementAim(float yaw, float pitch, Runnable action) {
+    /** The initial look also serves clients without keyboard input. Only the winning turn can refine it. */
+    public static boolean run(RotationSource owner, RotationMode mode, float yaw, float pitch,
+                              InputAim inputAim, Runnable action) {
+        if (mode == RotationMode.NONE) {
+            if (blocked(owner)) return false;
+            action.run();
+            return true;
+        }
+        return request(owner, mode, yaw, pitch, false, null, inputAim, action);
+    }
+
+    public static boolean runAfterMovementAim(RotationSource owner, float yaw, float pitch, Runnable action) {
+        return request(owner, RotationMode.DELAY_MOVEMENT, yaw, pitch, true, null, null, action);
+    }
+
+    /** Calculate a placement ray after ground travel, or before travel when airborne. */
+    public static boolean runAfterMovementAim(RotationSource owner, Supplier<float[]> aim, Runnable action) {
+        return request(owner, RotationMode.DELAY_MOVEMENT, 0, 0, true, aim, null, action);
+    }
+
+    private static boolean request(RotationSource owner, RotationMode mode, float yaw, float pitch,
+                                   boolean onSend, Supplier<float[]> placementAim, InputAim inputAim, Runnable action) {
         ClientPlayerEntity player = MinecraftClient.getInstance().player;
-        if (player == null || hasPendingAttack() || ClientSilentRotation.active()) return false;
-        scheduleMovement(player, RotationMode.DELAY_MOVEMENT, yaw, pitch, action, true);
+        if (player == null || moved || !priority.claim(owner)) return false;
+        ServerMovementState.ensure(player);
+        discardTurn();
+        if (isImmediateLegacy(mode, player)) {
+            priority.commit();
+            legacyAirAction = isAirborne(player);
+            snapAim(player, yaw, pitch);
+            action.run();
+            return true;
+        }
+        Turn pending = new Turn(owner, player, mode, yaw, pitch, onSend, placementAim, inputAim, action);
+        turn = pending;
+        if (!collecting) pending.apply(false);
+        return turn == pending;
+    }
+
+    /** Direct, visible turns used for walking and interacting with the ship. */
+    public static boolean look(RotationSource owner, ClientPlayerEntity player, float yaw, float pitch) {
+        if (moved || (!priority.owns(owner) && !priority.claim(owner))) return false;
+        discardTurn();
+        priority.commit();
+        player.setYaw(continuousYaw(player, yaw));
+        player.setPitch(pitch);
         return true;
     }
 
-    private static void scheduleMovement(ClientPlayerEntity player, RotationMode mode, float yaw, float pitch,
-                                         Runnable action, boolean rotateOnSend) {
-        // 同一 tick 内重复请求时不要覆盖“相机原始角度”，否则恢复时视角会停在上一刀的瞄准角。
-        boolean carryOver = pending && !applied && !RotationManager.rotateOnSend;
-        pending = true;
-        applied = false;
-        pendingMode = mode;
-        RotationManager.rotateOnSend = rotateOnSend;
-        if (!carryOver) {
-            oldYaw = player.getYaw();
-            oldPitch = player.getPitch();
-        }
-        targetYaw = yaw;
-        targetPitch = MathHelper.clamp(pitch, -90.0F, 90.0F);
-        pendingAction = action;
-        if (mode == RotationMode.DELAY_MOVEMENT && !rotateOnSend) {
-            // 延迟移动：本 tick 的移动包就要带上瞄准角，所以先写实体 yaw。
-            player.setYaw(targetYaw);
-            player.setPitch(targetPitch);
-        }
-        // 移动后置：不动实体 yaw，本 tick 的移动包保持相机角，转头包在移动包之后补发。
+    /** Set the desired course before collecting ends. A higher turn takes over before physics. */
+    public static void steer(ClientPlayerEntity player, float yaw, float pitch) {
+        steer(RotationSource.AUTO_ELYTRA, player, yaw, pitch, null);
     }
 
-    /**
-     * Low version silent rotation: rotate only the server side.
-     *
-     * <p>Old protocol versions (1.8 ~ 1.20.7, i.e. everything Via translates down to) validate the
-     * attack against the last rotation they received, and they only accept that rotation when it
-     * arrives on a movement packet. So the aim is pushed as a real movement packet anchored at the
-     * position the server already has (no movement, no set back), the attack follows in the same
-     * tick, and the client camera / entity rotation stay untouched. The vanilla movement packet of
-     * the same tick carries the camera rotation back, which re-syncs the server.
-     */
-    private static void runLegacySilent(ClientPlayerEntity player, float yaw, float pitch, Runnable action) {
-        snapAim(player, yaw, pitch);
-        action.run();
+    public static void steer(RotationSource source, ClientPlayerEntity player, float yaw, float pitch, Runnable boost) {
+        var course = new FlightCourse(source, player, yaw, pitch, boost);
+        if (planningFlight) flightCourse = course;
+        else applyCourse(course);
+    }
+
+    private static void applyCourse(FlightCourse course) {
+        var player = course.player;
+        float yaw = course.yaw;
+        priority.steer(course.source);
+        boolean flying = priority.owns(course.source);
+        if (flying) discardTurn();
+        // An immediate legacy action owns the interaction, but leaves the flight course free.
+        if (flying || collecting && (legacyAirAction || turn != null && !turn.applied)) {
+            // Keep the course continuous across a temporary look in the opposite direction.
+            player.setYaw(legacyAirAction ? yawNear(player.getYaw(), yaw) : continuousYaw(player, yaw));
+            player.setPitch(course.pitch);
+        }
+        if (flying && course.boost != null) course.boost.run();
+    }
+
+    /** Preserve the turn count when changing between a canonical course and a continuous camera. */
+    static float yawNear(float previous, float desired) {
+        float delta = desired - previous;
+        return Math.abs(delta) <= 180F ? desired : previous + MathHelper.wrapDegrees(delta);
+    }
+
+    private static float continuousYaw(ClientPlayerEntity player, float desired) {
+        float previous = ServerMovementState.hasSnapshot(player) ? ServerMovementState.yaw() : player.getYaw();
+        return yawNear(previous, desired);
+    }
+
+    public static boolean isAirborne(ClientPlayerEntity player) {
+        return !player.hasVehicle() && (player.isGliding() || !player.isOnGround());
+    }
+
+    static boolean usesAirborneSync(RotationMode mode, boolean airborne) {
+        return airborne && mode != RotationMode.NONE && (mode != RotationMode.LEGACY_SILENT || legacySilentMovementSync);
+    }
+
+    public static boolean usesAirborneSync(RotationMode mode, ClientPlayerEntity player) {
+        return usesAirborneSync(mode, isAirborne(player));
+    }
+
+    public static boolean isImmediateLegacy(RotationMode mode, ClientPlayerEntity player) {
+        return mode == RotationMode.LEGACY_SILENT && !usesAirborneSync(mode, player);
+    }
+
+    /** Finalize the look before vanilla derives both its movement vector and its input packet. */
+    static void beforeInput(ClientPlayerEntity player, PlayerInput keys, float viewYaw) {
+        Turn pending = turn;
+        if (pending == null || pending.player != player || !pending.applied || pending.sent
+                || pending.world != player.getEntityWorld()) return;
+        if (pending.inputAim != null) {
+            if (!pending.updateAim(pending.inputAim.resolve(keys, viewYaw))) return;
+            priority.commit();
+            player.setHeadYaw(pending.yaw);
+            player.setBodyYaw(pending.yaw);
+        }
+        pending.apply(false);
+    }
+
+    /** A jump, glide or landing can start mid-tick. Keep the turn used by vanilla until the next tick. */
+    public static void beforeTravel(ClientPlayerEntity player) {
+        if (turn == null || turn.player != player || turn.sent || turn.world != player.getEntityWorld()) return;
+        turn.airborne |= usesAirborneSync(turn.mode, player);
+        if (!turn.airborne && !turn.applied) return;
+        // A second keyboard poll after travel must not replace the angle used by physics.
+        turn.inputAim = null;
+        priority.commit();
+        turn.apply(false);
+    }
+
+    public static boolean blocked(RotationSource owner) {
+        return moved || priority.conflicts(owner);
+    }
+
+    public static boolean hasPendingAttack() { return turn != null; }
+
+    static boolean auraOwnsTurn() { return priority.owns(RotationSource.AURA); }
+
+    public static void release(RotationSource owner) {
+        if (flightCourse != null && flightCourse.source.belongsTo(owner)) flightCourse = null;
+        if (turn != null && turn.source.belongsTo(owner)) discardTurn();
+        priority.release(owner);
+    }
+
+    public static void reset() {
+        discardTurn();
+        ManualBlockUse.reset();
+        flightCourse = null;
+        priority.beginTick();
+        legacyAirAction = false;
+        moved = false;
+    }
+
+    private static void discardTurn() {
+        if (turn != null) turn.restore();
+        turn = null;
+    }
+
+    /** Scoped local prediction or replay. Never occupies a new turn or leaves the actor rotated. */
+    public static void withLocalLook(ClientPlayerEntity player, float yaw, float pitch, Runnable action) {
+        withLocalLook(player, yaw, pitch, () -> {
+            action.run();
+            return null;
+        });
+    }
+
+    public static <T> T withLocalLook(ClientPlayerEntity player, float yaw, float pitch, Supplier<T> action) {
+        float oldYaw = player.getYaw();
+        float oldPitch = player.getPitch();
+        try {
+            player.setYaw(yaw);
+            player.setPitch(pitch);
+            return action.get();
+        } finally {
+            player.setYaw(oldYaw);
+            player.setPitch(oldPitch);
+        }
     }
 
     /**
@@ -265,16 +495,13 @@ public final class RotationManager {
      */
     public static void beforeMovementPacket(ClientPlayerEntity player) {
         syncClientRotation(player);
-        if (applied || !pending) {
+        if (turn == null || turn.sent) return;
+        if (turn.player != player || turn.world != player.getEntityWorld()) {
+            reset();
             return;
         }
-        applied = true;
-        if (rotateOnSend) {
-            oldYaw = player.getYaw();
-            oldPitch = player.getPitch();
-            player.setYaw(targetYaw);
-            player.setPitch(targetPitch);
-        }
+        priority.commit();
+        turn.apply(true);
     }
 
     private static void syncClientRotation(ClientPlayerEntity player) {
@@ -288,119 +515,15 @@ public final class RotationManager {
         }
     }
 
-    /**
-     * Called at the return of {@code ClientPlayerEntity#sendMovementPackets}, i.e. after this tick's
-     * movement packet has already been written to the connection.
-     *
-     * <p>The entity rotation is restored here and the action is fired at the beginning of the next
-     * tick, so the attack goes out {@code move(aim) → attack → move(camera)}.
-     */
     public static void afterMovementPacket(ClientPlayerEntity player) {
-        ClientSilentRotation.afterMovement(player);
-        if (!applied) {
-            return;
-        }
-        if (pendingMode == RotationMode.DELAY_MOVEMENT && pendingAction != null) {
-            postAttack = pendingAction;
-            postAttackYaw = targetYaw;
-            postAttackPitch = targetPitch;
-            player.setYaw(oldYaw);
-            player.setPitch(oldPitch);
-        }
-        pending = false;
-        applied = false;
-        pendingAction = null;
-    }
-
-    /** True only while an action is queued, including the wait for vanilla movement. */
-    public static boolean hasPendingAttack() {
-        return pending || postAttack != null || hachimiActive || ClientSilentRotation.hasPendingAction();
-    }
-
-    public static void clearAim() {
-        ClientSilentRotation.cancel();
-        if (pending && !applied && !rotateOnSend && pendingMode == RotationMode.DELAY_MOVEMENT) {
-            // 请求还没过 sendMovementPackets 就被取消（例如同一 tick 里模块被关掉），
-            // 这里必须把实体角度还原，否则视角会永远停在瞄准角。
-            MinecraftClient client = MinecraftClient.getInstance();
-            ClientPlayerEntity player = client.player;
-            if (player != null) {
-                player.setYaw(oldYaw);
-                player.setPitch(oldPitch);
-            }
-        }
-        pending = false;
-        applied = false;
-        pendingAction = null;
-        if (hachimiActive) {
-            MinecraftClient client = MinecraftClient.getInstance();
-            ClientPlayerEntity player = client.player;
-            if (player != null) {
-                player.setYaw(hachimiOldYaw);
-                player.setPitch(hachimiOldPitch);
-                player.setHeadYaw(hachimiOldHeadYaw);
-                player.setBodyYaw(hachimiOldBodyYaw);
-            }
-        }
-        hachimiActive = false;
-        hachimiAction = null;
-    }
-
-    private static void endTick() {
-        if (hachimiActive) {
-            postAttack = hachimiAction;
-            postAttackYaw = hachimiYaw;
-            postAttackPitch = hachimiPitch;
-            MinecraftClient client = MinecraftClient.getInstance();
-            ClientPlayerEntity player = client.player;
-            if (player != null) {
-                player.setYaw(hachimiOldYaw);
-                player.setPitch(hachimiOldPitch);
-                player.setHeadYaw(hachimiOldHeadYaw);
-                player.setBodyYaw(hachimiOldBodyYaw);
-            }
-            hachimiActive = false;
-            hachimiAction = null;
-        }
-        if (pending && !applied) {
-            // 骑乘时可能跳过 sendMovementPackets。只在发包时转向的动作等下一次请求。
-            MinecraftClient client = MinecraftClient.getInstance();
-            ClientPlayerEntity player = client.player;
-            Runnable action = rotateOnSend ? null : pendingAction;
-            RotationMode mode = pendingMode;
-            if (player != null && mode == RotationMode.DELAY_MOVEMENT && !rotateOnSend) {
-                player.setYaw(oldYaw);
-                player.setPitch(oldPitch);
-            }
-            pending = false;
-            applied = false;
-            pendingAction = null;
-            if (action != null) {
-                action.run();
-            }
-        }
-    }
-
-    private static void flushPostAttack() {
-        if (postAttack == null) {
-            return;
-        }
-        MinecraftClient client = MinecraftClient.getInstance();
-        ClientPlayerEntity player = client.player;
-        Runnable action = postAttack;
-        postAttack = null;
-        if (player == null) {
-            return;
-        }
-        float yaw = player.getYaw();
-        float pitch = player.getPitch();
-        try {
-            player.setYaw(postAttackYaw);
-            player.setPitch(postAttackPitch);
-            action.run();
-        } finally {
-            player.setYaw(yaw);
-            player.setPitch(pitch);
+        moved = true;
+        if (turn == null || turn.player != player || !turn.applied) return;
+        turn.sent = true;
+        // Attached rockets can sample the actor after sendMovementPackets in the same tick.
+        if (turn.airborne) return;
+        if (turn.appliedAtSend || turn.onlyOnSend
+                || turn.mode == RotationMode.DELAY_MOVEMENT || turn.mode == RotationMode.MOVEMENT_POST) {
+            turn.restore();
         }
     }
 
@@ -410,7 +533,7 @@ public final class RotationManager {
      *
      * @return true when a packet was actually sent (the server rotation changed)
      */
-    public static boolean sendLook(ClientPlayerEntity player, float yaw, float pitch) {
+    private static boolean sendLook(ClientPlayerEntity player, float yaw, float pitch) {
         if (player == null || player.networkHandler == null) {
             return false;
         }

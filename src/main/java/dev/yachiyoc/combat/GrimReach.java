@@ -1,6 +1,8 @@
 package dev.yachiyoc.combat;
 
 import net.minecraft.entity.Entity;
+import net.minecraft.entity.PositionInterpolator;
+import net.minecraft.entity.projectile.ProjectileEntity;
 import net.minecraft.util.math.Box;
 import net.minecraft.util.math.MathHelper;
 import net.minecraft.util.math.Vec3d;
@@ -127,10 +129,37 @@ public final class GrimReach {
                 MathHelper.clamp(eye.z, box.minZ, box.maxZ));
     }
 
-    /** 按实际碰撞箱选方向。目标超出射程时返回 null，接近上限时尽量让瞄点落在箱内。 */
-    public static Vec3d clientDirection(Vec3d eye, Entity target, double reach) {
-        // 远端怪物停下后仍可能保留击退速度。按速度平移会让下一刻的真实碰撞箱检查连续失败。
+    /** 非滑翔时，移动先应用当前速度。站在地面上时忽略重力留下的负速度。 */
+    public static Vec3d nextEye(Entity player) {
+        Vec3d velocity = player.getVelocity();
+        return player.getEyePos().add(velocity.x, player.isOnGround() ? Math.max(0, velocity.y) : velocity.y, velocity.z);
+    }
+
+    /** 关闭目标预测时仅取当前位置，玩家自身的移动仍单独计算。 */
+    public static Box aimBox(Entity target, boolean predict) {
+        return predict ? nextBox(target) : target.getBoundingBox();
+    }
+
+    /** 只预估下一刻。生物停下后可能保留击退速度，优先使用正在进行的位置插值。 */
+    public static Box nextBox(Entity target) {
         Box box = target.getBoundingBox();
+        if (target instanceof ProjectileEntity) return box.offset(target.getVelocity());
+        if (!target.isInterpolating()) return box;
+        Vec3d position = target.getEntityPos();
+        Vec3d remaining = target.getInterpolator().getLerpedPos().subtract(position);
+        Vec3d step = position.subtract(target.getLerpedPos(0));
+        if (step.dotProduct(remaining) <= 0 || step.lengthSquared() > remaining.lengthSquared()) {
+            step = remaining.multiply(1.0 / PositionInterpolator.DEFAULT_INTERPOLATION_DURATION);
+        }
+        return box.offset(step);
+    }
+
+    /** 目标超出射程时返回 null，接近上限时尽量让瞄点落在箱内。 */
+    public static Vec3d clientDirection(Vec3d eye, Entity target, double reach) {
+        return clientDirection(eye, nextBox(target), reach);
+    }
+
+    public static Vec3d clientDirection(Vec3d eye, Box box, double reach) {
         Vec3d closest = closestPoint(eye, box);
         double room = reach - eye.distanceTo(closest);
         if (room < 0.0D) return null;

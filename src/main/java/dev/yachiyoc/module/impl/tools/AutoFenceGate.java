@@ -11,7 +11,7 @@ import dev.yachiyoc.module.impl.tools.SwitchType.Rule;
 import dev.yachiyoc.rotation.RotationChoice;
 import dev.yachiyoc.rotation.RotationManager;
 import dev.yachiyoc.rotation.RotationMode;
-import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import dev.yachiyoc.rotation.RotationSource;
 import net.minecraft.block.BlockState;
 import net.minecraft.registry.Registries;
 import net.minecraft.client.MinecraftClient;
@@ -55,11 +55,12 @@ public final class AutoFenceGate extends Module {
             rules.put(type, add(new EnumSetting<>(ID, type.name().toLowerCase(Locale.ROOT), Rule.class,
                     type == SwitchType.GATE ? Rule.FOLLOW : Rule.IGNORE)));
         }
-        ClientTickEvents.START_CLIENT_TICK.register(this::tick);
+        RotationManager.register(RotationSource.AUTO_FENCE_GATE, this::tick);
     }
 
     @Override
     public void onDisable() {
+        RotationManager.release(RotationSource.AUTO_FENCE_GATE);
         reset(null);
     }
 
@@ -109,7 +110,7 @@ public final class AutoFenceGate extends Module {
         // Allow some margin at the edge so small movements won't repeatedly press a button.
         pressed.removeIf(pos -> eye.squaredDistanceTo(pos.toCenterPos()) > (radius + 1) * (radius + 1)
                 || SwitchType.of(world.getBlockState(pos)) != SwitchType.BUTTON);
-        if (!ready(mc) || RotationManager.hasPendingAttack()) return;
+        if (!ready(mc) || RotationManager.blocked(RotationSource.AUTO_FENCE_GATE)) return;
         retryAt.values().removeIf(time -> time <= world.getTime());
         double nearest = Double.POSITIVE_INFINITY;
         BlockPos target = null;
@@ -155,9 +156,9 @@ public final class AutoFenceGate extends Module {
             }
         };
         if (mode == RotationMode.DELAY_MOVEMENT || mode == RotationMode.MOVEMENT_POST) {
-            RotationManager.runAfterMovementAim(angles[0], angles[1], interact);
+            RotationManager.runAfterMovementAim(RotationSource.AUTO_FENCE_GATE, angles[0], angles[1], interact);
         } else {
-            RotationManager.run(mode, angles[0], angles[1], interact);
+            RotationManager.run(RotationSource.AUTO_FENCE_GATE, mode, angles[0], angles[1], interact);
         }
     }
 }

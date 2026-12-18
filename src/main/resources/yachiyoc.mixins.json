@@ -31,6 +31,8 @@
     "AutoEatMixin",
     "KeyBindingAccessor",
     "LancingMixin",
+    "LivingEntityTravelMixin",
+    "LivingEntityMovementAccessor",
     "LivingEntityHandSwingMixin",
     "LocalPlayPacketMixin",
     "LocalNetworkHandlerMixin",

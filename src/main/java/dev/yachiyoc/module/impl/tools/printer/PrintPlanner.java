@@ -318,10 +318,7 @@ final class PrintPlanner {
         if (!(stack.getItem() instanceof BlockItem item) || !stack.isOf(t.step.item())
                 || !item.isEnabled(world.getEnabledFeatures())) return false;
         // Some blocks consult the entity directly. Restore both angles before any input or network work.
-        float oldYaw = player.getYaw(), oldPitch = player.getPitch();
-        try {
-            player.setYaw(yaw);
-            player.setPitch(pitch);
+        return RotationManager.withLocalLook(player, yaw, pitch, () -> {
             var input = new ItemPlacementContext(player, Hand.MAIN_HAND, stack, hit);
             if (!input.canPlace()) return false;
             var context = item.getPlacementContext(input);
@@ -333,10 +330,7 @@ final class PrintPlanner {
                     && result.isOf(t.wanted().getBlock()) && result.get(Properties.CHEST_TYPE) == ChestType.SINGLE
                     && !world.getBlockState(t.pos.offset(ChestBlock.getFacing(t.wanted()))).isReplaceable()) return false;
             return PrintStates.progress(t.wanted(), t.before, result);
-        } finally {
-            player.setYaw(oldYaw);
-            player.setPitch(oldPitch);
-        }
+        });
     }
 
     // Calling onUse to test a support could open a menu or flip a switch. Detect overrides by

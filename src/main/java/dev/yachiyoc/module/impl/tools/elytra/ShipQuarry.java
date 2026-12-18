@@ -1,34 +1,44 @@
 package dev.yachiyoc.module.impl.tools.elytra;
 
+import dev.yachiyoc.platform.Chat;
 import net.minecraft.block.BlockState;
 import net.minecraft.block.Blocks;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
 import net.minecraft.registry.tag.ItemTags;
+import net.minecraft.text.Text;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Box;
 import net.minecraft.util.math.Direction;
+import net.minecraft.util.math.Vec3d;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.function.IntFunction;
 import java.util.function.Predicate;
 
-/** Extract just the top layer of one connected patch. The landing block stays intact. */
+/** Extract only the top layer at each site and keep the original pickup goal across moves. */
 final class ShipQuarry {
+    private static final int MAX_MOVES = 4;
+    private static final int STALL_TICKS = 240;
     private final ShipActions a;
     private final MinecraftClient mc;
-    private final List<BlockPos> candidates;
+    private final List<BlockPos> sites = new ArrayList<>();
+    private List<BlockPos> candidates;
     private final int goal;
     private int stalled, before, resumeDelay;
-    private BlockPos digging;
+    private BlockPos digging, walkingTo;
+    private SiteSearch search;
+    private double bestDistance;
     String problem;
 
     private ShipQuarry(ShipActions a,List<BlockPos> candidates) {
         this.a = a;
         mc = a.mc;
+        sites.add(mc.player.getSteppingPos());
         this.candidates = candidates;
         goal = stones() + a.stock.mineBlocks.get().intValue();
     }
@@ -62,6 +72,12 @@ final class ShipQuarry {
     }
 
     static List<BlockPos> patch(BlockPos floor,int count,Predicate<BlockPos> stone,Predicate<BlockPos> air) {
+        var cells = available(floor,count,stone,air);
+        return cells.size() == count ? cells : List.of();
+    }
+
+    // The landing requires a full batch. A replacement site can contribute part of the remainder.
+    private static List<BlockPos> available(BlockPos floor,int count,Predicate<BlockPos> stone,Predicate<BlockPos> air) {
         var seen = new HashSet<BlockPos>();
         var open = new ArrayList<BlockPos>();
         seen.add(floor);
@@ -78,12 +94,79 @@ final class ShipQuarry {
                 }
             }
         }
-        return List.of();
+        open.removeFirst();
+        return open;
     }
 
     private static boolean exposed(BlockPos cell,Predicate<BlockPos> stone,Predicate<BlockPos> air) {
         return stone.test(cell) && air.test(cell.up()) && air.test(cell.up(2))
                 && ShipActions.supportedArea(cell,stone);
+    }
+
+    /** Walk the connected surface in batches, so a flat spot across the void cannot win. */
+    static final class SiteSearch {
+        private static final int RANGE = 160; // Same upper bound as the supply landing search.
+        private final Vec3d origin;
+        private final BlockPos start;
+        private final ArrayDeque<BlockPos> queue = new ArrayDeque<>();
+        private final HashSet<BlockPos> seen = new HashSet<>();
+        private int bestRank = -1;
+        private BlockPos best;
+
+        SiteSearch(Vec3d origin,BlockPos start) {
+            this.origin = origin;
+            this.start = start;
+            queue.add(start);
+            seen.add(start);
+        }
+
+        boolean scan(List<BlockPos> sites,Predicate<BlockPos> stone,Predicate<BlockPos> air,Predicate<BlockPos> clearFeet) {
+            for (int i=0; i<512 && !queue.isEmpty(); i++) {
+                BlockPos floor = queue.remove();
+                if (consider(floor,sites,stone,air)) return true;
+                for (var dir : Direction.Type.HORIZONTAL) {
+                    var next = floor.offset(dir);
+                    if (seen.contains(next) || Math.abs(next.getX()-start.getX()) > RANGE
+                            || Math.abs(next.getZ()-start.getZ()) > RANGE) continue;
+                    // One-block steps, with headroom over the higher part of the step.
+                    if (!clearFeet.test(next.up())) {
+                        if (clearFeet.test(next.up(2)) && air.test(floor.up(3))) next = next.up();
+                        else if (clearFeet.test(next) && air.test(next.up(2))) next = next.down();
+                        else continue;
+                    }
+                    if (seen.add(next)) queue.add(next);
+                }
+            }
+            return queue.isEmpty();
+        }
+
+        private boolean consider(BlockPos floor,List<BlockPos> sites,Predicate<BlockPos> stone,Predicate<BlockPos> air) {
+            double dx = floor.getX()+.5-origin.x, dz = floor.getZ()+.5-origin.z;
+            double distance = dx*dx+dz*dz;
+            if (distance < 5*5) return false;
+            // Even an uneven site in a farther band beats a flat site in a nearer one.
+            int rank = distance >= 20*20 ? 4 : distance >= 10*10 ? 2 : 0;
+            if (rank+1 <= bestRank || !stone.test(floor)) return false;
+            for (var site : sites) {
+                int x = site.getX()-floor.getX(), z = site.getZ()-floor.getZ();
+                if (x*x+z*z < 5*5) return false;
+            }
+            if (openGround(floor,stone,air)) rank++;
+            if (rank <= bestRank || !largeIsland(floor,stone) || !exposed(floor,stone,air)
+                    || patch(floor,1,stone,air).isEmpty()) return false;
+            bestRank = rank;
+            best = floor;
+            return rank == 5;
+        }
+
+        private static boolean openGround(BlockPos floor,Predicate<BlockPos> stone,Predicate<BlockPos> air) {
+            for (var p : BlockPos.iterate(floor.add(-2,0,-2),floor.add(2,0,2))) {
+                if (!stone.test(p) || !air.test(p.up()) || !air.test(p.up(2))) return false;
+            }
+            return true;
+        }
+
+        BlockPos result() { return best; }
     }
 
     // An off-centre player may be standing across two or four blocks.
@@ -112,6 +195,51 @@ final class ShipQuarry {
 
     private boolean fail(String key) { problem = key; return true; }
 
+    private boolean retry() {
+        stop();
+        digging = walkingTo = null;
+        candidates.clear();
+        stalled = 0;
+        return stones() >= goal;
+    }
+
+    private boolean relocate(int needed) {
+        var player = mc.player;
+        if (walkingTo == null) {
+            // Only count new destinations. Reissuing a path after combat costs no attempt.
+            if (sites.size()-1 >= MAX_MOVES) return fail("quarry_stalled");
+            if (!player.isOnGround() || player.getVelocity().horizontalLength() > .03) return false;
+            if (search == null || !search.origin.equals(player.getEntityPos()))
+                search = new SiteSearch(player.getEntityPos(),player.getSteppingPos());
+            if (!search.scan(sites,a::endStoneAt,mc.world::isAir,a::clearSpace)) return false;
+            walkingTo = search.result();
+            search = null;
+            if (walkingTo == null) return fail("quarry_no_site");
+            sites.add(walkingTo);
+            bestDistance = Double.POSITIVE_INFINITY;
+            Chat.info(Text.translatable("elytra.yachiyoc.quarry_retry",sites.size()-1,MAX_MOVES,
+                    walkingTo.getX(),walkingTo.getY()+1,walkingTo.getZ()));
+        }
+        if (player.isOnGround() && walkingTo.equals(player.getSteppingPos())) {
+            a.stopWalking();
+            // Recheck terrain and inventory after walking. A late pickup reduces the work here.
+            if (!largeIsland(walkingTo,a::endStoneAt) || !exposed(walkingTo,a::endStoneAt,mc.world::isAir))
+                return retry();
+            candidates = available(walkingTo,needed,a::endStoneAt,mc.world::isAir);
+            walkingTo = null;
+            stalled = 0;
+            return false;
+        }
+        double distance = player.getBlockPos().getSquaredDistance(walkingTo.up());
+        if (distance < bestDistance) {
+            bestDistance = distance;
+            stalled = 0;
+        }
+        if (++stalled > STALL_TICKS) return retry();
+        a.walkInCabin(walkingTo.up());
+        return false;
+    }
+
     boolean tick(boolean combatBusy) {
         var player = mc.player;
         if (!a.stock.miningEnabled()) return true;
@@ -127,7 +255,13 @@ final class ShipQuarry {
             resumeDelay--;
             return false;
         }
-        if (++stalled > 240) return fail("quarry_stalled");
+        if (digging == null) {
+            int needed = goal - stones();
+            if (needed <= 0) return true;
+            if (capacity(player.getInventory()::getStack) < needed) return fail("no_space");
+            if (candidates.isEmpty()) return relocate(needed);
+        }
+        if (++stalled > STALL_TICKS) return retry();
         if (digging != null && a.confirmed(BlockState::isAir)) {
             // Only count a block after both the break and its inventory receipt.
             if (stones() > before) {
@@ -137,19 +271,14 @@ final class ShipQuarry {
                 stalled = 0;
                 return stones() >= goal;
             }
-            if (!ShipActions.supportedArea(digging,a::endStoneAt)) return fail("quarry_stalled");
+            if (!ShipActions.supportedArea(digging,a::endStoneAt)) return retry();
             a.walkInCabin(digging);
             return false;
         }
         if (!player.isOnGround()) return false;
-        if (digging == null) {
-            int needed = goal - stones();
-            if (needed <= 0) return true;
-            if (capacity(player.getInventory()::getStack) < needed) return fail("no_space");
-            if (!chooseTarget()) return false;
-        }
+        if (digging == null && !chooseTarget()) return false;
         if (mc.world.isAir(digging)) return false; // predicted break, pending server update
-        if (!exposed(digging,a::endStoneAt,mc.world::isAir)) return fail("quarry_stalled");
+        if (!exposed(digging,a::endStoneAt,mc.world::isAir)) return retry();
         if (underfoot(digging,player.getBoundingBox()) || a.hit(digging) == null) {
             // A shove can move the player onto the selected block mid-swing.
             mc.interactionManager.cancelBlockBreaking();

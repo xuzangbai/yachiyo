@@ -8,7 +8,7 @@ import dev.yachiyoc.module.setting.*;
 import dev.yachiyoc.net.ServerMovementState;
 import dev.yachiyoc.platform.Debug;
 import dev.yachiyoc.rotation.*;
-import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+
 import net.fabricmc.fabric.api.event.player.UseBlockCallback;
 import net.minecraft.block.BlockState;
 import net.minecraft.block.ChestBlock;
@@ -97,7 +97,7 @@ public final class AutoFill extends Module {
         });
         add(new ButtonSetting(ID, "edit", this::edit, () -> tr("edit")));
         add(new ButtonSetting(ID, "clear", this::confirmClear, () -> tr("clear")));
-        ClientTickEvents.START_CLIENT_TICK.register(this::tick);
+        RotationManager.register(RotationSource.AUTO_FILL, this::tick);
         UseBlockCallback.EVENT.register((user, level, hand, hit) -> {
             if (running() && !interacting && !SchematicPrinter.busy()
                     && level == world && user == player && hand == Hand.MAIN_HAND) {
@@ -214,6 +214,7 @@ public final class AutoFill extends Module {
     }
 
     @Override public void onDisable() {
+        RotationManager.release(RotationSource.AUTO_FILL);
         closeOwnedScreen();
         inspecting = false;
         refresh();
@@ -376,7 +377,7 @@ public final class AutoFill extends Module {
             if (!check.get()) verify.clear();
             if (!linked && render.get() && ticks % 5 == 0) overlay.update(mc, store, scope);
             if (pending != null) process(mc);
-            else if (ticks >= scanAt && ready(mc) && !RotationManager.hasPendingAttack()) {
+            else if (ticks >= scanAt && ready(mc) && !RotationManager.blocked(RotationSource.AUTO_FILL)) {
                 scanAt = ticks + 5;
                 scan(mc);
             }
@@ -499,8 +500,8 @@ public final class AutoFill extends Module {
             } finally { interacting = false; }
         };
         if (turn == RotationMode.DELAY_MOVEMENT || turn == RotationMode.MOVEMENT_POST)
-            RotationManager.runAfterMovementAim(angles[0], angles[1], click);
-        else RotationManager.run(turn, angles[0], angles[1], click);
+            RotationManager.runAfterMovementAim(RotationSource.AUTO_FILL, angles[0], angles[1], click);
+        else RotationManager.run(RotationSource.AUTO_FILL, turn, angles[0], angles[1], click);
     }
 
     private void process(MinecraftClient mc) throws IOException, ReflectiveOperationException {

@@ -6,7 +6,7 @@ import dev.yachiyoc.module.impl.combat.PacketMine;
 import dev.yachiyoc.module.impl.tools.AutoFill;
 import dev.yachiyoc.module.impl.tools.elytra.AutoElytra;
 import dev.yachiyoc.module.impl.tools.printer.SchematicPrinter;
-import dev.yachiyoc.rotation.ClientSilentRotation;
+import dev.yachiyoc.rotation.RotationManager;
 import net.minecraft.network.packet.s2c.play.PlayerActionResponseS2CPacket;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.network.ClientPlayNetworkHandler;
@@ -42,7 +42,7 @@ public abstract class ClientPlayNetworkHandlerMixin {
             "Lnet/minecraft/network/NetworkThreadUtils;forceMainThread(Lnet/minecraft/network/packet/Packet;Lnet/minecraft/network/listener/PacketListener;Lnet/minecraft/network/PacketApplyBatcher;)V",
             shift = At.Shift.AFTER))
     private void yachiyoc$releaseCamera(CallbackInfo ci) {
-        ClientSilentRotation.cancel();
+        RotationManager.reset();
     }
 
     private static AutoElytra yachiyoc$expedition() {

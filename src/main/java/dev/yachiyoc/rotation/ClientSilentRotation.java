@@ -1,50 +1,36 @@
 package dev.yachiyoc.rotation;
 
-import dev.yachiyoc.net.ServerMovementState;
+import dev.yachiyoc.mixin.ClientPlayerEntityAccessor;
+import dev.yachiyoc.mixin.LivingEntityMovementAccessor;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.input.Input;
 import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.entity.Entity;
 import net.minecraft.util.PlayerInput;
 import net.minecraft.util.math.MathHelper;
+import net.minecraft.util.math.Vec2f;
+import net.minecraft.util.math.Vec3d;
 
-/** One real turn, from the request through vanilla movement and the following action. */
+/** Independent camera and movement correction for the winning client-silent turn. */
 public final class ClientSilentRotation {
     private static ClientSilentRotation current;
 
     private final ClientPlayerEntity player;
-    private final float yaw;
-    private final float pitch;
-    private Runnable pendingAction;
     private float viewYaw;
     private float viewPitch;
-    private boolean moved;
-    private boolean waited;
 
-    private ClientSilentRotation(ClientPlayerEntity player, float yaw, float pitch, Runnable action) {
+    private ClientSilentRotation(ClientPlayerEntity player) {
         this.player = player;
-        this.pendingAction = action;
         viewYaw = player.getYaw();
         viewPitch = player.getPitch();
-        this.yaw = viewYaw + MathHelper.wrapDegrees(yaw - viewYaw);
-        this.pitch = MathHelper.clamp(pitch, -90, 90);
     }
 
-    static void begin(ClientPlayerEntity player, float yaw, float pitch, Runnable action) {
-        ServerMovementState.ensure(player);
-        current = new ClientSilentRotation(player, yaw, pitch, action);
-        player.setYaw(current.yaw);
-        player.setPitch(current.pitch);
-        player.setHeadYaw(current.yaw);
-        player.setBodyYaw(current.yaw);
-    }
-
-    static boolean active() {
-        return current != null;
-    }
-
-    static boolean hasPendingAction() {
-        return current != null && current.pendingAction != null;
+    static void begin(ClientPlayerEntity player, float yaw, float pitch) {
+        current = new ClientSilentRotation(player);
+        player.setYaw(yaw);
+        player.setPitch(pitch);
+        player.setHeadYaw(yaw);
+        player.setBodyYaw(yaw);
     }
 
     public static boolean controls(Entity entity) {
@@ -68,8 +54,11 @@ public final class ClientSilentRotation {
     }
 
     public static PlayerInput movement(Input input, PlayerInput keys) {
-        if (current == null || current.player.input != input || current.player.hasVehicle()) return keys;
-        return compensate(keys, current.player.getYaw() - current.viewYaw);
+        ClientSilentRotation active = current;
+        if (active == null || active.player.input != input || active.player.hasVehicle()) return keys;
+        RotationManager.beforeInput(active.player, keys, active.viewYaw);
+        if (current != active) return keys;
+        return compensate(keys, active.player.getYaw() - active.viewYaw);
     }
 
     /** When several points on a target are suitable, prefer the one closest to a keyboard direction. */
@@ -81,6 +70,31 @@ public final class ClientSilentRotation {
 
     private static float keyboardYaw(float difference) {
         return Math.round(MathHelper.wrapDegrees(difference) / 45.0F) * 45.0F;
+    }
+
+    /** The per-tick acceleration for ordinary walking or falling. Other travel modes use their own physics. */
+    public static float inputSpeed(ClientPlayerEntity player, PlayerInput keys) {
+        if ((keys.forward() == keys.backward() && keys.left() == keys.right())
+                || player.hasVehicle() || player.isGliding() || player.isTouchingWater()
+                || player.isInLava() || player.isClimbing() || player.getAbilities().flying) return 0;
+        float friction = player.isOnGround()
+                ? player.getEntityWorld().getBlockState(player.getVelocityAffectingPos()).getBlock().getSlipperiness()
+                : 1.0F;
+        return ((LivingEntityMovementAccessor) player).yachiyoc$movementSpeed(friction);
+    }
+
+    /** Preview a candidate using fresh raw keys each time. Vanilla alone moves the player. */
+    public static Vec3d inputAcceleration(ClientPlayerEntity player, PlayerInput raw, float viewYaw,
+                                          float aimYaw, float speed) {
+        Vec2f input = movementInput(raw, viewYaw, aimYaw);
+        Vec2f scaled = ((ClientPlayerEntityAccessor) player).yachiyoc$movementFactors(input);
+        return new Vec3d(scaled.x, 0, scaled.y).multiply(speed).rotateY(-aimYaw * MathHelper.RADIANS_PER_DEGREE);
+    }
+
+    static Vec2f movementInput(PlayerInput raw, float viewYaw, float aimYaw) {
+        PlayerInput keys = compensate(raw, aimYaw - viewYaw);
+        return new Vec2f(Boolean.compare(keys.left(), keys.right()),
+                Boolean.compare(keys.forward(), keys.backward())).normalize();
     }
 
     // Both the local movement vector and the input sent by vanilla must use the same keys.
@@ -100,45 +114,17 @@ public final class ClientSilentRotation {
                 keys.jump(), keys.sneak(), keys.sprint());
     }
 
-    static void afterMovement(ClientPlayerEntity player) {
-        if (controls(player)) current.moved = true;
-    }
-
-    static void startTick(ClientPlayerEntity player) {
-        ClientSilentRotation turn = current;
-        if (turn == null) return;
-        if (player != turn.player || !player.isAlive() || player.isRemoved()) {
-            cancel();
-            return;
-        }
-        // A request after movement can wait for one player tick, never indefinitely.
-        if (!turn.moved && !player.hasVehicle() && !turn.waited) {
-            turn.waited = true;
-            return;
-        }
-        try {
-            if ((turn.moved || player.hasVehicle()) && ServerMovementState.hasSnapshot(player)
-                    && !ServerMovementState.rotationDiffers(turn.yaw, turn.pitch)) {
-                // A callback such as PacketMine checks for outstanding turns before acting.
-                Runnable action = turn.pendingAction;
-                turn.pendingAction = null;
-                action.run();
-            }
-        } finally {
-            if (current == turn) cancel();
-        }
-    }
-
-    public static void cancel() {
+    static void cancel() {
         ClientSilentRotation turn = current;
         current = null;
         if (turn == null || MinecraftClient.getInstance().player != turn.player) return;
         ClientPlayerEntity player = turn.player;
-        player.setYaw(turn.viewYaw);
+        float yaw = RotationManager.yawNear(player.getYaw(), turn.viewYaw);
+        player.setYaw(yaw);
         player.setPitch(turn.viewPitch);
-        player.lastYaw = turn.viewYaw;
+        player.lastYaw = yaw;
         player.lastPitch = turn.viewPitch;
-        player.setHeadYaw(turn.viewYaw);
-        player.setBodyYaw(turn.viewYaw);
+        player.setHeadYaw(yaw);
+        player.setBodyYaw(yaw);
     }
 }

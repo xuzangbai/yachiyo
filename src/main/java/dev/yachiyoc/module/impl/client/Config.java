@@ -48,6 +48,8 @@ public final class Config extends Module {
     public final EnumSetting<RotationMode> rotationMode = add(new EnumSetting<>(
             "client.config", "rotation_mode", RotationMode.class,
             RotationManager.DEFAULT_MODE, RotationManager::setDefaultMode));
+    public final BoolSetting legacySilentMovementSync = add(new BoolSetting(
+            "client.config", "legacy_silent_movement_sync", false, this::applyLegacySilentMovementSync));
     public final FontSetting font = add(new FontSetting("client.config", "font"));
     public final StringSetting displayPrefix =
             add(new StringSetting("client.config", "chat_prefix", "YachiyoC", Chat::setDisplayName));
@@ -59,6 +61,10 @@ public final class Config extends Module {
             add(new ColorSetting("client.config", "enabled_color", 0xFF4FA3FF, Chat::setEnabledColor));
     public final ColorSetting disabledColor =
             add(new ColorSetting("client.config", "disabled_color", 0xFFFF5555, Chat::setDisabledColor));
+
+    private void applyLegacySilentMovementSync() {
+        RotationManager.setLegacySilentMovementSync(legacySilentMovementSync.get());
+    }
 
     public void playMoonSound(String name) {
         if (!moonSound.get()) return;
@@ -83,12 +89,14 @@ public final class Config extends Module {
         loadingSound.description(() -> Text.translatable("setting.yachiyoc.client.config.loading_sound.description"));
         loadingVolume.description(() -> Text.translatable("setting.yachiyoc.client.config.loading_volume.description"));
         group("chat", displayPrefix, prefixColor, moduleNameColor, enabledColor, disabledColor);
-        group("rotation", rotationMode);
+        group("rotation", rotationMode, legacySilentMovementSync);
         smoothMotion.description(() -> Text.translatable("setting.yachiyoc.client.config.smooth_motion.description"));
         liquidGlass.description(() -> Text.translatable("setting.yachiyoc.client.config.liquid_glass.description"));
         glassStrength.description(() -> Text.translatable("setting.yachiyoc.client.config.glass_strength.description"));
         RotationManager.setDefaultMode(rotationMode.get());
+        applyLegacySilentMovementSync();
         rotationMode.description(() -> Text.translatable("setting.yachiyoc.client.config.rotation_mode.description"));
+        legacySilentMovementSync.description(() -> Text.translatable(legacySilentMovementSync.translationKey() + ".description"));
         font.description(() -> Text.translatable("setting.yachiyoc.client.config.font.description",
                 FontSetting.folder().toString()));
         Text2D.setFont(dev.yachiyoc.ui.render.FontChoice.VANILLA);

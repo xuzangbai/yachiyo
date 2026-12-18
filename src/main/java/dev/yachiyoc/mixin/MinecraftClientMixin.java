@@ -6,6 +6,7 @@ import dev.yachiyoc.module.impl.combat.PacketMine;
 import dev.yachiyoc.module.impl.render.HandView;
 import dev.yachiyoc.module.impl.tools.elytra.AutoElytra;
 import dev.yachiyoc.platform.MinecraftClientAccessor;
+import dev.yachiyoc.rotation.ManualBlockUse;
 import dev.yachiyoc.ui.home.YachiyoHomeScreen;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.font.FontManager;
@@ -28,6 +29,10 @@ public abstract class MinecraftClientMixin implements MinecraftClientAccessor {
     @Shadow
     @Final
     private FontManager fontManager;
+    @Shadow private int itemUseCooldown;
+    @Shadow private void doItemUse() { throw new AssertionError(); }
+
+    @Override public int yachiyoc$itemUseCooldown() { return itemUseCooldown; }
 
     @Override
     public FontManager yachiyoc$fontManager() {
@@ -56,6 +61,16 @@ public abstract class MinecraftClientMixin implements MinecraftClientAccessor {
         HandView hand = HandView.activeBalloon();
         // A handled press also suppresses vanilla's held-button block breaking on this tick.
         if (hand != null && hand.attackBalloon((MinecraftClient) (Object) this)) cir.setReturnValue(true);
+    }
+
+    @Inject(method = "doItemUse", at = @At("HEAD"), cancellable = true)
+    private void yachiyoc$coordinateManualUse(CallbackInfo ci) {
+        if (ManualBlockUse.defer((MinecraftClient) (Object) this)) ci.cancel();
+    }
+
+    @Inject(method = "handleInputEvents", at = @At("RETURN"))
+    private void yachiyoc$retryManualUse(CallbackInfo ci) {
+        if (ManualBlockUse.retry((MinecraftClient) (Object) this)) doItemUse();
     }
 
     // The second invocation is vanilla's held-key repeat. Leave fresh right clicks alone.

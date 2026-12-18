@@ -1,5 +1,6 @@
 package dev.yachiyoc.combat;
 
+import dev.yachiyoc.rotation.GlideMotion;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.LivingEntity;
 import net.minecraft.registry.Registries;
@@ -54,11 +55,17 @@ public final class TargetSelector {
     }
 
     public static Entity findBest(LivingEntity player, List<? extends Entity> candidates, Filter filter) {
+        return findBest(player, candidates, filter, null);
+    }
+
+    /** Keep a just-attacked projectile eligible while its removal is still in transit. */
+    public static Entity findBest(LivingEntity player, List<? extends Entity> candidates, Filter filter, Entity retry) {
         if (filter.entityIds().isEmpty()) return null;
         boolean crosshair = filter.priority() == TargetPriority.CROSSHAIR;
         Vec3d eye = crosshair ? player.getEyePos() : null;
         Vec3d look = crosshair ? player.getRotationVec(1.0F) : null;
         Entity best = null;
+        Entity fallback = null;
         double bestAngle = Double.MAX_VALUE;
         double bestDistance = Double.MAX_VALUE;
         for (Entity entity : candidates) {
@@ -71,6 +78,10 @@ public final class TargetSelector {
                     || (!filter.throughWalls() && !player.canSee(entity))) {
                 continue;
             }
+            if (entity == retry) {
+                fallback = entity;
+                continue;
+            }
             // 最近优先时角度恒等，准心优先时保留原来的 0.5° 平局规则。
             double angle = crosshair ? crosshairAngle(eye, look, entity.getBoundingBox()) : 0.0D;
             boolean better = best == null || angle < bestAngle - 0.5D
@@ -81,7 +92,7 @@ public final class TargetSelector {
                 bestDistance = distance;
             }
         }
-        return best;
+        return best != null ? best : fallback;
     }
 
     /**
@@ -204,5 +215,16 @@ public final class TargetSelector {
      */
     public static double reach(Vec3d eye, Entity entity) {
         return Math.sqrt(entity.getBoundingBox().squaredMagnitude(eye));
+    }
+
+    /** Turning changes the glide itself. Refine the expected eye position before vanilla moves. */
+    public static Vec3d glidingDirection(Vec3d eye, Vec3d velocity, double gravity, Box target, double reach) {
+        Vec3d nextEye = eye.add(velocity);
+        for (int step = 0; step < 3; step++) {
+            Vec3d look = GrimReach.directionFor(nextEye, target, reach);
+            nextEye = eye.add(GlideMotion.step(velocity, look, gravity));
+        }
+        if (target.squaredMagnitude(nextEye) > reach * reach) return null;
+        return GrimReach.directionFor(nextEye, target, reach);
     }
 }

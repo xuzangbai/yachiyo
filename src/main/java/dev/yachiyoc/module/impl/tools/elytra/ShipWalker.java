@@ -183,7 +183,10 @@ final class ShipWalker {
 
         Input input=steer(from,to,feet,velocity,grounded,terrain);
         boolean forward=input.aim.horizontalLength()>.035;
-        if (forward) actions.yaw(feet.add(input.aim));
+        if (forward && !actions.yaw(feet.add(input.aim))) {
+            keys(false, true, false);
+            return Result.MOVING;
+        }
         keys(forward,atSkull || input.sneak,input.jump);
         return Result.MOVING;
     }
