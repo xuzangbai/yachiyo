@@ -4,6 +4,9 @@ import dev.yachiyoc.YachiyoC;
 import dev.yachiyoc.rotation.RotationEditor;
 import dev.yachiyoc.rotation.RotationManager;
 import dev.yachiyoc.rotation.RotationSource;
+import dev.yachiyoc.ui.anim.Anim;
+import dev.yachiyoc.ui.anim.Easing;
+import dev.yachiyoc.ui.moon.MoonArt;
 import dev.yachiyoc.ui.render.Render2D;
 import dev.yachiyoc.ui.render.Text2D;
 import net.minecraft.client.gui.Click;
@@ -11,251 +14,201 @@ import net.minecraft.client.gui.DrawContext;
 import net.minecraft.client.gui.screen.Screen;
 import net.minecraft.client.input.KeyInput;
 import net.minecraft.text.Text;
-
-import java.util.EnumMap;
-import java.util.List;
+import org.lwjgl.glfw.GLFW;
 
 import static dev.yachiyoc.rotation.RotationEditor.State.*;
 
 public final class RotationPriorityScreen extends Screen {
-    private static final int WIDTH = 384, ROW = 34, FIRST = 88;
-    private static final int COUNT = RotationSource.DEFAULTS.size();
-    private static final int VISIBLE = Math.min(8, COUNT);
-    private static final int FOOTER = FIRST + ROW * VISIBLE + 10, HEIGHT = FOOTER + 39;
-    private static final int DIALOG_TOP = (HEIGHT - 144) / 2;
-    private static final String PREFIX = "ui.yachiyoc.rotation_priority.";
+    static final int WIDTH = 704, HEADER = 60;
+    private static final int HEIGHT = HEADER + RotationPriorityGraph.HEIGHT + 10;
+    private static final int DIALOG_W = 424, DIALOG_H = 152;
+    private static final int DX = (WIDTH - DIALOG_W) / 2, DY = (HEIGHT - DIALOG_H) / 2;
+    static final String PREFIX = "ui.yachiyoc.rotation_priority.";
+
     private final Screen parent;
     private final RotationEditor editor = new RotationEditor(RotationManager.order());
-    private final EnumMap<RotationSource, Text> names = new EnumMap<>(RotationSource.class);
-    private final EnumMap<RotationSource, Text> actions = new EnumMap<>(RotationSource.class);
-    private final Text[] ranks = new Text[COUNT];
-    private final Text globalTab = tr("global"), moduleTab = tr("by_module"), groupHint = tr("group_hint");
-    private final Text totals = Text.translatable(PREFIX + "totals",
-            RotationSource.DEFAULTS.stream().filter(s -> !s.isAction()).count(), COUNT);
-    private List<RotationSource> grouped;
-    private int first, focus = -1;
-    private final Text editingLabel = tr("editing"), edit = tr("edit"), hint = tr("hint"), reorder = tr("reorder"),
-            active = tr("active"), inactive = tr("inactive"), up = tr("up"), down = tr("down"),
-            back = tr("back"), save = tr("save"), reset = tr("defaults"), confirm = tr("confirm"),
-            warning = tr("warning"), risk = tr("risk"), question = tr("question"),
-            cancel = Text.translatable("module.yachiyoc.cancel");
-    private int left, top, drag = -1;
-    private float scale, labelScale;
-    private double mx, my;
+    private final RotationPriorityGraph graph = new RotationPriorityGraph(editor);
+    private final Anim open = new Anim(0, 300, Easing.OUT_BACK);
+    private final Anim dialog = new Anim(0, 250, Easing.OUT_BACK);
+    private final Label heading = new Label(title);
+    private final Label totals = new Label(Text.translatable(PREFIX + "totals",
+            graph.moduleCount(), RotationSource.DEFAULTS.size()));
+    private final Label hint = new Label("hint"), reorder = new Label("reorder");
+    private final Label warning = new Label("warning"), risk = new Label("risk"), question = new Label("question");
+    private final Label cancel = new Label(Text.translatable("module.yachiyoc.cancel"));
+    private final Button back = new Button(486, 15, 72, new Label("back"), null, false);
+    private final Button edit = new Button(568, 15, 116, new Label("edit"), "tunnels", true);
+    private final Button reset = new Button(367, 15, 109, new Label("defaults"), "RotateCcw", false);
+    private final Button discard = new Button(486, 15, 72, cancel, null, false);
+    private final Button save = new Button(568, 15, 116, new Label("save"), "Check", true);
+    private final Button decline = new Button(DX + 196, DY + 104, 76, cancel, null, false);
+    private final Button confirm = new Button(DX + 282, DY + 104, 122, new Label("confirm"), null, true);
+    private float scale, mx, my;
 
     public RotationPriorityScreen(Screen parent) {
-        super(tr("title"));
+        super(Text.translatable(PREFIX + "title"));
         this.parent = parent;
-        for (var source : RotationSource.DEFAULTS) {
-            names.put(source, Text.translatable("module.yachiyoc." + source.moduleId));
-            if (source.isAction()) actions.put(source, tr("action." + source.id));
-            else if (RotationSource.DEFAULTS.stream().anyMatch(s -> s.isAction() && s.belongsTo(source)))
-                actions.put(source, tr("regular"));
+    }
+
+    /** Cache font measurements for the lifetime of this screen. */
+    record Label(Text text, int width) {
+        Label(String key) { this(Text.translatable(PREFIX + key)); }
+        Label(Text text) { this(text, Math.max(1, Text2D.width(text))); }
+
+        float widthAt(float size) { return width * size / Text2D.height(); }
+
+        void draw(DrawContext ctx, float x, float y, float room, float size, int color, boolean centered) {
+            float fontScale = Math.min(size / Text2D.height(), room / width);
+            float start = centered ? x - width * fontScale / 2 : x;
+            Text2D.drawSmoothScaled(ctx, text, start, y - (Text2D.height() - 1) * fontScale / 2, fontScale, color);
         }
-        for (int i = 0; i < COUNT; i++) ranks[i] = Text.literal(Integer.toString(i + 1));
     }
 
-    private static Text tr(String key) { return Text.translatable(PREFIX + key); }
+    private static final class Button {
+        final int x, y, width;
+        final Label label;
+        final String icon;
+        final boolean primary;
+        final Anim hover = new Anim(0, 175, Easing.OUT_BACK);
 
-    private void showOrder(int rank) {
-        grouped = null;
-        focus = rank;
-        first = Math.clamp(rank - VISIBLE / 2, 0, COUNT - VISIBLE);
-        drag = -1;
-    }
+        Button(int x, int y, int width, Label label, String icon, boolean primary) {
+            this.x = x;
+            this.y = y;
+            this.width = width;
+            this.label = label;
+            this.icon = icon;
+            this.primary = primary;
+        }
 
-    private void move(int from, int to) {
-        if (to < 0 || to >= COUNT || from == to) return;
-        editor.move(from, to);
-        focus = to;
-        first = Math.clamp(first, to - VISIBLE + 1, to);
+        boolean hit(float mx, float my) {
+            float scale = 1 + .035F * hover.value();
+            return Math.abs(mx - (x + width / 2F)) <= width * scale / 2 && Math.abs(my - (y + 15)) <= 15 * scale;
+        }
+
+        void draw(DrawContext ctx, float mx, float my) {
+            hover.set(hit(mx, my) ? 1 : 0);
+            float t = hover.value();
+            int bg = primary ? Render2D.mix(Theme.ACCENT, Theme.TEXT, t * .14F)
+                    : Render2D.mix(Theme.CARD, Theme.PRIMARY_CONTAINER, t);
+            int fg = primary ? Theme.KNOB : Theme.TEXT;
+            int line = primary ? bg : Render2D.mix(Theme.OUTLINE, Theme.ACCENT, t);
+            int cx = x + width / 2, cy = y + 15;
+            Render2D.pushScale(ctx, cx, cy, 1 + .035F * t);
+            Render2D.roundedBox(ctx, x, y, width, 30, 11, line, bg);
+            int gap = icon == null ? 0 : 19;
+            float room = width - gap - 16;
+            if (icon != null) {
+                float start = cx - (gap + Math.min(room, label.widthAt(11.5F))) / 2;
+                MoonArt.icon(ctx, icon, start + 6.5F, cy, 13, fg);
+            }
+            label.draw(ctx, cx + gap / 2F, cy, room, 11.5F, fg, true);
+            Render2D.popScale(ctx);
+        }
     }
 
     @Override protected void init() {
-        scale = Math.min(1F, Math.min(width / (WIDTH + 20F), height / (HEIGHT + 20F)));
-        // Keep Chinese glyphs readable when the panel is scaled down on a small window.
-        labelScale = Math.clamp(2F / (scale * client.getWindow().getScaleFactor()), 1F, 1.55F);
-        left = (width - WIDTH) / 2;
-        top = (height - HEIGHT) / 2;
-        drag = -1;
+        scale = Math.min(width / (WIDTH + 64F), height / (HEIGHT + 48F));
+        open.set(1);
+        graph.release();
     }
 
-    private void pointer(double x, double y) {
-        mx = (x - width / 2F) / scale + width / 2F - left;
-        my = (y - height / 2F) / scale + height / 2F - top;
-    }
+    private float panelScale() { return scale * (.94F + .06F * open.value()); }
+    private float dialogScale() { return .9F + .1F * dialog.value(); }
 
-    private boolean inside(int x, int y, int w, int h) {
-        return mx >= x && mx < x + w && my >= y && my < y + h;
-    }
-
-    private void label(DrawContext ctx, Text text, int x, int y, int room, int color, boolean center) {
-        int width = Text2D.width(text);
-        float size = Math.min(labelScale, room / (float)Math.max(1, width));
-        float offset = center ? width * size / 2 : 0;
-        Text2D.drawSmoothScaled(ctx, text, left + x - offset, top + y - Text2D.height() * size / 2 + 1, size, color);
-    }
-
-    private void button(DrawContext ctx, Text text, int x, int y, int w, boolean primary, boolean enabled) {
-        boolean hot = enabled && inside(x, y, w, 24);
-        int fill = primary ? (hot ? Render2D.mix(Theme.ACCENT, Theme.TEXT, .16F) : Theme.ACCENT)
-                : hot ? Theme.PRIMARY_CONTAINER : Theme.SURFACE_HIGH;
-        Render2D.roundedBox(ctx, left+x, top+y, w, 24, 8, hot || primary ? Theme.ACCENT : Theme.OUTLINE, fill);
-        label(ctx, text, x+w/2, y+12, w-8, !enabled ? Theme.TEXT_MUTED : primary ? Theme.KNOB : Theme.TEXT, true);
-    }
-
-    private void panel(DrawContext ctx, int x, int y, int w, int h) {
-        Render2D.elevation(ctx, left+x, top+y, w, h, 16, Theme.SHADOW);
-        Render2D.floatingSurface(ctx, left+x, top+y, w, h, 16, Theme.WINDOW_BORDER, Theme.WINDOW,
-                (float)(left+mx), (float)(top+my));
+    private void pointer(double x, double y, float zoom) {
+        mx = WIDTH / 2F + (float)(x - width / 2F) / zoom;
+        my = HEIGHT / 2F + (float)(y - height / 2F) / zoom;
     }
 
     @Override public void renderBackground(DrawContext ctx, int x, int y, float delta) {
-        Render2D.background(ctx, width, height, 1);
+        Render2D.background(ctx, width, height, open.value());
     }
 
     @Override public void render(DrawContext ctx, int mouseX, int mouseY, float delta) {
-        pointer(mouseX, mouseY);
-        boolean editing = editor.state() == EDIT;
-        Render2D.pushScale(ctx, width/2F, height/2F, scale);
-        panel(ctx, 0, 0, WIDTH, HEIGHT);
-        float titleSize = 1.25F * labelScale;
-        Text2D.drawSmoothScaled(ctx, title, left+18, top+22-Text2D.height()*titleSize/2, titleSize, Theme.TEXT);
-        button(ctx, globalTab, 15, 39, 88, grouped == null, true);
-        button(ctx, moduleTab, 108, 39, 88, grouped != null, true);
-        label(ctx, totals, 292, 51, 142, Theme.TEXT_DIM, true);
-        label(ctx, grouped != null ? groupHint : editing ? reorder : hint, 18, 75, WIDTH-36, Theme.TEXT_DIM, false);
-        if (!editing) button(ctx, edit, WIDTH-111, 9, 95, true, true);
-        else label(ctx, editingLabel, WIDTH-68, 21, 98, Theme.ACCENT, true);
-
-        for (int row = 0; row < VISIBLE; row++) {
-            int i = first + row, y = FIRST + row*ROW;
-            var source = grouped == null ? editor.at(i) : grouped.get(i);
-            int rank = editor.rankOf(source);
-            boolean hot = (editing || grouped != null) && inside(14, y, WIDTH-28, ROW-3);
-            boolean marked = grouped == null && focus == i;
-            Render2D.roundedBox(ctx, left+14, top+y, WIDTH-28, ROW-3, 10,
-                    drag == i || hot || marked ? Theme.ACCENT : Theme.CARD_BORDER,
-                    drag == i || hot ? Theme.CARD_HOVER : marked ? Theme.PRIMARY_CONTAINER : Theme.CARD);
-            Render2D.roundedRect(ctx, left+21, top+y+5, 21, 21, 7,
-                    rank == 0 ? Theme.ACCENT : Theme.SIDEBAR);
-            label(ctx, ranks[rank], 31, y+15, 16, rank == 0 ? Theme.KNOB : Theme.TEXT_DIM, true);
-            var action = actions.get(source);
-            boolean child = grouped != null && row > 0 && grouped.get(i-1).moduleId.equals(source.moduleId);
-            if (child) {
-                Render2D.roundedRect(ctx, left+57, top+y+6, 2, 10, 1, Theme.OUTLINE_STRONG);
-                Render2D.horizontalLine(ctx, left+57, top+y+15, 104, Theme.OUTLINE_STRONG);
-            } else label(ctx, names.get(source), 52, y+15, action == null ? 182 : 113, Theme.TEXT, false);
-            if (action != null) {
-                Render2D.roundedRect(ctx, left+172, top+y+6, 64, 19, 7,
-                        source.isAction() ? Theme.PRIMARY_CONTAINER : Theme.SURFACE_LOW);
-                label(ctx, action, 204, y+15, 56, source.isAction() ? Theme.ACCENT : Theme.TEXT_DIM, true);
-            }
-            if (editing && grouped == null) {
-                for (int line = -1; line <= 1; line++)
-                    Render2D.horizontalLine(ctx, left+245, top+y+15+line*3, 10, Theme.TEXT_MUTED);
-                button(ctx, up, 265, y+3, 46, false, i > 0);
-                button(ctx, down, 317, y+3, 46, false, i < COUNT-1);
-            } else {
-                var module = YachiyoC.modules().byId(source.moduleId);
-                boolean on = module != null && module.enabled();
-                int color = on ? Theme.ACCENT : Theme.TEXT_MUTED;
-                Render2D.roundedRect(ctx, left+288, top+y+13, 5, 5, 2.5F, color);
-                label(ctx, on ? active : inactive, 301, y+15, 62, on ? Theme.ACCENT : Theme.TEXT_DIM, false);
-            }
-        }
-        if (COUNT > VISIBLE) {
-            int track = VISIBLE * ROW - 3;
-            Render2D.roundedRect(ctx, left+375, top+FIRST, 3, track, 1.5F, Theme.OUTLINE);
-            Render2D.roundedRect(ctx, left+375, top+FIRST+first*track/COUNT, 3,
-                    VISIBLE*track/COUNT, 1.5F, Theme.ACCENT);
-        }
-        Render2D.horizontalLine(ctx, left+16, top+FOOTER-6, WIDTH-32, Theme.SEPARATOR);
-        if (editing) {
-            button(ctx, reset, 16, FOOTER, 100, false, true);
-            button(ctx, cancel, 198, FOOTER, 71, false, true);
-            button(ctx, save, 277, FOOTER, 91, true, true);
-        } else button(ctx, back, 277, FOOTER, 91, false, true);
-        if (editor.state() == WARNING) {
-            Render2D.roundedRect(ctx, left, top, WIDTH, HEIGHT, 16, Render2D.withAlpha(Theme.OVERLAY_TOP, .64F));
-            Render2D.roundedRect(ctx, left+18, top+DIALOG_TOP, WIDTH-36, 144, 16, Theme.WINDOW | 0xFF000000);
-            panel(ctx, 18, DIALOG_TOP, WIDTH-36, 144);
-            Render2D.roundedRect(ctx, left+35, top+DIALOG_TOP+16, 4, 14, 2, Theme.DANGER);
-            label(ctx, warning, 46, DIALOG_TOP+23, 294, Theme.TEXT, false);
-            label(ctx, risk, 35, DIALOG_TOP+52, 314, Theme.TEXT, false);
-            label(ctx, question, 35, DIALOG_TOP+72, 314, Theme.TEXT_DIM, false);
-            button(ctx, cancel, 154, DIALOG_TOP+102, 76, false, true);
-            button(ctx, confirm, 238, DIALOG_TOP+102, 110, true, true);
+        float zoom = panelScale();
+        boolean modal = editor.state() == WARNING;
+        pointer(mouseX, mouseY, zoom);
+        Render2D.pushScaledOrigin(ctx, (width - WIDTH * zoom) / 2, (height - HEIGHT * zoom) / 2, zoom);
+        Render2D.elevation(ctx, 0, 0, WIDTH, HEIGHT, 24, Theme.SHADOW);
+        Render2D.floatingSurface(ctx, 0, 0, WIDTH, HEIGHT, 24, Theme.WINDOW_BORDER, Theme.WINDOW, mx, my);
+        if (modal) mx = my = -1;
+        header(ctx);
+        graph.draw(ctx, mx, my);
+        if (modal) {
+            float pop = dialogScale();
+            pointer(mouseX, mouseY, zoom * pop);
+            drawWarning(ctx, pop);
         }
         Render2D.popScale(ctx);
         super.render(ctx, mouseX, mouseY, delta);
     }
 
+    private void header(DrawContext ctx) {
+        boolean editing = editor.state() == EDIT;
+        Render2D.roundedRect(ctx, 20, 13, 34, 34, 12, Theme.PRIMARY_CONTAINER);
+        MoonArt.icon(ctx, "trails", 37, 30, 21, Theme.ACCENT);
+        float titleWidth = Math.min(164, heading.widthAt(16));
+        heading.draw(ctx, 66, 21, titleWidth, 16, Theme.TEXT, false);
+        totals.draw(ctx, 80 + titleWidth, 22, 270 - titleWidth, 10, Theme.TEXT_DIM, false);
+        (editing ? reorder : hint).draw(ctx, 66, 40, editing ? 286 : 404, 10.5F, Theme.TEXT_DIM, false);
+        if (editing) reset.draw(ctx, mx, my);
+        (editing ? discard : back).draw(ctx, mx, my);
+        (editing ? save : edit).draw(ctx, mx, my);
+    }
+
+    private void drawWarning(DrawContext ctx, float pop) {
+        Render2D.roundedRect(ctx, 0, 0, WIDTH, HEIGHT, 24, Render2D.withAlpha(Theme.OVERLAY_TOP, .68F));
+        Render2D.pushScale(ctx, WIDTH / 2F, HEIGHT / 2F, pop);
+        Render2D.elevation(ctx, DX, DY, DIALOG_W, DIALOG_H, 18, Theme.SHADOW);
+        Render2D.roundedBox(ctx, DX, DY, DIALOG_W, DIALOG_H, 18, Theme.WINDOW_BORDER, Theme.WINDOW | 0xFF000000);
+        Render2D.roundedRect(ctx, DX + 20, DY + 16, 26, 26, 9, Theme.SECONDARY_CONTAINER);
+        MoonArt.icon(ctx, "hole_esp", DX + 33, DY + 29, 16, Theme.DANGER);
+        warning.draw(ctx, DX + 56, DY + 29, DIALOG_W - 76, 14, Theme.TEXT, false);
+        risk.draw(ctx, DX + 20, DY + 59, DIALOG_W - 40, 11.5F, Theme.TEXT, false);
+        question.draw(ctx, DX + 20, DY + 80, DIALOG_W - 40, 11, Theme.TEXT_DIM, false);
+        decline.draw(ctx, mx, my);
+        confirm.draw(ctx, mx, my);
+        Render2D.popScale(ctx);
+    }
+
     @Override public boolean mouseClicked(Click click, boolean doubled) {
         if (click.button() != 0) return true;
-        pointer(click.x(), click.y());
-        if (editor.state() == WARNING) {
-            if (inside(154, DIALOG_TOP+102, 76, 24)) editor.confirm(false);
-            else if (inside(238, DIALOG_TOP+102, 110, 24)) {
-                editor.confirm(true);
-                if (grouped != null) showOrder(-1);
-            }
-            return true;
-        }
-        if (inside(15, 39, 88, 24)) { showOrder(-1); return true; }
-        if (inside(108, 39, 88, 24)) {
-            grouped = editor.byModule();
-            first = 0;
-            drag = -1;
-            return true;
-        }
-        if (grouped != null && inside(14, FIRST, WIDTH-28, VISIBLE*ROW)) {
-            showOrder(editor.rankOf(grouped.get(first + (int)((my-FIRST)/ROW))));
-            return true;
-        }
-        if (editor.state() == VIEW) {
-            if (inside(273, 9, 95, 24)) editor.requestEdit();
-            else if (inside(277, FOOTER, 91, 24)) close();
-            return true;
-        }
-        if (inside(16, FOOTER, 100, 24)) { editor.defaults(); showOrder(-1); }
-        else if (inside(198, FOOTER, 71, 24)) close();
-        else if (inside(277, FOOTER, 91, 24)) {
+        boolean modal = editor.state() == WARNING;
+        pointer(click.x(), click.y(), panelScale() * (modal ? dialogScale() : 1));
+        if (modal) {
+            if (decline.hit(mx, my)) editor.confirm(false);
+            else if (confirm.hit(mx, my)) editor.confirm(true);
+        } else if (editor.state() == VIEW && edit.hit(mx, my)) {
+            editor.requestEdit();
+            dialog.snap(0);
+            dialog.set(1);
+        } else if ((editor.state() == EDIT ? discard : back).hit(mx, my)) {
+            close();
+        } else if (editor.state() == EDIT && reset.hit(mx, my)) {
+            graph.defaults();
+        } else if (editor.state() == EDIT && save.hit(mx, my)) {
             editor.savedOrder().ifPresent(ids -> {
                 RotationManager.configure(ids);
                 YachiyoC.config().data().rotationPriority = ids;
                 YachiyoC.config().save();
                 close();
             });
-        } else if (grouped == null) {
-            for (int row = 0; row < VISIBLE; row++) {
-                int i = first + row, y = FIRST + row*ROW;
-                if (inside(265, y+3, 46, 24)) move(i, i-1);
-                else if (inside(317, y+3, 46, 24)) move(i, i+1);
-                else if (inside(14, y, 248, ROW-3)) drag = i;
-            }
+        } else {
+            graph.click(mx, my);
         }
         return true;
     }
 
     @Override public boolean mouseDragged(Click click, double dx, double dy) {
-        if (editor.state() == EDIT && drag >= 0 && click.button() == 0) {
-            pointer(click.x(), click.y());
-            int index = Math.clamp(first + (int)Math.floor((my-FIRST)/ROW), 0, COUNT-1);
-            move(drag, index);
-            drag = index;
+        if (editor.state() == EDIT && click.button() == 0) {
+            pointer(click.x(), click.y(), panelScale());
+            graph.drag(my);
         }
         return true;
     }
 
-    @Override public boolean mouseScrolled(double x, double y, double horizontal, double vertical) {
-        if (editor.state() != WARNING && drag < 0)
-            first = Math.clamp(first - (int)Math.signum(vertical), 0, COUNT - VISIBLE);
-        return true;
-    }
-
     @Override public boolean mouseReleased(Click click) {
-        drag = -1;
+        if (click.button() == 0) graph.release();
         return true;
     }
 
@@ -263,6 +216,10 @@ public final class RotationPriorityScreen extends Screen {
         if (editor.state() == WARNING) {
             if (input.isEscape()) editor.confirm(false);
             return true;
+        }
+        if (editor.state() == EDIT) {
+            if (input.key() == GLFW.GLFW_KEY_UP) return graph.nudge(-1);
+            if (input.key() == GLFW.GLFW_KEY_DOWN) return graph.nudge(1);
         }
         return super.keyPressed(input);
     }

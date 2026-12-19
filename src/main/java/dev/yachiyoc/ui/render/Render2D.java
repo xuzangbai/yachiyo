@@ -49,6 +49,8 @@ public final class Render2D {
      */
     private static final RenderPipeline ROUNDED_CORNER = buildRoundedCorner();
     private static final RenderPipeline GLASS = effectPipeline("liquid_glass");
+    private static final RenderPipeline LINK = effectPipeline("ui_link");
+    private static final RenderPipeline DOT_GRID = effectPipeline("dot_grid");
     private static final RenderPipeline COLOR_PLANE = effectPipeline("color_plane");
     private static final RenderPipeline HUE_BAR = effectPipeline("hue_bar");
     private static final RenderPipeline ALPHA_BAR = effectPipeline("alpha_bar");
@@ -376,6 +378,14 @@ public final class Render2D {
         matrices.translate(-centerX, -centerY);
     }
 
+    /** Like pushScale, with (0, 0) placed at the supplied screen origin. Pair with popScale. */
+    public static void pushScaledOrigin(DrawContext ctx, float x, float y, float scale) {
+        var matrices = ctx.getMatrices();
+        matrices.pushMatrix();
+        matrices.translate(x, y);
+        matrices.scale(scale, scale);
+    }
+
     public static void popScale(DrawContext ctx) {
         ctx.getMatrices().popMatrix();
     }
@@ -395,6 +405,22 @@ public final class Render2D {
 
     public static void verticalLine(DrawContext ctx, float x, float y, float height, int color) {
         fill(ctx, x, y, 1.0F, height, color);
+    }
+
+    /** Horizontal tangents at both sockets. One padded quad, including for a level connection. */
+    public static void link(DrawContext ctx, int x0, int y0, int x1, int y1, int color) {
+        Identifier white = UiTextures.white();
+        if (white == null || x1 <= x0) return;
+        int rise = Math.abs(y1 - y0), pad = 4, h = rise + 2 * pad;
+        // U carries the rise plus a 0..1 parameter. V is distance from the first socket in UI units.
+        ctx.drawTexture(LINK, white, x0, Math.min(y0, y1) - pad, 2 * rise, y1 < y0 ? rise + pad : -pad,
+                x1 - x0, h, 1, y1 < y0 ? -h : h, 1, 1, applyOpacity(color));
+    }
+
+    public static void dotGrid(DrawContext ctx, int x, int y, int w, int h, int spacing, int color) {
+        Identifier white = UiTextures.white();
+        if (white == null || spacing <= 0) return;
+        ctx.drawTexture(DOT_GRID, white, x, y, 0, 0, w, h, w, h, spacing, spacing, applyOpacity(color));
     }
 
     public static void scissor(DrawContext ctx, float x, float y, float width, float height) {

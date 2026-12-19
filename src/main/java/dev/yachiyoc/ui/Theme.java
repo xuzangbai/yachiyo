@@ -62,6 +62,13 @@ public final class Theme {
     public static int SHADOW = 0x33200030;
     public static int DANGER = 0xFFD85C7A;
 
+    // Stable module colors for the rotation graph, independent of the current ranks.
+    public static final int ROTATION_ROSE = 0xFFE06691;
+    public static final int ROTATION_BLUE = 0xFF5485DF;
+    public static final int ROTATION_AMBER = 0xFFE08B4E;
+    public static final int ROTATION_MINT = 0xFF33A99A;
+    public static final int ROTATION_ORCHID = 0xFFB660CE;
+
     public static final int HOME_BACKGROUND = 0xFF16102A;
     public static final int HOME_PANEL = 0xDA211835;
     public static final int HOME_PANEL_BORDER = 0x689C83C8;

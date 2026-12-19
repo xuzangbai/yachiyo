@@ -43,8 +43,12 @@ public final class MoonArt {
     }
 
     public static void icon(DrawContext ctx, String name, float x, float y, float size) {
+        icon(ctx, name, x, y, size, -1);
+    }
+
+    public static void icon(DrawContext ctx, String name, float x, float y, float size, int color) {
         int i = ICONS.getOrDefault(name, ICONS.get("Sparkle"));
-        quad(ctx,texture("icons"),x,y,size,size,i%16*64,i/16*64,64,64,1024,512,-1);
+        quad(ctx,texture("icons"),x,y,size,size,i%16*64,i/16*64,64,64,1024,512,color);
     }
 
     // DrawContext takes integer vertices. Keep all positions and sizes in the floating-point
