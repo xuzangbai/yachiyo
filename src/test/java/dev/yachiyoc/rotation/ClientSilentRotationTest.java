@@ -2,8 +2,11 @@ package dev.yachiyoc.rotation;
 
 import com.google.gson.Gson;
 import dev.yachiyoc.config.ConfigData;
+import dev.yachiyoc.mixin.InputAccessor;
+import net.minecraft.client.input.Input;
 import net.minecraft.util.PlayerInput;
 import net.minecraft.util.math.MathHelper;
+import net.minecraft.util.math.Vec2f;
 import net.minecraft.util.math.Vec3d;
 
 import java.util.Arrays;
@@ -22,6 +25,7 @@ public final class ClientSilentRotationTest {
         checkLegacySilentSync();
         checkPriority();
         checkRetargeting();
+        checkPathInput();
         assert RotationManager.yawNear(179, -179) == 181;
         assert RotationManager.yawNear(-179, 179) == -181;
         float previousYaw = 720;
@@ -69,6 +73,36 @@ public final class ClientSilentRotationTest {
             if (delta == 180) assert input.x == 0 && input.y == -1 : "W must become S when facing back";
         }
         assert ClientSilentRotation.movementInput(keys("AD"), viewYaw, 45).lengthSquared() == 0;
+    }
+
+    private static final class PathInput extends Input implements InputAccessor {
+        @Override public void yachiyoc$setMovementVector(Vec2f value) { movementVector = value; }
+    }
+
+    private static void checkPathInput() {
+        var input = new PathInput();
+        for (int i = 0; i < DIRECTIONS.length; i++) {
+            for (int step = -8; step <= 8; step++) {
+                // The pathfinder re-samples its own keys each tick, regardless of the previous turn.
+                var raw = keys(DIRECTIONS[i]);
+                input.playerInput = raw;
+                float course = 179, aim = MathHelper.wrapDegrees(course + step * 45);
+                ClientSilentRotation.applyPathInput(input, raw, course, aim);
+                var expected = keys(DIRECTIONS[Math.floorMod(i + step, 8)]);
+                assert input.playerInput.equals(expected) : "Wrong path input at " + step;
+                Vec2f actual = input.getMovementInput();
+                assert Math.abs(actual.lengthSquared() - 1) < 1.0E-5;
+                Vec3d travel = new Vec3d(actual.x, 0, actual.y).rotateY(-aim * MathHelper.RADIANS_PER_DEGREE);
+                assert travel.squaredDistanceTo(Vec3d.fromPolar(0, course - i * 45)) < 1.0E-6;
+            }
+        }
+        // Baritone 1.21.11 has already scaled a sneaking direction before vanilla applies slow-down.
+        var sneak = new PlayerInput(true, false, false, false, false, true, false);
+        input.yachiyoc$setMovementVector(new Vec2f(0, .3F));
+        ClientSilentRotation.setPathKeys(input, sneak);
+        assert input.playerInput == sneak && input.getMovementInput().y == 1;
+        ClientSilentRotation.applyPathInput(input, PlayerInput.DEFAULT, 0, 90);
+        assert input.playerInput.equals(PlayerInput.DEFAULT) && input.getMovementInput().lengthSquared() == 0;
     }
 
     private static void checkPriority() {

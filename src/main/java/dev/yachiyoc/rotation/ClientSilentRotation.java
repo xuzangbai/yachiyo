@@ -1,6 +1,7 @@
 package dev.yachiyoc.rotation;
 
 import dev.yachiyoc.mixin.ClientPlayerEntityAccessor;
+import dev.yachiyoc.mixin.InputAccessor;
 import dev.yachiyoc.mixin.LivingEntityMovementAccessor;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.input.Input;
@@ -92,7 +93,20 @@ public final class ClientSilentRotation {
     }
 
     static Vec2f movementInput(PlayerInput raw, float viewYaw, float aimYaw) {
-        PlayerInput keys = compensate(raw, aimYaw - viewYaw);
+        return movementVector(compensate(raw, aimYaw - viewYaw));
+    }
+
+    // KeyboardInput derives this vector itself. A pathing input has already computed both fields.
+    static void applyPathInput(Input input, PlayerInput raw, float courseYaw, float aimYaw) {
+        setPathKeys(input, compensate(raw, aimYaw - courseYaw));
+    }
+
+    static void setPathKeys(Input input, PlayerInput keys) {
+        ((InputAccessor) input).yachiyoc$setMovementVector(movementVector(keys));
+        input.playerInput = keys;
+    }
+
+    private static Vec2f movementVector(PlayerInput keys) {
         return new Vec2f(Boolean.compare(keys.left(), keys.right()),
                 Boolean.compare(keys.forward(), keys.backward())).normalize();
     }

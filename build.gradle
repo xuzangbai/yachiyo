@@ -184,6 +184,7 @@ tasks.named('test', Test) {
     exclude 'dev/yachiyoc/platform/BaritonePauseTest.class'
     exclude 'dev/yachiyoc/combat/AuraTargetTest.class'
     exclude 'dev/yachiyoc/rotation/ClientSilentRotationTest.class'
+    exclude 'dev/yachiyoc/rotation/ClientSilentRotationTest$PathInput.class'
     exclude 'dev/yachiyoc/module/impl/combat/BreakConfirmationTest.class'
     exclude 'dev/yachiyoc/module/impl/tools/elytra/ShipPathfinderTest.class'
     exclude 'dev/yachiyoc/module/impl/tools/elytra/ShipPathfinderTest$*.class'

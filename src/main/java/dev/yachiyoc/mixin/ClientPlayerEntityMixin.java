@@ -3,6 +3,7 @@ package dev.yachiyoc.mixin;
 import com.llamalad7.mixinextras.injector.ModifyExpressionValue;
 import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import dev.yachiyoc.rotation.BaritoneMovement;
 import dev.yachiyoc.rotation.ClientSilentRotation;
 import dev.yachiyoc.rotation.RotationManager;
 import net.minecraft.client.MinecraftClient;
@@ -19,6 +20,14 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 @Mixin(ClientPlayerEntity.class)
 public abstract class ClientPlayerEntityMixin {
     @Unique private Boolean yachiyoc$previousForward;
+
+    // Pathing replaces KeyboardInput. Sample its completed input before vanilla checks sprint or jump.
+    @Inject(method = "tickMovement", at = @At(value = "INVOKE",
+            target = "Lnet/minecraft/client/input/Input;tick()V", shift = At.Shift.AFTER))
+    private void yachiyoc$pathInput(CallbackInfo ci) {
+        var player = (ClientPlayerEntity) (Object) this;
+        if (!(player.input instanceof KeyboardInput)) BaritoneMovement.afterInput(player);
+    }
 
     // Double-tap detection reads the previous tick before KeyboardInput.tick(). Switching
     // W to strafe and back while W is held must not register as a second key press.

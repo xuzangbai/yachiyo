@@ -52,7 +52,7 @@ public final class RotationManager {
         final Runnable action;
         final boolean onlyOnSend;
         float oldYaw, oldPitch, oldHead, oldBody;
-        boolean applied, sent, appliedAtSend, airborne;
+        boolean applied, sent, appliedAtSend, airborne, pathInput;
 
         Turn(RotationSource source, ClientPlayerEntity player, RotationMode mode,
              float yaw, float pitch, boolean onlyOnSend, Supplier<float[]> placementAim,
@@ -341,17 +341,38 @@ public final class RotationManager {
     }
 
     /** Finalize the look before vanilla derives both its movement vector and its input packet. */
-    static void beforeInput(ClientPlayerEntity player, PlayerInput keys, float viewYaw) {
+    static boolean beforeInput(ClientPlayerEntity player, PlayerInput keys, float viewYaw) {
         Turn pending = turn;
         if (pending == null || pending.player != player || !pending.applied || pending.sent
-                || pending.world != player.getEntityWorld()) return;
+                || pending.world != player.getEntityWorld()) return false;
         if (pending.inputAim != null) {
-            if (!pending.updateAim(pending.inputAim.resolve(keys, viewYaw))) return;
+            if (!pending.updateAim(pending.inputAim.resolve(keys, viewYaw))) return false;
             priority.commit();
             player.setHeadYaw(pending.yaw);
             player.setBodyYaw(pending.yaw);
         }
         pending.apply(false);
+        return true;
+    }
+
+    // Baritone's forward key is relative to its course, which can differ from both camera and aim.
+    static void beforePathInput(ClientPlayerEntity player, float courseYaw) {
+        PlayerInput raw = player.input.playerInput;
+        if (!beforeInput(player, raw, courseYaw)) return; // A rejected aim releases the turn.
+        ClientSilentRotation.applyPathInput(player.input, raw, courseYaw, turn.yaw);
+        turn.pathInput = true;
+        priority.commit();
+    }
+
+    static boolean controlsPathInput(ClientPlayerEntity player) {
+        return turn != null && turn.pathInput && !turn.sent && turn.player == player
+                && ClientSilentRotation.controls(player);
+    }
+
+    static void yieldToPath(ClientPlayerEntity player) {
+        if (turn != null && turn.player == player && !turn.sent && ClientSilentRotation.controls(player)) {
+            release(turn.source);
+        }
     }
 
     /** A jump, glide or landing can start mid-tick. Keep the turn used by vanilla until the next tick. */
