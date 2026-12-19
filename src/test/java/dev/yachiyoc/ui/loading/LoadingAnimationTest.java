@@ -1,7 +1,9 @@
 package dev.yachiyoc.ui.loading;
 
 import org.objectweb.asm.ClassReader;
+import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.tree.ClassNode;
+import org.objectweb.asm.tree.FieldInsnNode;
 import org.objectweb.asm.tree.MethodInsnNode;
 
 import javax.imageio.ImageIO;
@@ -89,20 +91,18 @@ public final class LoadingAnimationTest {
             if (stream == null) throw new AssertionError("Minecraft SplashOverlay class is missing");
             new ClassReader(stream).accept(node, ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
         }
-        int logos = 0, backgrounds = 0, completionHandlers = 0;
-        boolean progress = false, tick = false;
+        int backgrounds = 0, completionHandlers = 0;
         for (var method : node.methods) {
-            if (method.name.equals("renderProgressBar")) progress = method.desc.equals("(Lnet/minecraft/client/gui/DrawContext;IIIIF)V");
-            if (method.name.equals("tick")) tick = true;
-            for (var instruction : method.instructions) if (instruction instanceof MethodInsnNode call) {
-                if (method.name.equals("render") && call.owner.equals("java/util/function/IntSupplier") && call.name.equals("getAsInt")) backgrounds++;
-                if (method.name.equals("render") && call.owner.equals("net/minecraft/client/gui/DrawContext") && call.name.equals("drawTexture")
-                        && call.desc.equals("(Lcom/mojang/blaze3d/pipeline/RenderPipeline;Lnet/minecraft/util/Identifier;IIFFIIIIIII)V")) logos++;
-                if (method.name.equals("tick") && call.owner.equals("java/util/function/Consumer") && call.name.equals("accept")) completionHandlers++;
+            for (var instruction : method.instructions) {
+                if (method.name.equals("render") && instruction instanceof FieldInsnNode field
+                        && field.getOpcode() == Opcodes.GETSTATIC && field.owner.equals(node.name)
+                        && field.name.equals("BRAND_ARGB") && field.desc.equals("Ljava/util/function/IntSupplier;")) backgrounds++;
+                if (method.name.equals("tick") && instruction instanceof MethodInsnNode call
+                        && call.owner.equals("java/util/function/Consumer") && call.name.equals("accept")) completionHandlers++;
             }
         }
-        check(logos == 2 && backgrounds == 3 && progress, "Minecraft 1.21.11 visual hook descriptors match all injection sites");
-        check(tick && completionHandlers == 2, "Native success and exception completion callbacks are preserved");
+        check(backgrounds == 3, "Startup and both fades read the brand field independently of Puzzle's color redirect");
+        check(completionHandlers == 2, "Native success and exception completion callbacks are preserved");
     }
 
     private static InputStream resource(String name) {

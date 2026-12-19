@@ -3,16 +3,20 @@ package dev.yachiyoc.ui.menuvideo;
 import dev.yachiyoc.YachiyoC;
 import dev.yachiyoc.platform.Debug;
 import dev.yachiyoc.ui.anim.Anim;
+import dev.yachiyoc.ui.home.HomeScreens;
 import dev.yachiyoc.ui.home.YachiyoHomeScreen;
 import dev.yachiyoc.ui.render.Render2D;
 import dev.yachiyoc.ui.render.Render2D.MenuScene;
 import net.fabricmc.fabric.api.client.screen.v1.ScreenEvents;
+import net.fabricmc.fabric.api.event.Event;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.DrawContext;
 import net.minecraft.client.gui.screen.CreditsScreen;
 import net.minecraft.client.gui.screen.DisconnectedScreen;
 import net.minecraft.client.gui.screen.ProgressScreen;
 import net.minecraft.client.gui.screen.ReconfiguringScreen;
+import net.minecraft.client.gui.screen.Screen;
+import net.minecraft.client.gui.screen.SplashOverlay;
 import net.minecraft.client.gui.screen.TaskScreen;
 import net.minecraft.client.gui.screen.TitleScreen;
 import net.minecraft.client.gui.screen.multiplayer.ConnectScreen;
@@ -49,12 +53,20 @@ public final class MenuBackground {
     public static boolean hasCompanionMusic() { return audio != null && audio.isPlaying(); }
 
     public static void registerScreenEntry() {
-        ScreenEvents.AFTER_INIT.register((client, screen, width, height) -> {
+        var phase = Identifier.of(YachiyoC.MOD_ID, "menu_background");
+        ScreenEvents.AFTER_INIT.addPhaseOrdering(Event.DEFAULT_PHASE, phase);
+        ScreenEvents.AFTER_INIT.register(phase, (client, screen, width, height) -> {
             if (client.currentScreen == screen && client.world == null
-                    && (screen instanceof TitleScreen || screen instanceof YachiyoHomeScreen || screen instanceof OptionsScreen)) {
+                    && (screen.getClass() == TitleScreen.class || screen instanceof YachiyoHomeScreen || screen instanceof OptionsScreen)) {
                 MenuBackgroundPanel.install(screen, width, height, null);
             }
         });
+    }
+
+    public static boolean canDraw(MinecraftClient client, Screen screen) {
+        // The loading splash renders the menu underneath while it fades out.
+        var overlay = client.getOverlay();
+        return client.currentScreen == screen && (overlay == null || overlay instanceof SplashOverlay);
     }
 
     // Older configurations chose the classic lobby and the custom home background independently.
@@ -65,6 +77,7 @@ public final class MenuBackground {
     public static boolean isLobby(MinecraftClient client) {
         var screen = client.currentScreen;
         if (screen instanceof MenuBackgroundSettingsScreen) return true;
+        if (HomeScreens.isReplacement(screen)) return false;
         return client.world == null && screen != null && !usesOriginalHome(client) && !(screen instanceof ConnectScreen
                 || screen instanceof DisconnectedScreen || screen instanceof ProgressScreen
                 || screen instanceof ReconfiguringScreen || screen instanceof TaskScreen
@@ -159,7 +172,7 @@ public final class MenuBackground {
                 context.fill(0, 0, context.getScaledWindowWidth(), context.getScaledWindowHeight(), 0xFF10152D);
             } else {
                 if (scene == MenuScene.HOME_FLOW && MinecraftClient.getInstance().currentScreen instanceof YachiyoHomeScreen home) {
-                    home.renderBackground(context, 0, 0, 0);
+                    home.renderFlow(context);
                 } else if (scene == MenuScene.HOME_FLOW) {
                     Render2D.homeFlow(context, context.getScaledWindowWidth(), context.getScaledWindowHeight(), 0.5F, now);
                 } else {

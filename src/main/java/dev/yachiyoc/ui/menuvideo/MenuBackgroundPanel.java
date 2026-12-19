@@ -1,14 +1,13 @@
 package dev.yachiyoc.ui.menuvideo;
 
 import dev.yachiyoc.YachiyoC;
-
+import dev.yachiyoc.mixin.ScreenWidgetAccessor;
 import dev.yachiyoc.ui.anim.Anim;
 import dev.yachiyoc.ui.render.Render2D;
 import dev.yachiyoc.ui.render.Render2D.MenuScene;
 import net.fabricmc.fabric.api.client.screen.v1.ScreenEvents;
 import net.fabricmc.fabric.api.client.screen.v1.ScreenKeyboardEvents;
 import net.fabricmc.fabric.api.client.screen.v1.ScreenMouseEvents;
-import net.fabricmc.fabric.api.client.screen.v1.Screens;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.Click;
 import net.minecraft.client.gui.DrawContext;
@@ -60,7 +59,7 @@ public final class MenuBackgroundPanel extends ClickableWidget {
 
     static void install(Screen screen, int width, int height, Runnable closeSettings) {
         var panel = new MenuBackgroundPanel(width, height, closeSettings);
-        Screens.getButtons(screen).add(panel);
+        ((ScreenWidgetAccessor) screen).yachiyoc$addDrawableChild(panel);
         ScreenEvents.afterRender(screen).register((current, context, x, y, delta) -> panel.renderDrawer(context, x, y, delta));
         ScreenMouseEvents.allowMouseClick(screen).register((current, click) -> !panel.handleClick(click));
         ScreenMouseEvents.allowMouseDrag(screen).register((current, click, x, y) -> !panel.handleVolumeDrag(click, x, y));

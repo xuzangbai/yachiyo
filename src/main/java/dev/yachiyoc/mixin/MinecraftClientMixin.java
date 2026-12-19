@@ -1,26 +1,25 @@
 package dev.yachiyoc.mixin;
 
 import com.llamalad7.mixinextras.injector.v2.WrapWithCondition;
+import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import dev.yachiyoc.YachiyoC;
 import dev.yachiyoc.module.impl.combat.PacketMine;
 import dev.yachiyoc.module.impl.render.HandView;
 import dev.yachiyoc.module.impl.tools.elytra.AutoElytra;
 import dev.yachiyoc.platform.MinecraftClientAccessor;
 import dev.yachiyoc.rotation.ManualBlockUse;
-import dev.yachiyoc.ui.home.YachiyoHomeScreen;
+import dev.yachiyoc.ui.home.HomeScreens;
+import dev.yachiyoc.ui.loading.LoadingScreenRenderer;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.font.FontManager;
 import net.minecraft.client.gui.screen.Overlay;
 import net.minecraft.client.gui.screen.Screen;
-import dev.yachiyoc.ui.loading.LoadingScreenRenderer;
-import org.objectweb.asm.Opcodes;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
-import org.spongepowered.asm.mixin.injection.ModifyVariable;
-import org.spongepowered.asm.mixin.injection.Slice;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
@@ -30,6 +29,7 @@ public abstract class MinecraftClientMixin implements MinecraftClientAccessor {
     @Final
     private FontManager fontManager;
     @Shadow private int itemUseCooldown;
+    @Shadow private boolean disconnecting;
     @Shadow private void doItemUse() { throw new AssertionError(); }
 
     @Override public int yachiyoc$itemUseCooldown() { return itemUseCooldown; }
@@ -39,16 +39,23 @@ public abstract class MinecraftClientMixin implements MinecraftClientAccessor {
         return fontManager;
     }
 
+    @WrapMethod(method = "setScreen")
+    private void yachiyoc$home(Screen requested, Operation<Void> original) {
+        MinecraftClient client = (MinecraftClient) (Object) this;
+        // Vanilla opens the title for null outside a world, except during disconnection.
+        if (client.world != null || (requested == null && disconnecting) || YachiyoC.config() == null) {
+            original.call(requested);
+            return;
+        }
+        Screen previous = client.currentScreen;
+        Screen target = HomeScreens.route(requested);
+        original.call(target);
+        if (client.currentScreen != previous) HomeScreens.afterOpen(client, target);
+    }
+
     @Inject(method = "setScreen", at = @At("HEAD"), cancellable = true)
     private void yachiyoc$bodyMenu(Screen screen, CallbackInfo ci) {
         if (dev.yachiyoc.module.impl.tools.FakeAdmin.captureBodyScreen(screen)) ci.cancel();
-    }
-
-    @ModifyVariable(method = "setScreen", at = @At("LOAD"), argsOnly = true,
-            slice = @Slice(from = @At(value = "FIELD", target = "Lnet/minecraft/client/MinecraftClient;world:Lnet/minecraft/client/world/ClientWorld;", ordinal = 0),
-                    to = @At(value = "FIELD", target = "Lnet/minecraft/client/MinecraftClient;currentScreen:Lnet/minecraft/client/gui/screen/Screen;", opcode = Opcodes.PUTFIELD)))
-    private Screen yachiyoc$routeHomeScreen(Screen screen) {
-        return YachiyoHomeScreen.route(screen);
     }
 
     @Inject(method = "setOverlay", at = @At("HEAD"))

@@ -10,11 +10,8 @@ import net.minecraft.client.gui.DrawContext;
 import net.minecraft.client.gui.screen.narration.NarrationMessageBuilder;
 import net.minecraft.client.gui.tooltip.Tooltip;
 import net.minecraft.client.gui.widget.ClickableWidget;
-import net.minecraft.client.input.AbstractInput;
 import net.minecraft.client.input.KeyInput;
 import net.minecraft.text.Text;
-
-import java.util.function.Consumer;
 
 final class HomeButton extends ClickableWidget {
     enum Style { PRIMARY, PLAY, UTILITY, SWITCH }
@@ -22,13 +19,13 @@ final class HomeButton extends ClickableWidget {
     private final Style style;
     private final Anim appear;
     private final Anim hover = new Anim(0);
-    private final Consumer<AbstractInput> action;
+    private final Runnable action;
     private final Text label;
     private final int labelWidth;
     private final int labelHeight;
 
     HomeButton(int x, int y, int width, int height, Text message, Style style, Anim appear,
-               Consumer<AbstractInput> action) {
+               Runnable action) {
         super(x, y, width, height, message);
         this.style = style;
         this.appear = appear;
@@ -80,14 +77,14 @@ final class HomeButton extends ClickableWidget {
 
     @Override
     public void onClick(Click click, boolean doubled) {
-        action.accept(click);
+        action.run();
     }
 
     @Override
     public boolean keyPressed(KeyInput input) {
         if (!active || !visible || !input.isEnterOrSpace()) return false;
         playDownSound(MinecraftClient.getInstance().getSoundManager());
-        action.accept(input);
+        action.run();
         return true;
     }
 

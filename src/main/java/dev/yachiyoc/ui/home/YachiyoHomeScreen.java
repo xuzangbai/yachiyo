@@ -1,40 +1,35 @@
 package dev.yachiyoc.ui.home;
 
-import dev.yachiyoc.YachiyoC;
-import dev.yachiyoc.mixin.ClickableWidgetAccessor;
 import dev.yachiyoc.ui.Theme;
 import dev.yachiyoc.ui.UiStyle;
 import dev.yachiyoc.ui.anim.Anim;
 import dev.yachiyoc.ui.anim.Easing;
+import dev.yachiyoc.ui.menuvideo.MenuBackground;
 import dev.yachiyoc.ui.render.Render2D;
 import dev.yachiyoc.ui.render.Text2D;
 import dev.yachiyoc.ui.render.UiTextures;
-import net.fabricmc.fabric.api.client.screen.v1.ScreenEvents;
-import net.fabricmc.fabric.api.client.screen.v1.Screens;
 import net.minecraft.SharedConstants;
-import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.DrawContext;
 import net.minecraft.client.gui.screen.Screen;
 import net.minecraft.client.gui.screen.TitleScreen;
-import net.minecraft.client.gui.widget.ButtonWidget;
+import net.minecraft.client.gui.screen.option.AccessibilityOptionsScreen;
+import net.minecraft.client.gui.screen.option.CreditsAndAttributionScreen;
+import net.minecraft.client.gui.screen.option.LanguageOptionsScreen;
+import net.minecraft.client.gui.screen.option.OptionsScreen;
+import net.minecraft.client.gui.tooltip.Tooltip;
 import net.minecraft.text.Text;
-import net.minecraft.text.TranslatableTextContent;
 import net.minecraft.util.Identifier;
 
-import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.List;
 
 public final class YachiyoHomeScreen extends Screen {
     private static final Text SHOW_CLASSIC = Text.translatable("ui.yachiyoc.home.classic");
-    private static final Text SHOW_YACHIYO = Text.translatable("ui.yachiyoc.home.yachiyo");
-    private static final Text CREDITS = Text.translatable("ui.yachiyoc.home.credits");
     private static final int MARGIN = 12;
     private static final int FOOTER_HEIGHT = 20;
     private static final int PANEL_PADDING = 10;
     private static final int GAP = 5;
 
-    private final TitleScreen classic;
+    private final Screen classic;
     private final Anim panelAppear = new Anim(0, 430, Easing.OUT_QUART);
     private final Anim titleAppear = new Anim(0, 620, Easing.OUT_QUART);
     private final long openedAt = System.nanoTime();
@@ -50,61 +45,28 @@ public final class YachiyoHomeScreen extends Screen {
     private int titleWidth;
     private boolean showVersion;
 
-    private YachiyoHomeScreen(TitleScreen classic) {
+    YachiyoHomeScreen(Screen classic) {
         super(Text.literal("YACHIYO"));
         this.classic = classic;
         panelAppear.set(1);
         titleAppear.set(1);
     }
 
-    public static Screen route(Screen screen) {
-        if (YachiyoC.config() == null) return screen;
-        if (YachiyoC.config().data().vanillaHomeScreen) {
-            return screen instanceof YachiyoHomeScreen home ? home.classic : screen;
-        }
-        // Leave title subclasses owned by other mods in control of their own layout.
-        if (screen != null && screen.getClass() == TitleScreen.class) {
-            return new YachiyoHomeScreen((TitleScreen) screen);
-        }
-        return screen;
-    }
-
-    public static void registerScreenEntry() {
-        ScreenEvents.AFTER_INIT.register((client, screen, width, height) -> {
-            if (screen.getClass() != TitleScreen.class || client.currentScreen != screen) return;
-            int buttonWidth = Math.min(width - 12, client.textRenderer.getWidth(SHOW_YACHIYO) + 16);
-            Screens.getButtons(screen).add(ButtonWidget.builder(SHOW_YACHIYO,
-                    button -> switchHome(client, screen, false)).dimensions(6, 6, buttonWidth, 20).build());
-        });
-    }
-
-    public static void toggleLayout() {
-        setClassicLayout(!YachiyoC.config().data().vanillaHomeScreen);
-    }
-
-    private static void setClassicLayout(boolean useClassic) {
-        YachiyoC.config().data().vanillaHomeScreen = useClassic;
-        YachiyoC.config().save();
-    }
-
-    private static void switchHome(MinecraftClient client, Screen classic, boolean useClassic) {
-        setClassicLayout(useClassic);
-        client.setScreen(classic);
+    Screen classic() {
+        return classic != null ? classic : new TitleScreen();
     }
 
     @Override
     protected void init() {
         titleTexture = UiTextures.homeTitle();
-        // Keep the native callbacks, including demo-world handling and multiplayer eligibility.
-        classic.init(width, height);
-        List<ButtonWidget> play = new ArrayList<>();
-        List<ButtonWidget> utility = new ArrayList<>();
-        for (var child : classic.children()) {
-            if (!(child instanceof ButtonWidget button) || !button.visible) continue;
-            if (utilityOrder(button) >= 0) utility.add(button);
-            else play.add(button);
-        }
-        utility.sort(Comparator.comparingInt(YachiyoHomeScreen::utilityOrder));
+        // Never initialize the inactive title screen or import another mod's title widgets.
+        List<HomeAction> play = HomeAction.play(client, this);
+        List<HomeAction> utility = List.of(
+                new HomeAction("menu.options", () -> client.setScreen(new OptionsScreen(this, client.options))),
+                new HomeAction("options.language", () -> client.setScreen(new LanguageOptionsScreen(this, client.options, client.getLanguageManager()))),
+                new HomeAction("options.accessibility", () -> client.setScreen(new AccessibilityOptionsScreen(this, client.options))),
+                new HomeAction("ui.yachiyoc.home.credits", () -> client.setScreen(new CreditsAndAttributionScreen(this))),
+                new HomeAction("menu.quit", client::scheduleStop));
 
         boolean wide = width >= 470 && height >= 185 && width >= height * 1.32F;
         int innerWidth = Math.max(1, width - MARGIN * 2);
@@ -148,7 +110,7 @@ public final class YachiyoHomeScreen extends Screen {
 
         int switchWidth = Math.min(innerWidth, Math.max(98, Text2D.width(SHOW_CLASSIC) + 24));
         addDrawableChild(new HomeButton(width - MARGIN - switchWidth, height - 24, switchWidth, FOOTER_HEIGHT,
-                SHOW_CLASSIC, HomeButton.Style.SWITCH, panelAppear, input -> switchHome(client, classic, true)));
+                SHOW_CLASSIC, HomeButton.Style.SWITCH, panelAppear, () -> HomeScreens.switchTo(client, classic(), true)));
         showVersion = Text2D.width(version) + switchWidth + MARGIN * 3 <= width;
     }
 
@@ -156,21 +118,7 @@ public final class YachiyoHomeScreen extends Screen {
         return Math.max(1, (int) (value * density));
     }
 
-    private static int utilityOrder(ButtonWidget button) {
-        if (button.getMessage().getContent() instanceof TranslatableTextContent translated) {
-            return switch (translated.getKey()) {
-                case "menu.options" -> 0;
-                case "options.language" -> 1;
-                case "options.accessibility" -> 2;
-                case "title.credits" -> 3;
-                case "menu.quit" -> 4;
-                default -> -1;
-            };
-        }
-        return -1;
-    }
-
-    private int addRows(List<ButtonWidget> buttons, int x, int y, int width, int height, int gap, HomeButton.Style style) {
+    private int addRows(List<HomeAction> buttons, int x, int y, int width, int height, int gap, HomeButton.Style style) {
         int leftWidth = (width - gap) / 2;
         for (int i = 0; i < buttons.size(); i += 2) {
             boolean paired = i + 1 < buttons.size();
@@ -181,18 +129,23 @@ public final class YachiyoHomeScreen extends Screen {
         return y;
     }
 
-    private void addAction(ButtonWidget original, int x, int y, int width, int height, HomeButton.Style style) {
-        Text label = original.getMessage().getContent() instanceof TranslatableTextContent translated
-                && translated.getKey().equals("title.credits") ? CREDITS : original.getMessage();
-        HomeButton button = new HomeButton(x, y, width, height, label, style, panelAppear, original::onPress);
-        button.active = original.active;
-        var tooltip = ((ClickableWidgetAccessor) original).yachiyoc$tooltipState().getTooltip();
-        if (tooltip != null) button.setTooltip(tooltip);
+    private void addAction(HomeAction action, int x, int y, int width, int height, HomeButton.Style style) {
+        HomeButton button = new HomeButton(x, y, width, height, action.label(), style, panelAppear, action.press());
+        button.active = action.active();
+        if (action.disabledReason() != null) button.setTooltip(Tooltip.of(action.disabledReason()));
         addDrawableChild(button);
     }
 
     @Override
     public void renderBackground(DrawContext context, int mouseX, int mouseY, float delta) {
+        if (MenuBackground.canDraw(client, this) && MenuBackground.isLobby(client)) {
+            MenuBackground.draw(context);
+        } else {
+            renderFlow(context);
+        }
+    }
+
+    public void renderFlow(DrawContext context) {
         long elapsed = UiStyle.animationsEnabled() ? System.nanoTime() - openedAt : 0;
         Render2D.homeFlow(context, width, height, heroX / (float) Math.max(1, width), elapsed);
     }

@@ -17,7 +17,7 @@ import dev.yachiyoc.rotation.RotationMode;
 import dev.yachiyoc.ui.render.Text2D;
 import dev.yachiyoc.ui.UiStyle;
 import dev.yachiyoc.ui.loading.LoadingPreferences;
-import dev.yachiyoc.ui.home.YachiyoHomeScreen;
+import dev.yachiyoc.ui.home.HomeScreens;
 import dev.yachiyoc.ui.menuvideo.MenuBackgroundSettingsScreen;
 import net.minecraft.text.Text;
 
@@ -30,7 +30,7 @@ public final class Config extends Module {
     public final ButtonSetting menuBackground = add(new ButtonSetting(
             "client.config", "menu_background", MenuBackgroundSettingsScreen::open));
     public final ButtonSetting homeLayout = add(new ButtonSetting(
-            "client.config", "home_layout", YachiyoHomeScreen::toggleLayout,
+            "client.config", "home_layout", HomeScreens::toggleLayout,
             () -> Text.translatable(YachiyoC.config().data().vanillaHomeScreen
                     ? "ui.yachiyoc.home.layout.vanilla" : "ui.yachiyoc.home.layout.yachiyo")));
     public final BoolSetting liquidGlass = add(new BoolSetting("client.config", "liquid_glass", true));

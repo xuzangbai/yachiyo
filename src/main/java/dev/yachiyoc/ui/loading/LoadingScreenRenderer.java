@@ -89,6 +89,8 @@ public final class LoadingScreenRenderer implements AutoCloseable {
         if (closed || playback == null) return;
         LoadingAssets.Clip clip = catalogue[playback.clip()];
         int width = context.getScaledWindowWidth(), height = context.getScaledWindowHeight();
+        context.createNewRootLayer();
+        context.fill(0, 0, width, height, Render2D.withAlpha(LoadingAssets.BACKGROUND, opacity));
         float blend = previousClip < 0 || !UiStyle.animationsEnabled() ? 1 : Math.clamp((nowMs - transitionAt) / 180.0F, 0, 1);
         if (blend < 1 && textures.containsKey(previousClip))
             frame(context, catalogue[previousClip], previousFrame, textures.get(previousClip), width, height, opacity * (1 - blend));
