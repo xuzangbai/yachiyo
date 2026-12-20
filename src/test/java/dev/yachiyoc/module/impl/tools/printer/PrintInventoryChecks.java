@@ -1,11 +1,15 @@
 package dev.yachiyoc.module.impl.tools.printer;
 
+import dev.yachiyoc.module.impl.tools.printer.PrintInventory.RefillMode;
+import dev.yachiyoc.module.impl.tools.printer.PrintInventory.RefillWindow;
 import net.minecraft.entity.EntityEquipment;
 import net.minecraft.entity.player.PlayerInventory;
 import net.minecraft.inventory.Inventory;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
+import net.minecraft.screen.GenericContainerScreenHandler;
 import net.minecraft.screen.PlayerScreenHandler;
+import net.minecraft.util.PlayerInput;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -35,6 +39,16 @@ final class PrintInventoryChecks {
         assert PrintInventory.backpackIndex(handler, inv, 8, 8) == -1;
         assert PrintInventory.backpackIndex(handler, inv, 36, 8) == -1;
         assert PrintInventory.backpackIndex(handler, inv, 35, 9) == -1;
+        var chest = GenericContainerScreenHandler.createGeneric9x3(17, inv);
+        chest.getSlot(9).setStack(new ItemStack(Items.DIAMOND));
+        chest.setCursorStack(new ItemStack(Items.APPLE, 2));
+        assert PrintInventory.backpackIndex(chest, inv, 9, 0) == 27;
+        assert PrintInventory.backpackIndex(chest, inv, 35, 8) == 53;
+        assert chest.getSlot(9).getStack().isOf(Items.DIAMOND);
+        assert chest.getCursorStack().getCount() == 2;
+        var large = GenericContainerScreenHandler.createGeneric9x6(18, inv);
+        assert PrintInventory.backpackIndex(large, inv, 9, 0) == 54;
+        assert PrintInventory.backpackIndex(large, inv, 35, 8) == 80;
         inv.setStack(0, new ItemStack(Items.STONE, 65));
         assert PrintInventory.backpackIndex(handler, inv, 35, 0) == -1;
         switches.watch(inv);
@@ -88,20 +102,87 @@ final class PrintInventoryChecks {
             }
         }
 
-        for (int i = 0; i < 9; i++) inv.setStack(i, new ItemStack(Items.DIAMOND_PICKAXE));
-        inv.setStack(0, new ItemStack(Items.TOTEM_OF_UNDYING));
-        assert PrintInventory.findHotbarCacheSlot(inv) == -1;
-        inv.setStack(2, new ItemStack(Items.STONE));
-        inv.setStack(3, new ItemStack(Items.STONE));
-        inv.setStack(8, ItemStack.EMPTY);
-        assert PrintInventory.findHotbarCacheSlot(inv) == 8;
-        inv.setStack(8, new ItemStack(Items.DIRT));
-        assert PrintInventory.findHotbarCacheSlot(inv) == 3;
+        verifyRefillWindow();
+        verifyReserve();
+        verifyFreeSlot();
+    }
+
+    private static void verifyFreeSlot() {
+        var inv = new PlayerInventory(null, new EntityEquipment());
+        var mode = RefillMode.SELECT_FREE;
+        assert mode.automatic() && !mode.usesCache();
+        inv.setSelectedSlot(0);
+        assert PrintInventory.refillDestination(inv, 8, mode, 0) == 1 : "Prefer another empty slot";
+        inv.setStack(0, new ItemStack(Items.STONE_BRICKS, 3));
+        inv.setStack(1, new ItemStack(Items.DIRT));
+        assert PrintInventory.refillDestination(inv, 1, mode, 0) == 2 : "A hidden cache setting must not force a swap";
+        for (int i = 2; i < 9; i++) inv.setStack(i, new ItemStack(Items.DIAMOND_PICKAXE));
         inv.setStack(3, new ItemStack(Items.TOTEM_OF_UNDYING));
-        PrintInventory.recordUse(inv, Items.STONE);
-        assert PrintInventory.findHotbarCacheSlot(inv) == 8;
-        for (int i = 0; i < 27; i++) PrintInventory.recordUse(inv, Items.GLASS);
-        assert PrintInventory.findHotbarCacheSlot(inv) == 2;
+        inv.setStack(4, new ItemStack(Items.SHULKER_BOX));
+        inv.setStack(8, new ItemStack(Items.GLASS));
+        assert PrintInventory.refillDestination(inv, 8, mode, 0) == 1;
+        assert PrintInventory.refillDestination(inv, 0, mode, 1 << 1) == 2 : "Tools can be exchanged";
+        assert PrintInventory.refillDestination(inv, 1, RefillMode.NONE, 0) == -1;
+        assert PrintInventory.refillDestination(inv, 2, RefillMode.MAIN_HAND, 0) == 0;
+        assert PrintInventory.refillDestination(inv, 3, RefillMode.SILENT_CACHE, 0) == 3;
+        assert PrintInventory.refillDestination(inv, 3, RefillMode.NORMAL, 1 << 3) == 1;
+        int all = (1 << PlayerInventory.HOTBAR_SIZE) - 1;
+        for (var refill : RefillMode.values()) {
+            if (refill == RefillMode.NONE) continue;
+            assert PrintInventory.refillDestination(inv, 4, refill, all) == -1;
+            for (int i = 0; i < PlayerInventory.HOTBAR_SIZE; i++) {
+                int reserved = all ^ (1 << i);
+                assert PrintInventory.refillDestination(inv, -1, refill, reserved) == i : refill + " slot " + i;
+            }
+        }
+        var switches = new PrintInventory();
+        switches.watch(inv);
+        inv.setStack(8, new ItemStack(Items.STONE_BRICKS, 64));
+        switches.selectForUse(inv, 8);
+        assert !switches.overridden(inv) && inv.getSelectedSlot() == 8;
+        assert inv.getStack(0).getCount() == 3 && inv.getSelectedStack().getCount() == 64;
+        assert PrintInventory.find(inv, PrintInventory.Source.INVENTORY, Items.STONE_BRICKS) == 8;
+        PrintInventory.withHotbar(inv, 1, () -> {}, () -> { assert inv.getSelectedSlot() == 1; });
+        assert inv.getSelectedSlot() == 8 && !switches.overridden(inv);
+        switches.selectForUse(inv, 1);
+        assert inv.getSelectedSlot() == 1 && !switches.overridden(inv) && !switches.restoring();
+        switches.selectForUse(inv, 8);
+        assert inv.getSelectedSlot() == 8 && !switches.overridden(inv) && !switches.restoring();
+        inv.setSelectedSlot(2);
+        assert switches.overridden(inv);
+    }
+
+    private static void verifyReserve() {
+        var inv = new PlayerInventory(null, new EntityEquipment());
+        inv.setStack(0, new ItemStack(Items.STONE_BRICKS, 4));
+        inv.setStack(9, new ItemStack(Items.STONE_BRICKS, 16));
+        inv.setStack(20, new ItemStack(Items.STONE_BRICKS, 64));
+        assert PrintInventory.reserve(inv, 0) == -1;
+        inv.getStack(0).decrement(1);
+        assert PrintInventory.reserve(inv, 0) == 20;
+        inv.setStack(8, new ItemStack(Items.STONE_BRICKS, 4));
+        assert PrintInventory.reserve(inv, 0) == -1 : "Another stack is already on the hotbar";
+        inv.setStack(8, ItemStack.EMPTY);
+        inv.getStack(20).set(net.minecraft.component.DataComponentTypes.CUSTOM_NAME, net.minecraft.text.Text.literal("Keep"));
+        assert PrintInventory.reserve(inv, 0) == 9;
+        inv.setStack(9, new ItemStack(Items.STONE_BRICKS, 3));
+        assert PrintInventory.reserve(inv, 0) == -1;
+        assert PrintInventory.reserve(inv, -1) == -1;
+        assert PrintInventory.reserve(inv, 9) == -1;
+    }
+
+    private static void verifyRefillWindow() {
+        var idle = PlayerInput.DEFAULT;
+        assert PrintInventory.refillInput(idle, idle, false) == RefillWindow.READY;
+        assert PrintInventory.refillInput(idle, idle, true) == RefillWindow.PAUSE;
+        // Include sneak + movement, jump and transitions on either side of the input sample.
+        for (int mask = 1; mask < 128; mask++) {
+            var input = new PlayerInput((mask & 1) != 0, (mask & 2) != 0, (mask & 4) != 0, (mask & 8) != 0,
+                    (mask & 16) != 0, (mask & 32) != 0, (mask & 64) != 0);
+            assert PrintInventory.refillInput(input, idle, false) == RefillWindow.PAUSE : input;
+            assert PrintInventory.refillInput(idle, input, false) == RefillWindow.PAUSE : input;
+            assert PrintInventory.refillInput(input, input, false) == RefillWindow.PAUSE : input;
+        }
     }
 
     private static void swap(PlayerInventory inv) {

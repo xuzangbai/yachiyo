@@ -13,6 +13,8 @@ final class PrintBatch {
     private int acknowledged = -1;
     private int placed;
     private boolean waitForResult;
+    private int inBatch;
+    private long lastPlacement;
 
     boolean isEmpty() { return pending.isEmpty(); }
     boolean reserved(BlockPos pos) { return pending.containsKey(pos); }
@@ -23,19 +25,30 @@ final class PrintBatch {
     int placed() { return placed; }
     int acknowledged() { return acknowledged; }
 
-    // Zero delay can use the next tick for independent cells. Never let a stalled
-    // connection accumulate more than three batches' worth of unconfirmed clicks.
+    // A split batch can also use consecutive ticks. Keep the outstanding limit
+    // even if the server stops acknowledging clicks.
     boolean canStart(int delay, int limit) {
-        return isEmpty() || delay == 0 && !waitForResult && pending.size() <= 2 * limit;
+        return isEmpty() || (delay == 0 || inBatch > 0) && !waitForResult && pending.size() <= 2 * limit;
     }
 
     void begin() { placed = 0; }
+
+    // Count sends separately from acknowledgements. A short wait for the next
+    // support or slot sync should not reset a partially completed batch.
+    long nextTick(long tick, int delay, int limit, boolean split) {
+        if (tick > lastPlacement + 1 && tick - lastPlacement >= delay) inBatch = 0;
+        lastPlacement = tick;
+        if (split && !waitForResult && ++inBatch < limit) return tick + 1;
+        inBatch = 0;
+        return tick + delay;
+    }
 
     void clear() {
         pending.clear();
         acknowledged = -1;
         placed = 0;
         waitForResult = false;
+        inBatch = 0;
     }
 
     void sent(Target target, int sequence, long tick, boolean fill, boolean independent) {

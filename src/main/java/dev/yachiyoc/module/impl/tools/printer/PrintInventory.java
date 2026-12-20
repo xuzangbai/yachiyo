@@ -3,6 +3,7 @@ package dev.yachiyoc.module.impl.tools.printer;
 import dev.yachiyoc.mixin.ClientPlayerInteractionManagerAccessor;
 import dev.yachiyoc.net.PostManager;
 import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.gui.screen.ingame.CreativeInventoryScreen;
 import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.component.DataComponentTypes;
 import net.minecraft.entity.player.PlayerInventory;
@@ -10,21 +11,23 @@ import net.minecraft.item.BlockItem;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
-import net.minecraft.screen.PlayerScreenHandler;
+import net.minecraft.screen.ScreenHandler;
 import net.minecraft.screen.slot.Slot;
 import net.minecraft.screen.slot.SlotActionType;
-
-import java.util.ArrayDeque;
-import java.util.Collections;
-import java.util.HashSet;
-import java.util.Map;
-import java.util.WeakHashMap;
+import net.minecraft.util.PlayerInput;
 
 final class PrintInventory {
     enum Source { HAND, HOTBAR, INVENTORY }
     enum SwitchMode { SILENT, NORMAL, HAND }
-    private static final int USAGE_WINDOW = 27;
-    private static final Map<PlayerInventory, ArrayDeque<Item>> recentUses = new WeakHashMap<>();
+    enum RefillWindow { READY, PAUSE, HOTBAR_ONLY }
+    enum RefillMode {
+        NONE, NORMAL, SILENT_CACHE, MAIN_HAND, SELECT_FREE;
+
+        boolean automatic() { return this == SILENT_CACHE || this == MAIN_HAND || this == SELECT_FREE; }
+        boolean usesCache() { return this == SILENT_CACHE || this == NORMAL; }
+    }
+
+    static final int LOW_STACK = 3;
     private int original = -1, selected = -1;
     private Object restoreTicket;
 
@@ -48,40 +51,68 @@ final class PrintInventory {
         return -1;
     }
 
-    static void recordUse(PlayerInventory inv, Item item) {
-        var recent = recentUses.computeIfAbsent(inv, ignored -> new ArrayDeque<>(USAGE_WINDOW));
-        if (recent.size() == USAGE_WINDOW) recent.removeFirst();
-        recent.addLast(item);
-    }
-
-    static int findHotbarCacheSlot(PlayerInventory inv) {
+    // Replace a nearly empty building stack only with a larger, identical one.
+    // A second usable hotbar stack already serves as a reserve.
+    static int reserve(PlayerInventory inv, int slot) {
+        if (!PlayerInventory.isValidHotbarIndex(slot)) return -1;
+        var stack = inv.getStack(slot);
+        if (stack.getCount() > LOW_STACK || !(stack.getItem() instanceof BlockItem)
+                || !usable(stack, stack.getItem())) return -1;
         for (int i = 0; i < PlayerInventory.HOTBAR_SIZE; i++) {
-            if (inv.getStack(i).isEmpty()) return i;
+            if (i != slot && usable(inv.getStack(i), stack.getItem())) return -1;
         }
-        var recent = recentUses.get(inv);
-        var seen = new HashSet<Item>();
-        int best = -1, least = Integer.MAX_VALUE;
-        for (int i = 0; i < PlayerInventory.HOTBAR_SIZE; i++) {
-            var stack = inv.getStack(i);
-            if (stack.contains(DataComponentTypes.MAX_DAMAGE) || stack.isOf(Items.TOTEM_OF_UNDYING)) continue;
-            if (!seen.add(stack.getItem())) return i;
-            int uses = recent == null ? 0 : Collections.frequency(recent, stack.getItem());
-            if (uses < least) {
-                least = uses;
+        int best = -1, amount = LOW_STACK;
+        for (int i = PlayerInventory.HOTBAR_SIZE; i < PlayerInventory.MAIN_SIZE; i++) {
+            var candidate = inv.getStack(i);
+            if (candidate.getCount() > amount && ItemStack.areItemsAndComponentsEqual(candidate, stack)) {
                 best = i;
+                amount = candidate.getCount();
             }
         }
         return best;
     }
 
-    private static boolean ready(MinecraftClient mc) {
-        var player = mc.player;
-        return player != null && mc.interactionManager != null && !player.isUsingItem()
-                && player.currentScreenHandler == player.playerScreenHandler
-                && player.playerScreenHandler.getCursorStack().isEmpty();
+    static RefillWindow refillInput(PlayerInput current, PlayerInput sent, boolean sprinting) {
+        // Pause one input sample even when the player has just pressed or released a key.
+        return sprinting || !PlayerInput.DEFAULT.equals(current) || !PlayerInput.DEFAULT.equals(sent)
+                ? RefillWindow.PAUSE : RefillWindow.READY;
     }
 
-    static int backpackIndex(PlayerScreenHandler handler, PlayerInventory inv, int slot, int hotbar) {
+    static RefillWindow refillWindow(ClientPlayerEntity player) {
+        return refillInput(player.input.playerInput, player.getLastPlayerInput(), player.isSprinting());
+    }
+
+    static int refillDestination(PlayerInventory inv, int requested, RefillMode mode, int neededSlots) {
+        if (mode == RefillMode.NONE) return -1;
+        int held = inv.getSelectedSlot();
+        if (mode == RefillMode.MAIN_HAND && (neededSlots & (1 << held)) == 0) return held;
+        if (mode.usesCache() && PlayerInventory.isValidHotbarIndex(requested)
+                && (neededSlots & (1 << requested)) == 0) return requested;
+
+        // Any stack may be moved into the backpack. Only slots in the current print plan are reserved.
+        int first = -1;
+        for (int i = 0; i < PlayerInventory.HOTBAR_SIZE; i++) {
+            if (i == held || (neededSlots & (1 << i)) != 0) continue;
+            if (inv.getStack(i).isEmpty()) return i;
+            if (first < 0) first = i;
+        }
+        if (first >= 0) return first;
+        return (neededSlots & (1 << held)) == 0 ? held : -1;
+    }
+
+    private static boolean ready(MinecraftClient mc) {
+        var player = mc.player;
+        return player != null && mc.interactionManager != null && !player.isUsingItem();
+    }
+
+    static ScreenHandler inventoryHandler(ClientPlayerEntity player) {
+        // Creative's item catalogue is client-only. Vanilla edits the underlying player inventory.
+        if (player.currentScreenHandler instanceof CreativeInventoryScreen.CreativeScreenHandler
+                && player.getAbilities().creativeMode) return player.playerScreenHandler;
+        return player.currentScreenHandler;
+    }
+
+    static int backpackIndex(ScreenHandler handler, PlayerInventory inv, int slot, int hotbar) {
         if (slot < PlayerInventory.HOTBAR_SIZE || slot >= PlayerInventory.MAIN_SIZE
                 || !PlayerInventory.isValidHotbarIndex(hotbar)) return -1;
         int index = handler.getSlotIndex(inv, slot).orElse(-1);
@@ -96,24 +127,44 @@ final class PrintInventory {
         return stack.isEmpty() || slot.canInsert(stack) && stack.getCount() <= slot.getMaxItemCount(stack);
     }
 
-    static boolean refill(MinecraftClient mc, int source, int destination) {
+    private static void swap(MinecraftClient mc, ScreenHandler handler, int index, int hotbar) {
+        var player = mc.player;
+        // SWAP uses the mapped player slot and a hotbar number. It never picks up the cursor stack.
+        if (handler == player.currentScreenHandler) {
+            mc.interactionManager.clickSlot(handler.syncId, index, hotbar, SlotActionType.SWAP, player);
+        } else {
+            handler.onSlotClick(index, hotbar, SlotActionType.SWAP, player);
+            handler.sendContentUpdates(); // CreativeInventoryListener syncs the changed player slots.
+        }
+    }
+
+    boolean refill(MinecraftClient mc, int source, int destination, RefillMode mode) {
         if (!ready(mc)) return false;
         var player = mc.player;
         var inv = player.getInventory();
-        if (destination == -1) destination = findHotbarCacheSlot(inv);
-        int index = backpackIndex(player.playerScreenHandler, inv, source, destination);
+        if (overridden(inv)) return false;
+        var handler = inventoryHandler(player);
+        int index = backpackIndex(handler, inv, source, destination);
         if (index < 0) return false;
         var material = inv.getStack(source).copy();
         if (!usable(material, material.getItem())) return false;
-        mc.interactionManager.clickSlot(player.playerScreenHandler.syncId, index, destination, SlotActionType.SWAP, player);
-        return ItemStack.areEqual(inv.getStack(destination), material);
+        swap(mc, handler, index, destination);
+        if (!ItemStack.areEqual(inv.getStack(destination), material)) return false;
+        if (mode == RefillMode.SELECT_FREE || mode == RefillMode.MAIN_HAND) selectForUse(inv, destination);
+        return true;
+    }
+
+    void selectForUse(PlayerInventory inv, int slot) {
+        // Treat this selection like a number key. Vanilla syncs it at the start of the interaction.
+        inv.setSelectedSlot(slot);
+        original = selected = slot;
     }
 
     void watch(PlayerInventory inv) {
         if (selected < 0) original = selected = inv.getSelectedSlot();
     }
 
-    boolean withSilentHand(MinecraftClient mc, int slot, Runnable click) {
+    boolean withHand(MinecraftClient mc, int slot, boolean silentHotbar, Runnable click) {
         if (!ready(mc) || slot < 0 || slot >= PlayerInventory.MAIN_SIZE) return false;
         var player = mc.player;
         var manager = mc.interactionManager;
@@ -126,6 +177,11 @@ final class PrintInventory {
             return true;
         }
         if (PlayerInventory.isValidHotbarIndex(slot)) {
+            if (!silentHotbar) {
+                selectForUse(inv, slot);
+                click.run();
+                return true;
+            }
             // Like GhostHand, restore the local slot immediately and sync it on the next transaction.
             var sync = (ClientPlayerInteractionManagerAccessor) manager;
             withHotbar(inv, slot, () -> {
@@ -147,13 +203,12 @@ final class PrintInventory {
             }, click);
             return true;
         }
-        var handler = player.playerScreenHandler;
+        var handler = inventoryHandler(player);
         int index = backpackIndex(handler, inv, slot, hand);
         if (index < 0) return false;
         return withBackpack(inv, slot, () -> {
-            if (mc.player == player && mc.interactionManager == manager && player.currentScreenHandler == handler
-                    && handler.getCursorStack().isEmpty()) {
-                manager.clickSlot(handler.syncId, index, hand, SlotActionType.SWAP, player);
+            if (mc.player == player && mc.interactionManager == manager && inventoryHandler(player) == handler) {
+                swap(mc, handler, index, hand);
             }
         }, click);
     }

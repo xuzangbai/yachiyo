@@ -52,7 +52,7 @@ public final class RotationManager {
         final Runnable action;
         final boolean onlyOnSend;
         float oldYaw, oldPitch, oldHead, oldBody;
-        boolean applied, sent, appliedAtSend, airborne, pathInput;
+        boolean applied, sent, appliedAtSend, airborne, pathInput, finishOnSend;
 
         Turn(RotationSource source, ClientPlayerEntity player, RotationMode mode,
              float yaw, float pitch, boolean onlyOnSend, Supplier<float[]> placementAim,
@@ -178,7 +178,7 @@ public final class RotationManager {
         try {
             boolean planned = false;
             for (var source : priority.order()) {
-                if (previous != null && previous.source == source && priority.available(source)) {
+                if (previous != null && !previous.finishOnSend && previous.source == source && priority.available(source)) {
                     previous.finish(client);
                 }
                 // Plan once at the first flight rank. Only the selected action can turn or fire a rocket.
@@ -247,6 +247,13 @@ public final class RotationManager {
             return true;
         }
         return request(owner, mode, yaw, pitch, false, null, inputAim, action);
+    }
+
+    /** Opt in to a single client-silent action immediately after vanilla synchronizes this turn. */
+    public static boolean runOnMovement(RotationSource owner, float yaw, float pitch, InputAim inputAim, Runnable action) {
+        if (!run(owner, RotationMode.CLIENT_SILENT, yaw, pitch, inputAim, action)) return false;
+        turn.finishOnSend = true;
+        return true;
     }
 
     public static boolean runAfterMovementAim(RotationSource owner, float yaw, float pitch, Runnable action) {
@@ -539,7 +546,13 @@ public final class RotationManager {
     public static void afterMovementPacket(ClientPlayerEntity player) {
         moved = true;
         if (turn == null || turn.player != player || !turn.applied) return;
+        boolean firstSend = !turn.sent;
         turn.sent = true;
+        if (turn.finishOnSend) {
+            // Keep the camera and movement correction alive until the usual restore next tick.
+            if (firstSend) turn.finish(MinecraftClient.getInstance());
+            return;
+        }
         // Attached rockets can sample the actor after sendMovementPackets in the same tick.
         if (turn.airborne) return;
         if (turn.appliedAtSend || turn.onlyOnSend

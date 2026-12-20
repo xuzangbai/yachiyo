@@ -11,6 +11,8 @@ import dev.yachiyoc.module.impl.tools.AutoFill;
 import dev.yachiyoc.module.impl.tools.FakeAdmin;
 import dev.yachiyoc.module.impl.tools.SchematicView;
 import dev.yachiyoc.module.impl.tools.elytra.AutoElytra;
+import dev.yachiyoc.module.impl.tools.printer.PrintInventory.RefillMode;
+import dev.yachiyoc.module.impl.tools.printer.PrintInventory.RefillWindow;
 import dev.yachiyoc.module.impl.tools.printer.PrintInventory.Source;
 import dev.yachiyoc.module.impl.tools.printer.PrintInventory.SwitchMode;
 import dev.yachiyoc.module.impl.tools.printer.PrintPlanner.Plan;
@@ -37,9 +39,11 @@ import net.minecraft.item.ItemStack;
 import net.minecraft.registry.Registries;
 import net.minecraft.text.Text;
 import net.minecraft.util.Hand;
+import net.minecraft.util.PlayerInput;
 import net.minecraft.util.hit.BlockHitResult;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Box;
+import net.minecraft.util.math.Direction;
 
 import java.util.*;
 
@@ -49,9 +53,11 @@ public final class SchematicPrinter extends Module {
     private enum Order { BOTTOM_UP, NEAREST }
     private final EnumSetting<RotationChoice> rotation = add(new EnumSetting<>(ID, "rotation",
             RotationChoice.class, RotationChoice.FOLLOW));
+    private final DoubleSetting rotationDelay = add(new DoubleSetting(ID, "rotation_delay", 1, 0, 1, 1));
     private final DoubleSetting range = add(new DoubleSetting(ID, "range", 5, 1, 5, 0.1));
     private final DoubleSetting delay = add(new DoubleSetting(ID, "delay", 5, 0, 20, 1));
     private final DoubleSetting batchSize = add(new DoubleSetting(ID, "multiply", 1, 1, 6, 1));
+    private final BoolSetting splitBatch = add(new BoolSetting(ID, "split_batch", true));
     private final EnumSetting<Order> order = add(new EnumSetting<>(ID, "order", Order.class, Order.BOTTOM_UP));
     private final BoolSetting layers = add(new BoolSetting(ID, "layers", true));
     private final RegistryListSetting filter = add(new RegistryListSetting(ID, "filter", RegistryKind.BLOCK, List.of()));
@@ -62,7 +68,12 @@ public final class SchematicPrinter extends Module {
     private final BoolSetting swing = add(new BoolSetting(ID, "swing", true));
     private final EnumSetting<SwitchMode> switchMode = add(new EnumSetting<>(ID, "switch_mode",
             SwitchMode.class, SwitchMode.SILENT));
+    private final BoolSetting hotbarSilent = add(new BoolSetting(ID, "hotbar_silent", true));
     private final BoolSetting swapInventory = add(new BoolSetting(ID, "swap_inventory", true));
+    private final BoolSetting autoRefill = add(new BoolSetting(ID, "auto_refill", true));
+    private final BoolSetting refillToHand = add(new BoolSetting(ID, "refill_to_hand", true));
+    private final BoolSetting refillFreeSlot = add(new BoolSetting(ID, "refill_free_slot", true));
+    private final BoolSetting legacySwitch = add(new BoolSetting(ID, "legacy_switch", false));
     private final DoubleSetting refillSlot = add(new DoubleSetting(ID, "refill_slot", 0, 0, 9, 1));
     private final BoolSetting restore = add(new BoolSetting(ID, "restore", false));
     private final BoolSetting similar = add(new BoolSetting(ID, "similar", false));
@@ -83,22 +94,33 @@ public final class SchematicPrinter extends Module {
     private ClientWorld world;
     private ClientPlayerEntity player;
     private Plan plan;
+    private Target supply;
+    private int neededHotbarSlots;
     private Plan continuation;
     private List<Target> candidates = List.of();
     private boolean crouch;
+    private boolean pause;
     private int scanOffset;
-    private long ticks, next, expires;
+    private long ticks, next, idleUntil, expires;
 
     public SchematicPrinter() {
         super(ID, ModuleCategory.TOOLS);
         instance = this;
-        group("printer_place", rotation, correctFacing, sneak, adjust, liquids, swing);
+        group("printer_place", rotation, rotationDelay, correctFacing, sneak, adjust, liquids, swing);
+        rotationDelay.visibleWhen(() -> rotationMode() == RotationMode.CLIENT_SILENT);
         correctFacing.visibleWhen(() -> rotationMode() != RotationMode.NONE);
-        group("printer_items", switchMode, swapInventory, refillSlot, restore, similar, custom, edit, autoFill);
-        group("printer_scan", range, delay, batchSize, order, layers, filter);
+        group("printer_items", switchMode, hotbarSilent, swapInventory, autoRefill, refillToHand, refillFreeSlot, legacySwitch, refillSlot, restore,
+                similar, custom, edit, autoFill);
+        group("printer_scan", range, delay, batchSize, splitBatch, order, layers, filter);
+        splitBatch.visibleWhen(() -> batchSize.get() > 1);
         group("printer_render", render, successColor, failColor);
+        hotbarSilent.visibleWhen(() -> switchMode.get() == SwitchMode.SILENT);
         swapInventory.visibleWhen(() -> switchMode.get() != SwitchMode.HAND);
-        refillSlot.visibleWhen(() -> switchMode.get() == SwitchMode.NORMAL && swapInventory.get());
+        autoRefill.visibleWhen(() -> switchMode.get() == SwitchMode.SILENT && swapInventory.get());
+        refillToHand.visibleWhen(() -> refillMode().automatic());
+        refillFreeSlot.visibleWhen(() -> refillMode().automatic() && refillToHand.get());
+        legacySwitch.visibleWhen(() -> refillMode().automatic());
+        refillSlot.visibleWhen(() -> refillMode().usesCache());
         restore.visibleWhen(() -> switchMode.get() == SwitchMode.NORMAL);
         edit.visibleWhen(custom::get);
         successColor.visibleWhen(render::get);
@@ -113,7 +135,8 @@ public final class SchematicPrinter extends Module {
         Render3DCallbacks.register(this::draw);
     }
 
-    @Override public boolean toggleFeedback() { return false; }
+    // Moon calls toggle() directly. Use the same chat feedback as keybinds and the standard GUI.
+    @Override public void toggle() { YachiyoC.toggleModuleFromGui(this); }
 
     public static RotationMode rotationMode() {
         return RotationManager.resolve(instance == null ? RotationChoice.FOLLOW : instance.rotation.get());
@@ -122,6 +145,22 @@ public final class SchematicPrinter extends Module {
     private Source source() {
         if (switchMode.get() == SwitchMode.HAND) return Source.HAND;
         return swapInventory.get() ? Source.INVENTORY : Source.HOTBAR;
+    }
+
+    private RefillMode refillMode() {
+        if (source() != Source.INVENTORY) return RefillMode.NONE;
+        if (switchMode.get() == SwitchMode.NORMAL) return RefillMode.NORMAL;
+        if (!autoRefill.get()) return RefillMode.NONE;
+        if (!refillToHand.get()) return RefillMode.SILENT_CACHE;
+        return refillFreeSlot.get() ? RefillMode.SELECT_FREE : RefillMode.MAIN_HAND;
+    }
+
+    private int refillDestination(RefillMode mode) {
+        return PrintInventory.refillDestination(player.getInventory(), refillSlot.get().intValue() - 1, mode, neededHotbarSlots);
+    }
+
+    private boolean switchOnPlace() {
+        return legacySwitch.get() && refillMode().automatic();
     }
 
     // Old profiles used a single source enum. Never silently broaden an explicit material restriction.
@@ -147,16 +186,40 @@ public final class SchematicPrinter extends Module {
     }
 
     public static boolean busy() {
-        return instance != null && instance.enabled() && (instance.plan != null || !instance.batch.isEmpty());
+        return instance != null && instance.enabled()
+                && (instance.plan != null || instance.supply != null || !instance.batch.isEmpty());
     }
 
     public static SchematicView projection() throws ReflectiveOperationException {
         return instance == null || !instance.enabled() ? null : SchematicView.current(instance.layers.get());
     }
 
-    public static boolean wantsSneak(Input input) {
-        return instance != null && instance.enabled() && instance.crouch && instance.player != null
-                && instance.player.input == input && MinecraftClient.getInstance().currentScreen == null;
+    public static boolean keepWorldTicking(MinecraftClient mc) {
+        if (instance == null || !instance.enabled() || mc.world == null || mc.player == null
+                || mc.getCameraEntity() != mc.player || !mc.player.isAlive() || mc.player.isSpectator()
+                || !mc.player.getAbilities().allowModifyWorld) return false;
+        try {
+            // A paused integrated server cannot process placements. Only override menu pauses
+            // while there is an enabled, visible projection in this world.
+            return projection() != null;
+        } catch (ReflectiveOperationException | LinkageError | RuntimeException error) {
+            return false;
+        }
+    }
+
+    public static PlayerInput printerInput(Input input) {
+        var keys = input.playerInput;
+        var printer = instance;
+        if (printer == null || !printer.enabled() || printer.player == null || printer.player.input != input) return keys;
+        if (printer.pause) {
+            // Only suppress this sample. Vanilla reads the actual keys again next tick.
+            printer.pause = false;
+            if (printer.ready(MinecraftClient.getInstance()) && !printer.inventory.overridden(printer.player.getInventory()))
+                return PlayerInput.DEFAULT;
+            return keys;
+        }
+        if (!printer.crouch || keys.sneak()) return keys;
+        return new PlayerInput(keys.forward(), keys.backward(), keys.left(), keys.right(), keys.jump(), true, keys.sprint());
     }
 
     public static void acknowledge(int sequence) {
@@ -169,8 +232,11 @@ public final class SchematicPrinter extends Module {
 
     private void release() {
         plan = null;
+        supply = null;
+        neededHotbarSlots = 0;
         candidates = List.of();
         crouch = false;
+        pause = false;
         inventory.release(player, restore.get());
     }
 
@@ -181,7 +247,7 @@ public final class SchematicPrinter extends Module {
         batch.clear();
         retry.clear();
         markers.clear();
-        next = 0;
+        next = idleUntil = 0;
         scanOffset = 0;
         world = null;
         player = null;
@@ -190,10 +256,10 @@ public final class SchematicPrinter extends Module {
     private boolean ready(MinecraftClient mc) {
         if (!enabled() || mc.world != world || mc.player != player || player == null || world == null
                 || mc.interactionManager == null || mc.getCameraEntity() != player || mc.isPaused()
-                || mc.currentScreen != null || mc.getOverlay() != null || player.isSpectator() || !player.isAlive()
+                || player.isSpectator() || !player.isAlive()
                 || player.hasVehicle() || player.isGliding() || player.isSleeping() || !player.getAbilities().allowModifyWorld
-                || player.isUsingItem() || mc.options.useKey.isPressed() || mc.options.attackKey.isPressed()
-                || player.currentScreenHandler != player.playerScreenHandler || !player.playerScreenHandler.getCursorStack().isEmpty()
+                || player.isUsingItem() || (mc.currentScreen == null && mc.getOverlay() == null
+                    && (mc.options.useKey.isPressed() || mc.options.attackKey.isPressed()))
                 || mc.interactionManager.isBreakingBlock() || FakeAdmin.isLocalManager(mc.interactionManager)
                 || GhostHand.silentBusy(player) || fill().busy()) return false;
         var modules = YachiyoC.modules();
@@ -210,17 +276,22 @@ public final class SchematicPrinter extends Module {
             player = mc.player;
         }
         if (world == null || player == null) return;
+        pause = false;
         ticks++;
         markers.values().removeIf(marker -> marker.until <= ticks);
         try {
             settle();
+            // Movement can open a side face before an idle scan is due. Never shorten a placement cooldown.
+            if (ticks < idleUntil && !moving()) return;
+            idleUntil = 0;
+            Plan previous = continuation;
+            continuation = null;
             if (ticks < next || inventory.restoring() || !batch.canStart(delay.get().intValue(), batchSize.get().intValue())) {
-                holdAim(mc);
+                if (previous != null) holdAim(mc, previous, null);
                 return;
             }
-            continuation = null;
             if (!ready(mc)) release();
-            else print(mc);
+            else print(mc, previous);
         } catch (ReflectiveOperationException | LinkageError | RuntimeException error) {
             fail(error);
         }
@@ -232,7 +303,7 @@ public final class SchematicPrinter extends Module {
                 || mode == RotationMode.SILENT_MOVEMENT;
     }
 
-    private void print(MinecraftClient mc) {
+    private void print(MinecraftClient mc, Plan previous) {
         try {
             if (inventory.overridden(player.getInventory())) {
                 release();
@@ -250,15 +321,27 @@ public final class SchematicPrinter extends Module {
                 return;
             }
             var planner = planner();
+            var window = source() == Source.INVENTORY ? PrintInventory.refillWindow(player) : RefillWindow.READY;
+            if (supply != null && (switchOnPlace() || refillMode() == RefillMode.NONE)) release();
             boolean resuming = plan != null;
-            if (plan == null) {
-                plan = search(view, planner);
-                if (plan == null) {
+            boolean collectBatch = !split(mc) && batchSize.get() > 1;
+            if (plan == null && supply == null) {
+                plan = search(view, planner, collectBatch, window);
+                if (plan == null && supply == null) {
                     release();
-                    next = ticks + (scanOffset == 0 && batch.isEmpty() && !player.isSprinting() ? 4 : 1);
+                    if (moving()) {
+                        if (previous != null) holdAim(mc, previous, view);
+                    } else if (window == RefillWindow.READY && scanOffset == 0 && batch.isEmpty()) idleUntil = ticks + 4;
                     return;
                 }
                 expires = ticks + 50;
+            }
+            if (supply != null) {
+                if (!refill(mc, view, window)) return;
+                // Rebuild the target and any batch candidates against the updated slots. No second refill this tick.
+                plan = search(view, planner, collectBatch, RefillWindow.HOTBAR_ONLY);
+                if (plan == null) return;
+                resuming = false;
             }
             prepare(mc, view, planner, resuming);
         } catch (ReflectiveOperationException | LinkageError | RuntimeException error) {
@@ -273,21 +356,38 @@ public final class SchematicPrinter extends Module {
 
     private double reach() { return Math.min(range.get(), player.getBlockInteractionRange()); }
 
-    // Use one continuous aim when tuning the same block or adding another layer.
-    private void holdAim(MinecraftClient mc) {
-        if (continuation == null) return;
-        var t = continuation.target();
+    private boolean moving() {
+        return player.isSprinting() || player.getVelocity().horizontalLengthSquared() > 1.0e-5;
+    }
+
+    // Keep the look only while walking across the last block toward another projected block.
+    // The next click still needs a visible side and a fresh placement plan.
+    private boolean extendingPlatform(Plan previous, SchematicView view) throws ReflectiveOperationException {
+        var t = previous.target();
+        var direction = previous.face();
+        if (!player.isOnGround() || previous.sneak()
+                || !direction.getAxis().isHorizontal() || !simplePlacement(t)
+                || !player.getBlockPos().down().equals(t.pos())
+                || player.getVelocity().dotProduct(direction.getDoubleVector()) <= 0
+                || !PrintInventory.usable(stack(t), t.step().item())) return false;
+        var nextPos = t.pos().offset(direction);
+        if (view == null) view = projection();
+        return view != null && world.isAir(nextPos) && allowed(view, nextPos, t.projected())
+                && view.world().getBlockState(nextPos) == t.projected();
+    }
+
+    private void holdAim(MinecraftClient mc, Plan previous, SchematicView view) throws ReflectiveOperationException {
+        var t = previous.target();
         var state = world.getBlockState(t.pos());
         var mode = rotationMode();
         if (!ready(mc) || mode == RotationMode.NONE || mode == RotationMode.LEGACY_SILENT
-                || inventory.overridden(player.getInventory()) || !state.isOf(t.wanted().getBlock())
-                || !(adjust.get() && PrintStates.canAdjust(t.wanted(), state) || PrintStates.canBuildOn(t.wanted(), state))) {
-            continuation = null;
-            return;
-        }
-        if (mode == RotationMode.CLIENT_SILENT)
-            RotationManager.run(RotationSource.PRINTER, mode, continuation.yaw(), continuation.pitch(), () -> {});
-        else RotationManager.runAfterMovementAim(RotationSource.PRINTER, continuation.yaw(), continuation.pitch(), () -> {});
+                || inventory.overridden(player.getInventory()) || !state.isOf(t.wanted().getBlock())) return;
+        boolean sameBlock = adjust.get() && PrintStates.canAdjust(t.wanted(), state) || PrintStates.canBuildOn(t.wanted(), state);
+        if (!sameBlock && !(mode == RotationMode.CLIENT_SILENT && extendingPlatform(previous, view))) return;
+        boolean held = mode == RotationMode.CLIENT_SILENT
+                ? RotationManager.run(RotationSource.PRINTER, mode, previous.yaw(), previous.pitch(), () -> {})
+                : RotationManager.runAfterMovementAim(RotationSource.PRINTER, previous.yaw(), previous.pitch(), () -> {});
+        if (held) continuation = previous;
     }
 
     private PrintPlanner planner() {
@@ -314,11 +414,17 @@ public final class SchematicPrinter extends Module {
                 similar.get(), custom.get() ? replacements : null);
     }
 
-    private Plan search(SchematicView view, PrintPlanner planner) {
+    private boolean split(MinecraftClient mc) {
+        return mc.getServer() == null && splitBatch.get() && batchSize.get() > 1;
+    }
+
+    private Plan search(SchematicView view, PrintPlanner planner, boolean collectBatch, RefillWindow window) {
         var eye = player.getEyePos();
+        var handler = PrintInventory.inventoryHandler(player);
         double r = reach(), reachSq = r * r;
         retry.values().removeIf(time -> time <= ticks);
         List<Target> options = new ArrayList<>();
+        neededHotbarSlots = 0;
         for (var at : BlockPos.iterate(BlockPos.ofFloored(eye.subtract(r, r, r)), BlockPos.ofFloored(eye.add(r, r, r)))) {
             if (!view.includes(at) || retry.containsKey(at) || batch.reserved(at)) continue;
             var projected = view.world().getBlockState(at);
@@ -334,17 +440,28 @@ public final class SchematicPrinter extends Module {
             if (step.kind() == PrintStep.Kind.PLACE && !PrintPlanner.complete(view, world, at, projected, step.wanted()))
                 continue;
             int slot = step.item() == null ? -1 : PrintInventory.find(player.getInventory(), source(), step.item());
+            if (slot >= PlayerInventory.HOTBAR_SIZE && (window == RefillWindow.HOTBAR_ONLY
+                    || handler.getSlotIndex(player.getInventory(), slot).isEmpty())) continue;
             if (step.item() != null && slot < 0) {
                 mark(at, failColor.argb(), 10);
                 continue;
             }
             var target = new Target(at.toImmutable(), projected, step, before, slot, eye.squaredDistanceTo(at.toCenterPos()));
             if (!batch.isEmpty() && (slot != player.getInventory().getSelectedSlot() || !simplePlacement(target))) continue;
+            if (PlayerInventory.isValidHotbarIndex(slot)) neededHotbarSlots |= 1 << slot;
             options.add(target);
         }
+        // Use materials already on the hotbar until one of the nine reserved slots becomes available.
+        if (neededHotbarSlots == (1 << PlayerInventory.HOTBAR_SIZE) - 1 && refillMode() != RefillMode.NONE) {
+            options.removeIf(t -> t.slot() >= PlayerInventory.HOTBAR_SIZE);
+            window = RefillWindow.HOTBAR_ONLY;
+        }
         Comparator<Target> byDistance = Comparator.comparingDouble(Target::distance);
-        options.sort(order.get() == Order.NEAREST ? byDistance :
-                Comparator.comparingInt((Target t) -> t.pos().getY()).thenComparing(byDistance));
+        var priority = order.get() == Order.NEAREST ? byDistance :
+                Comparator.comparingInt((Target t) -> t.pos().getY()).thenComparing(byDistance);
+        if (window == RefillWindow.PAUSE)
+            priority = Comparator.comparing((Target t) -> t.slot() >= PlayerInventory.HOTBAR_SIZE).thenComparing(priority);
+        options.sort(priority);
         // Only count costly face probes. A whole floating layer can precede the first
         // usable support, and the order can change on every tick while sprinting.
         int index = scanOffset >= options.size() ? 0 : scanOffset;
@@ -369,12 +486,54 @@ public final class SchematicPrinter extends Module {
             }
             mark(t.pos(), failColor.argb(), 12);
         }
+        if (window != RefillWindow.HOTBAR_ONLY && !switchOnPlace() && refillMode() != RefillMode.NONE && batch.isEmpty())
+            supply = supplyTarget(view, planner, options, fallback);
         if (fallback != null) {
-            if (batchSize.get() > 1) candidates = options;
+            if (collectBatch) candidates = options;
             return fallback;
         }
         if (index < options.size()) scanOffset = index;
         return null;
+    }
+
+    // A platform side can become visible only after walking over its edge. Get the material
+    // ready while the player is still on the preceding block, without changing the placement ray.
+    private Target supplyTarget(SchematicView view, PrintPlanner planner, List<Target> options, Plan selected) {
+        Target t = selected == null ? null : selected.target();
+        if (t != null && t.slot() >= PlayerInventory.HOTBAR_SIZE) return t;
+        if (!refillMode().automatic() || options.isEmpty()) return null;
+        var velocity = player.getVelocity();
+        Direction ahead = Math.abs(velocity.x) > Math.abs(velocity.z)
+                ? (velocity.x > 0 ? Direction.EAST : Direction.WEST)
+                : (velocity.z > 0 ? Direction.SOUTH : Direction.NORTH);
+        var nextFloor = player.getBlockPos().down().offset(ahead);
+        boolean walking = player.isOnGround() && velocity.horizontalLengthSquared() > 1.0e-5;
+        if (t == null && walking) {
+            for (var candidate : options) {
+                if (candidate.pos().equals(nextFloor) && simplePlacement(candidate) && planner.hasSupport(candidate)) {
+                    t = candidate;
+                    break;
+                }
+            }
+        }
+        if (t == null || t.slot() < 0 || t.step().kind() != PrintStep.Kind.PLACE) return null;
+        if (t.slot() >= PlayerInventory.HOTBAR_SIZE) return t;
+        var inv = player.getInventory();
+        int remaining = inv.getStack(t.slot()).getCount();
+        if (remaining > PrintInventory.LOW_STACK || PrintInventory.reserve(inv, t.slot()) < 0) return null;
+        // Avoid swapping the last few blocks of a finished projection. On a bridge the
+        // next few cells can extend beyond the current interaction range.
+        int needed = 0;
+        for (var candidate : options) {
+            if (candidate.slot() == t.slot() && candidate.step().kind() == PrintStep.Kind.PLACE
+                    && ++needed > remaining) return t;
+        }
+        if (!walking || !nextFloor.equals(t.pos())) return null;
+        for (int i = 1; i <= remaining; i++) {
+            var at = nextFloor.offset(ahead, i);
+            if (!view.includes(at) || !world.isAir(at) || view.world().getBlockState(at) != t.projected()) return null;
+        }
+        return t;
     }
 
     private ItemStack stack(Target t) {
@@ -399,6 +558,39 @@ public final class SchematicPrinter extends Module {
                     || PrintPlanner.complete(view, world, t.pos(), t.projected(), t.wanted()));
     }
 
+    // Return true only when a fresh aim can start now and placement will wait until the next tick.
+    private boolean refill(MinecraftClient mc, SchematicView view, RefillWindow window) {
+        var t = supply;
+        if (!valid(view, t) || ticks >= expires) {
+            release();
+            return false;
+        }
+        var inv = player.getInventory();
+        var refill = refillMode();
+        boolean early = PlayerInventory.isValidHotbarIndex(t.slot());
+        int source = early ? PrintInventory.reserve(inv, t.slot()) : t.slot();
+        int destination = refillDestination(refill);
+        int index = PrintInventory.backpackIndex(PrintInventory.inventoryHandler(player), inv, source, destination);
+        if (early && (!refill.automatic() || index < 0)) {
+            release();
+            return true;
+        }
+        if (window == RefillWindow.PAUSE) {
+            if (index >= 0) {
+                inventory.watch(inv);
+                pause = true;
+            } else release();
+            return false;
+        }
+        boolean moved = inventory.refill(mc, source, destination, refill);
+        release();
+        if (!moved) retry.put(t.pos(), ticks + 20);
+        if (moved && refill.automatic() && rotationMode() == RotationMode.CLIENT_SILENT && rotationDelay.get() > 0
+                && !mc.options.sneakKey.isPressed() && !player.isInSneakingPose()) return true;
+        next = ticks + (refill.automatic() && moved ? 1 : 3);
+        return false;
+    }
+
     private void prepare(MinecraftClient mc, SchematicView view, PrintPlanner planner, boolean resuming) {
         Target t = plan.target();
         if (!valid(view, t) || ticks >= expires) {
@@ -407,13 +599,6 @@ public final class SchematicPrinter extends Module {
         }
         var inv = player.getInventory();
         if (t.slot() >= 0 && switchMode.get() == SwitchMode.NORMAL) {
-            if (!PlayerInventory.isValidHotbarIndex(t.slot())) {
-                boolean moved = PrintInventory.refill(mc, t.slot(), refillSlot.get().intValue() - 1);
-                release();
-                if (!moved) retry.put(t.pos(), ticks + 20);
-                next = ticks + 3;
-                return;
-            }
             if (inventory.select(inv, t.slot())) return; // Wait for vanilla slot sync.
         } else {
             inventory.watch(inv);
@@ -427,6 +612,24 @@ public final class SchematicPrinter extends Module {
                 return;
             }
         }
+        RotationMode turn = rotationMode();
+        if (t.slot() >= PlayerInventory.HOTBAR_SIZE && !crouch) {
+            int destination = switchOnPlace() ? refillDestination(refillMode()) : inv.getSelectedSlot();
+            if (PrintInventory.backpackIndex(PrintInventory.inventoryHandler(player), inv, t.slot(), destination) < 0) {
+                release();
+                return;
+            }
+            if (plan.sneak() || turn == RotationMode.NONE || RotationManager.isImmediateLegacy(turn, player)) {
+                if (PrintInventory.refillWindow(player) == RefillWindow.PAUSE) {
+                    pause = true;
+                    return;
+                }
+            } else {
+                // The swap runs after this input sample. Keep it neutral even when the
+                // previous aim missed because releasing sneak changed the eye height.
+                pause = true;
+            }
+        }
         if (plan.sneak() && !player.isSneaking()) {
             if (!sneak.get() || !player.isOnGround() || player.getAbilities().flying || player.isSwimming()) {
                 release();
@@ -436,7 +639,6 @@ public final class SchematicPrinter extends Module {
             return;
         }
         Plan request = plan;
-        RotationMode turn = rotationMode();
         SwitchMode hand = switchMode.get();
         Runnable place = () -> {
             if (plan == null || plan.target() != t) return;
@@ -450,7 +652,21 @@ public final class SchematicPrinter extends Module {
                 fail(error);
             }
         };
-        if (aimsOnMovement(turn)) {
+        if (turn == RotationMode.CLIENT_SILENT) {
+            RotationManager.InputAim aim = null;
+            if (player.isOnGround() && request.face().getAxis().isHorizontal()
+                    && t.pos().getY() < player.getY() && simplePlacement(t) && !request.sneak() && request.correction() == null) {
+                aim = (keys, viewYaw) -> {
+                    if (plan == null || plan.target() != t) return null;
+                    plan = planner.movingAim(request, keys, viewYaw);
+                    return new float[]{plan.yaw(), plan.pitch()};
+                };
+            }
+            // Direction correction needs its own turn before movement, so keep the original callback for it.
+            if (rotationDelay.get() == 0 && request.correction() == null)
+                RotationManager.runOnMovement(RotationSource.PRINTER, request.yaw(), request.pitch(), aim, place);
+            else RotationManager.run(RotationSource.PRINTER, turn, request.yaw(), request.pitch(), aim, place);
+        } else if (aimsOnMovement(turn)) {
             // Reserve only a real placement, so an idle printer never blocks a lower priority turn.
             RotationManager.runAfterMovementAim(RotationSource.PRINTER, () -> {
                 if (plan != request || !ready(mc) || rotationMode() != turn) return null;
@@ -471,7 +687,8 @@ public final class SchematicPrinter extends Module {
         Target t = plan.target();
         float yaw = turn == RotationMode.NONE ? player.getYaw() : plan.yaw();
         float pitch = turn == RotationMode.NONE ? player.getPitch() : plan.pitch();
-        if (!valid(view, t) || !ServerMovementState.hasSnapshot(player)
+        if (!valid(view, t) || (t.slot() >= PlayerInventory.HOTBAR_SIZE && refillMode() != RefillMode.NONE && !switchOnPlace())
+                || !ServerMovementState.hasSnapshot(player)
                 || ServerMovementState.rotationDiffers(yaw, pitch)) {
             release();
             return;
@@ -482,7 +699,8 @@ public final class SchematicPrinter extends Module {
                 var hit = planner().check(plan, stack(t));
                 if (hit == null) return;
                 if (t.slot() >= 0 && switchMode.get() == SwitchMode.SILENT) {
-                    inventory.withSilentHand(mc, t.slot(), () -> placeBatch(mc, view, hit));
+                    if (t.slot() >= PlayerInventory.HOTBAR_SIZE && switchOnPlace() && !switchNow(mc, t)) return;
+                    inventory.withHand(mc, plan.target().slot(), hotbarSilent.get(), () -> placeBatch(mc, view, hit));
                 } else if (t.slot() < 0 || player.getInventory().getSelectedSlot() == t.slot()) {
                     placeBatch(mc, view, hit);
                 }
@@ -490,7 +708,7 @@ public final class SchematicPrinter extends Module {
         } finally {
             if (batch.placed() == 0) release();
             else {
-                next = ticks + delay.get().intValue();
+                next = batch.nextTick(ticks, delay.get().intValue(), batchSize.get().intValue(), split(mc));
                 continuation = batch.placed() == 1 && plan.correction() == null ? plan : null;
                 plan = null;
                 candidates = List.of();
@@ -499,9 +717,23 @@ public final class SchematicPrinter extends Module {
         }
     }
 
+    private boolean switchNow(MinecraftClient mc, Target t) {
+        var mode = refillMode();
+        int destination = refillDestination(mode);
+        if (!inventory.refill(mc, t.slot(), destination, mode)) {
+            retry.put(t.pos(), ticks + 20);
+            return false;
+        }
+        // The slot belongs to the whole stack. Keep subsequent batch clicks and the bridge aim on that stack.
+        plan = new Plan(t.inSlot(destination), plan.support(), plan.face(), plan.yaw(), plan.pitch(), plan.sneak(), plan.correction());
+        if (!candidates.isEmpty()) candidates = candidates.stream()
+                .map(c -> c.slot() == t.slot() ? c.inSlot(destination) : c).toList();
+        return true;
+    }
+
     private void placeBatch(MinecraftClient mc, SchematicView view, BlockHitResult hit) {
         int slot = player.getInventory().getSelectedSlot();
-        int limit = batchSize.get().intValue();
+        int limit = split(mc) ? 1 : batchSize.get().intValue();
         if (!interact(mc, plan, hit) || limit <= 1 || plan.correction() != null || candidates.isEmpty()) return;
 
         // Keep the synchronized orientation and the same hand for the entire batch. Check
@@ -545,10 +777,7 @@ public final class SchematicPrinter extends Module {
         int previous = updates.getSequence();
         var result = t.bucket() ? mc.interactionManager.interactItem(player, Hand.MAIN_HAND)
                 : mc.interactionManager.interactBlock(player, Hand.MAIN_HAND, hit);
-        if (result.isAccepted()) {
-            if (t.slot() >= 0) PrintInventory.recordUse(player.getInventory(), t.step().item());
-            if (swing.get()) player.swingHand(Hand.MAIN_HAND);
-        }
+        if (result.isAccepted() && swing.get()) player.swingHand(Hand.MAIN_HAND);
         int sequence = updates.getSequence();
         Debug.log("printer", "Click %s on %s/%s yaw=%.2f pitch=%.2f sequence=%d accepted=%s",
                 t.pos(), hit.getBlockPos(), hit.getSide(), player.getYaw(), player.getPitch(), sequence, result.isAccepted());

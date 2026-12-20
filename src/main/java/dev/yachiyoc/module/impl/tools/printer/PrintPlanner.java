@@ -2,6 +2,7 @@ package dev.yachiyoc.module.impl.tools.printer;
 
 import dev.yachiyoc.mixin.BlockItemAccessor;
 import dev.yachiyoc.module.impl.tools.SchematicView;
+import dev.yachiyoc.rotation.ClientSilentRotation;
 import dev.yachiyoc.rotation.RotationManager;
 import net.minecraft.block.*;
 import net.minecraft.block.enums.BedPart;
@@ -21,6 +22,7 @@ import net.minecraft.registry.tag.ItemTags;
 import net.minecraft.state.property.Properties;
 import net.minecraft.util.ActionResult;
 import net.minecraft.util.Hand;
+import net.minecraft.util.PlayerInput;
 import net.minecraft.util.hit.BlockHitResult;
 import net.minecraft.util.hit.HitResult;
 import net.minecraft.util.math.*;
@@ -40,6 +42,7 @@ final class PrintPlanner {
         boolean adjust() { return step.kind() == PrintStep.Kind.ADJUST; }
         boolean bucket() { return step.kind() == PrintStep.Kind.BUCKET; }
         BlockState wanted() { return step.wanted(); }
+        Target inSlot(int destination) { return new Target(pos, projected, step, before, destination, distance); }
     }
     record Facing(float yaw, float pitch) {}
     record Plan(Target target, BlockPos support, Direction face, float yaw, float pitch, boolean sneak, Facing correction) {}
@@ -228,6 +231,26 @@ final class PrintPlanner {
     private boolean validHit(BlockHitResult hit) {
         return hit.getType() == HitResult.Type.BLOCK && !hit.isInsideBlock() && !hit.isAgainstWorldBorder()
                 && world.getWorldBorder().contains(hit.getBlockPos()) && player.canInteractWithBlockAt(hit.getBlockPos(), 0);
+    }
+
+    // At a platform edge the side may only just be visible. Aim at the same point
+    // from the expected post-travel eye. check() still raycasts from the real eye.
+    Plan movingAim(Plan plan, PlayerInput keys, float viewYaw) {
+        var hit = ray(plan.yaw, plan.pitch);
+        if (!validHit(hit) || !plan.support.equals(hit.getBlockPos()) || plan.face != hit.getSide()) return plan;
+        var velocity = player.getVelocity();
+        var base = eye.add(velocity.x, 0, velocity.z);
+        float speed = ClientSilentRotation.inputSpeed(player, keys);
+        float yaw = plan.yaw;
+        float pitch = plan.pitch;
+        for (int i = 0; i < 2; i++) {
+            var predicted = base.add(ClientSilentRotation.inputAcceleration(player, keys, viewYaw, yaw, speed));
+            var delta = hit.getPos().subtract(predicted);
+            var angles = RotationManager.anglesTo(delta.x, delta.y, delta.z);
+            yaw = angles[0];
+            pitch = angles[1];
+        }
+        return new Plan(plan.target, plan.support, plan.face, yaw, pitch, plan.sneak, plan.correction);
     }
 
     // Reconstruct the hit from the actual view. Movement, the new crouching eye height and

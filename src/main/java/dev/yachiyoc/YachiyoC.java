@@ -9,6 +9,7 @@ import dev.yachiyoc.rotation.RotationSource;
 import dev.yachiyoc.module.Module;
 import dev.yachiyoc.module.ModuleRegistry;
 import dev.yachiyoc.module.TriggerMode;
+import dev.yachiyoc.module.impl.tools.printer.SchematicPrinter;
 import dev.yachiyoc.module.setting.BoolSetting;
 import dev.yachiyoc.module.setting.EnumSetting;
 import dev.yachiyoc.module.setting.Setting;
@@ -120,7 +121,7 @@ public final class YachiyoC implements ClientModInitializer {
         if (client.currentScreen == null) {
             pollModuleKeys(client);
         } else {
-            releaseHeldModules();
+            releaseHeldModules(client);
         }
     }
 
@@ -140,14 +141,7 @@ public final class YachiyoC implements ClientModInitializer {
                     setFromKey(module, !module.enabled());
                 }
             } else if (!down && wasDown) {
-                if (module.trigger.get() == TriggerMode.HOLD) {
-                    setFromKey(module, false);
-                } else if (module.trigger.get() == TriggerMode.HOLD_TOGGLE) {
-                    Boolean baseline = HOLD_BASELINE.remove(module.id());
-                    if (baseline != null) {
-                        setFromKey(module, baseline);
-                    }
-                }
+                releaseModuleKey(module, true);
             }
             KEY_STATE.put(module.id(), down);
             pollSettingKeys(client, module);
@@ -250,19 +244,28 @@ public final class YachiyoC implements ClientModInitializer {
         }
     }
 
-    private static void releaseHeldModules() {
+    private static void releaseModuleKey(Module module, boolean feedback) {
+        Boolean target = switch (module.trigger.get()) {
+            case HOLD -> false;
+            case HOLD_TOGGLE -> HOLD_BASELINE.remove(module.id());
+            case TOGGLE -> null;
+        };
+        if (target == null) return;
+        if (feedback) setFromKey(module, target);
+        else module.setEnabled(target);
+    }
+
+    private static void releaseHeldModules(MinecraftClient client) {
         for (Module module : modules.all()) {
-            if (KEY_STATE.getOrDefault(module.id(), false)) {
-                if (module.trigger.get() == TriggerMode.HOLD) {
-                    module.setEnabled(false);
-                } else if (module.trigger.get() == TriggerMode.HOLD_TOGGLE) {
-                    Boolean baseline = HOLD_BASELINE.remove(module.id());
-                    if (baseline != null) {
-                        module.setEnabled(baseline);
-                    }
-                }
-                KEY_STATE.put(module.id(), false);
+            if (!KEY_STATE.getOrDefault(module.id(), false)) continue;
+            // Only track an existing printer press. Typing a new key in chat must not start it.
+            boolean printer = module instanceof SchematicPrinter;
+            if (printer) {
+                int key = module.bind.get();
+                if (key > 0 && InputUtil.isKeyPressed(client.getWindow(), key)) continue;
             }
+            releaseModuleKey(module, printer);
+            KEY_STATE.put(module.id(), false);
         }
     }
 

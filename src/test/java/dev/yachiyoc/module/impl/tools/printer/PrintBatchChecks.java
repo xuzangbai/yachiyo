@@ -75,5 +75,32 @@ final class PrintBatchChecks {
         assert !batch.reserved(a.pos()) && batch.reserved(b.pos()) && batch.reserved(c.pos());
         batch.acknowledge(7);
         assert batch.poll(104).target() == b && batch.poll(104).target() == c && batch.isEmpty();
+
+        // Split batches aim once per tick. Receiving an ack between two clicks
+        // must not reset the counter or insert the full delay mid-batch.
+        batch.begin();
+        batch.sent(a, 8, 110, false, true);
+        assert batch.nextTick(110, 5, 3, true) == 111 && batch.canStart(5, 3);
+        batch.acknowledge(8);
+        assert batch.poll(111).target() == a && batch.isEmpty();
+        batch.begin();
+        batch.sent(b, 9, 111, false, true);
+        assert batch.nextTick(111, 5, 3, true) == 112 && batch.canStart(5, 3);
+        batch.begin();
+        batch.sent(c, 10, 112, false, true);
+        assert batch.nextTick(112, 5, 3, true) == 117 && !batch.canStart(5, 3);
+        batch.clear();
+        batch.sent(a, 11, 120, false, true);
+        assert batch.nextTick(120, 5, 3, false) == 125 && !batch.canStart(5, 3);
+        batch.clear();
+        batch.sent(a, 12, 130, false, true);
+        assert batch.nextTick(130, 5, 2, true) == 131;
+        batch.sent(b, 13, 132, false, true);
+        assert batch.nextTick(132, 5, 2, true) == 137;
+        batch.sent(chest, 14, 137, true, false);
+        assert batch.nextTick(137, 5, 6, true) == 142 && !batch.canStart(0, 6);
+        batch.clear();
+        batch.sent(a, 15, 143, false, true);
+        assert batch.nextTick(143, 5, 1, true) == 148;
     }
 }
