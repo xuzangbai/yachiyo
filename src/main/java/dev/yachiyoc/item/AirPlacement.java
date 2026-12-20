@@ -59,17 +59,30 @@ public final class AirPlacement {
     /** Returns a validated click on the air cell itself, or null. Does not reserve the cell. */
     public static BlockHitResult findHit(MinecraftClient mc, BlockPos pos, Hand hand) {
         if (pos == null || mc.player == null || mc.world == null || mc.interactionManager == null
-                || mc.interactionManager.isBreakingBlock() || pending.containsKey(pos)) return null;
+                || mc.interactionManager.isBreakingBlock()) return null;
         return check(mc.player, pos, hand);
     }
 
     static BlockHitResult check(PlayerEntity player, BlockPos pos, Hand hand) {
-        var world = player.getEntityWorld();
         var stack = player.getStackInHand(hand);
-        if (!player.isAlive() || player.isSpectator() || player.isUsingItem() || player.isSleeping()
-                || !player.getAbilities().allowModifyWorld || stack.isEmpty()
-                || !(stack.getItem() instanceof BlockItem item) || !stack.isItemEnabled(world.getEnabledFeatures())
-                || player.getItemCooldownManager().isCoolingDown(stack)
+        if (stack.isEmpty() || !(stack.getItem() instanceof BlockItem item)
+                || !stack.isItemEnabled(player.getEntityWorld().getEnabledFeatures())
+                || player.getItemCooldownManager().isCoolingDown(stack)) return null;
+        var hit = previewHit(player, pos);
+        if (hit == null) return null;
+        var input = new ItemPlacementContext(player, hand, stack, hit);
+        if (!input.canPlace()) return null;
+        var context = item.getPlacementContext(input);
+        if (context == null || !pos.equals(context.getBlockPos())
+                || ((BlockItemAccessor) item).yachiyoc$placementState(context) == null) return null;
+        return hit;
+    }
+
+    /** Visible air face for planning before selecting a stack. place() still validates the actual hand. */
+    public static BlockHitResult previewHit(PlayerEntity player, BlockPos pos) {
+        var world = player.getEntityWorld();
+        if (pos == null || pending.containsKey(pos) || !player.isAlive() || player.isSpectator()
+                || player.isUsingItem() || player.isSleeping() || !player.getAbilities().allowModifyWorld
                 || !world.isInBuildLimit(pos) || !world.getWorldBorder().contains(pos)
                 || !player.canInteractWithBlockAt(pos, 0)
                 || !world.getChunkManager().isChunkLoaded(pos.getX() >> 4, pos.getZ() >> 4)
@@ -80,11 +93,6 @@ public final class AirPlacement {
         var hit = Box.raycast(UNIT, eye, pos.toCenterPos(), pos.toImmutable());
         if (hit == null || world.raycast(new RaycastContext(eye, hit.getPos(), RaycastContext.ShapeType.OUTLINE,
                 RaycastContext.FluidHandling.NONE, player)).getType() != HitResult.Type.MISS) return null;
-        var input = new ItemPlacementContext(player, hand, stack, hit);
-        if (!input.canPlace()) return null;
-        var context = item.getPlacementContext(input);
-        if (context == null || !pos.equals(context.getBlockPos())
-                || ((BlockItemAccessor) item).yachiyoc$placementState(context) == null) return null;
         return hit;
     }
 

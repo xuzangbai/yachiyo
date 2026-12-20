@@ -3,6 +3,7 @@ package dev.yachiyoc.module.impl.tools.printer;
 import com.google.gson.JsonElement;
 import dev.yachiyoc.YachiyoC;
 import dev.yachiyoc.combat.GhostHand;
+import dev.yachiyoc.item.AirPlacement;
 import dev.yachiyoc.mixin.ClientWorldAccessor;
 import dev.yachiyoc.module.Module;
 import dev.yachiyoc.module.ModuleCategory;
@@ -38,6 +39,7 @@ import net.minecraft.entity.player.PlayerInventory;
 import net.minecraft.item.ItemStack;
 import net.minecraft.registry.Registries;
 import net.minecraft.text.Text;
+import net.minecraft.util.ActionResult;
 import net.minecraft.util.Hand;
 import net.minecraft.util.PlayerInput;
 import net.minecraft.util.hit.BlockHitResult;
@@ -62,6 +64,7 @@ public final class SchematicPrinter extends Module {
     private final BoolSetting layers = add(new BoolSetting(ID, "layers", true));
     private final RegistryListSetting filter = add(new RegistryListSetting(ID, "filter", RegistryKind.BLOCK, List.of()));
     private final BoolSetting sneak = add(new BoolSetting(ID, "sneak", true));
+    private final BoolSetting airPlace = add(new BoolSetting(ID, "air_place", false));
     private final BoolSetting adjust = add(new BoolSetting(ID, "adjust", true));
     private final BoolSetting correctFacing = add(new BoolSetting(ID, "correct_facing", true));
     private final BoolSetting liquids = add(new BoolSetting(ID, "liquids", true));
@@ -106,7 +109,7 @@ public final class SchematicPrinter extends Module {
     public SchematicPrinter() {
         super(ID, ModuleCategory.TOOLS);
         instance = this;
-        group("printer_place", rotation, rotationDelay, correctFacing, sneak, adjust, liquids, swing);
+        group("printer_place", rotation, rotationDelay, correctFacing, sneak, airPlace, adjust, liquids, swing);
         rotationDelay.visibleWhen(() -> rotationMode() == RotationMode.CLIENT_SILENT);
         correctFacing.visibleWhen(() -> rotationMode() != RotationMode.NONE);
         group("printer_items", switchMode, hotbarSilent, swapInventory, autoRefill, refillToHand, refillFreeSlot, legacySwitch, refillSlot, restore,
@@ -348,7 +351,7 @@ public final class SchematicPrinter extends Module {
     }
 
     // Keep the look only while walking across the last block toward another projected block.
-    // The next click still needs a visible side and a fresh placement plan.
+    // The next click still needs a fresh placement plan.
     private boolean extendingPlatform(Plan previous, SchematicView view) throws ReflectiveOperationException {
         var t = previous.target();
         var direction = previous.face();
@@ -380,7 +383,7 @@ public final class SchematicPrinter extends Module {
     private PrintPlanner planner() {
         return new PrintPlanner(player, reach(), sneak.get() && player.isOnGround()
                 && !player.getAbilities().flying && !player.isSwimming(), rotationMode() == RotationMode.NONE,
-                correctFacing.get(), batch::reserved);
+                correctFacing.get(), airPlace.get(), batch::reserved);
     }
 
     private boolean simplePlacement(Target t) {
@@ -459,7 +462,7 @@ public final class SchematicPrinter extends Module {
             var t = options.get(index++);
             var stack = stack(t);
             if (player.getItemCooldownManager().isCoolingDown(stack)) continue;
-            if (planner.hasSupport(t)) {
+            if (planner.canProbe(t)) {
                 probes++;
                 var result = planner.find(t, stack);
                 if (result != null) {
@@ -497,7 +500,7 @@ public final class SchematicPrinter extends Module {
         boolean walking = player.isOnGround() && velocity.horizontalLengthSquared() > 1.0e-5;
         if (t == null && walking) {
             for (var candidate : options) {
-                if (candidate.pos().equals(nextFloor) && simplePlacement(candidate) && planner.hasSupport(candidate)) {
+                if (candidate.pos().equals(nextFloor) && simplePlacement(candidate) && planner.canProbe(candidate)) {
                     t = candidate;
                     break;
                 }
@@ -725,7 +728,8 @@ public final class SchematicPrinter extends Module {
 
         // Keep the synchronized orientation and the same hand for the entire batch. Check
         // each new ray against the world as predicted after the preceding placement.
-        var fixed = new PrintPlanner(player, reach(), false, true, false, pos -> batch.awaitingEarlierBatch(pos, ticks));
+        var fixed = new PrintPlanner(player, reach(), false, true, false, airPlace.get(),
+                pos -> batch.awaitingEarlierBatch(pos, ticks));
         int probes = 0;
         for (int i = 0; i < candidates.size() && batch.placed() < limit && probes < PROBE_LIMIT; i++) {
             var target = candidates.get(i);
@@ -734,7 +738,7 @@ public final class SchematicPrinter extends Module {
                     || ServerMovementState.rotationDiffers(player.getYaw(), player.getPitch())) break;
             var held = player.getMainHandStack();
             if (!PrintInventory.usable(held, target.step().item())) break;
-            if (!valid(view, target, held) || !fixed.hasSupport(target)) continue;
+            if (!valid(view, target, held) || !fixed.canProbe(target)) continue;
             probes++;
             var extra = fixed.find(target, held);
             if (extra == null) continue;
@@ -762,8 +766,11 @@ public final class SchematicPrinter extends Module {
                 return false;
         }
         int previous = updates.getSequence();
-        var result = t.bucket() ? mc.interactionManager.interactItem(player, Hand.MAIN_HAND)
-                : mc.interactionManager.interactBlock(player, Hand.MAIN_HAND, hit);
+        // The printer owns swinging and tracks the same vanilla sequence for the whole batch.
+        ActionResult result;
+        if (request.airPlacement()) result = AirPlacement.place(mc, t.pos(), Hand.MAIN_HAND, false).action();
+        else if (t.bucket()) result = mc.interactionManager.interactItem(player, Hand.MAIN_HAND);
+        else result = mc.interactionManager.interactBlock(player, Hand.MAIN_HAND, hit);
         if (result.isAccepted() && swing.get()) player.swingHand(Hand.MAIN_HAND);
         int sequence = updates.getSequence();
         Debug.log("printer", "Click %s on %s/%s yaw=%.2f pitch=%.2f sequence=%d accepted=%s",

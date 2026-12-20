@@ -1,5 +1,6 @@
 package dev.yachiyoc.module.impl.tools.printer;
 
+import dev.yachiyoc.item.AirPlacement;
 import dev.yachiyoc.mixin.BlockItemAccessor;
 import dev.yachiyoc.module.impl.tools.SchematicView;
 import dev.yachiyoc.rotation.ClientSilentRotation;
@@ -36,16 +37,20 @@ import java.util.Arrays;
 import java.util.function.BiFunction;
 import java.util.function.Predicate;
 
-/** Search real, visible faces. A placement is usable only when the item predicts the requested state. */
+/** Prefer real faces. A placement is usable only when the item predicts the requested state. */
 final class PrintPlanner {
     record Target(BlockPos pos, BlockState projected, PrintStep step, BlockState before, int slot, double distance) {
         boolean adjust() { return step.kind() == PrintStep.Kind.ADJUST; }
         boolean bucket() { return step.kind() == PrintStep.Kind.BUCKET; }
+        boolean airCandidate() { return step.kind() == PrintStep.Kind.PLACE && before.isAir(); }
         BlockState wanted() { return step.wanted(); }
         Target inSlot(int destination) { return new Target(pos, projected, step, before, destination, distance); }
     }
     record Facing(float yaw, float pitch) {}
-    record Plan(Target target, BlockPos support, Direction face, float yaw, float pitch, boolean sneak, Facing correction) {}
+    record Plan(Target target, BlockPos support, Direction face, float yaw, float pitch, boolean sneak, Facing correction) {
+        // Only an air placement clicks the empty cell itself instead of a neighboring face.
+        boolean airPlacement() { return target.airCandidate() && target.pos.equals(support); }
+    }
 
     private static final Direction[] FACES = { Direction.UP, Direction.NORTH, Direction.SOUTH,
             Direction.WEST, Direction.EAST, Direction.DOWN };
@@ -64,10 +69,11 @@ final class PrintPlanner {
     private final boolean autoSneak;
     private final boolean noRotation;
     private final boolean correctFacing;
+    private final boolean airPlace;
     private final Predicate<BlockPos> awaitingConfirmation;
 
     PrintPlanner(ClientPlayerEntity player, double reach, boolean autoSneak, boolean noRotation, boolean correctFacing,
-                 Predicate<BlockPos> awaitingConfirmation) {
+                 boolean airPlace, Predicate<BlockPos> awaitingConfirmation) {
         this.player = player;
         this.world = player.getEntityWorld();
         this.eye = player.getEyePos();
@@ -75,6 +81,7 @@ final class PrintPlanner {
         this.autoSneak = autoSneak;
         this.noRotation = noRotation;
         this.correctFacing = correctFacing && !noRotation;
+        this.airPlace = airPlace;
         this.awaitingConfirmation = awaitingConfirmation;
     }
 
@@ -111,8 +118,8 @@ final class PrintPlanner {
     }
 
     // Cheap scan filter. Non-air targets may be clickable themselves.
-    boolean hasSupport(Target t) {
-        if (!t.before.isAir() || t.bucket() && noRotation) return true;
+    boolean canProbe(Target t) {
+        if (!t.before.isAir() || t.bucket() && noRotation || airPlace && t.airCandidate()) return true;
         var neighbor = new BlockPos.Mutable();
         for (Direction face : FACES)
             if (canSupport(neighbor.set(t.pos, face.getOpposite()))) return true;
@@ -145,7 +152,18 @@ final class PrintPlanner {
             if (cost(plan, sneaking) == 0) return plan;
             if (cost(plan, sneaking) < cost(best, sneaking)) best = plan;
         }
-        return best;
+        if (best != null || !airPlace || !t.airCandidate()) return best;
+        var hit = airHit(t);
+        if (hit == null) return null;
+        var delta = hit.getPos().subtract(eye);
+        var angles = RotationManager.anglesTo(delta.x, delta.y, delta.z);
+        return test(t, stack, hit, angles[0], angles[1]);
+    }
+
+    private BlockHitResult airHit(Target t) {
+        if (!airPlace) return null;
+        var hit = AirPlacement.previewHit(player, t.pos);
+        return hit != null && eye.squaredDistanceTo(hit.getPos()) <= reach * reach ? hit : null;
     }
 
     private Plan probe(Target t, ItemStack stack, BlockPos pos, Direction required) {
@@ -229,14 +247,14 @@ final class PrintPlanner {
     }
 
     private boolean validHit(BlockHitResult hit) {
-        return hit.getType() == HitResult.Type.BLOCK && !hit.isInsideBlock() && !hit.isAgainstWorldBorder()
+        return hit != null && hit.getType() == HitResult.Type.BLOCK && !hit.isInsideBlock() && !hit.isAgainstWorldBorder()
                 && world.getWorldBorder().contains(hit.getBlockPos()) && player.canInteractWithBlockAt(hit.getBlockPos(), 0);
     }
 
     // At a platform edge the side may only just be visible. Aim at the same point
     // from the expected post-travel eye. check() still raycasts from the real eye.
     Plan movingAim(Plan plan, PlayerInput keys, float viewYaw) {
-        var hit = ray(plan.yaw, plan.pitch);
+        var hit = plan.airPlacement() ? airHit(plan.target) : ray(plan.yaw, plan.pitch);
         if (!validHit(hit) || !plan.support.equals(hit.getBlockPos()) || plan.face != hit.getSide()) return plan;
         var velocity = player.getVelocity();
         var base = eye.add(velocity.x, 0, velocity.z);
@@ -256,7 +274,8 @@ final class PrintPlanner {
     // Reconstruct the hit from the actual view. Movement, the new crouching eye height and
     // neighbor changes can all invalidate an apparently good plan between two client ticks.
     BlockHitResult check(Plan plan, ItemStack stack) {
-        var hit = noRotation && !plan.target.bucket() ? ray(plan.yaw, plan.pitch) : ray(player.getYaw(), player.getPitch());
+        var hit = plan.airPlacement() ? airHit(plan.target)
+                : noRotation && !plan.target.bucket() ? ray(plan.yaw, plan.pitch) : ray(player.getYaw(), player.getPitch());
         if (!validHit(hit) || !plan.support.equals(hit.getBlockPos()) || plan.face != hit.getSide()
                 || player.isSneaking() != player.getLastPlayerInput().sneak()
                 || plan.sneak && !player.shouldCancelInteraction()) return null;

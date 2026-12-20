@@ -68,6 +68,8 @@ public final class AirPlacementTest {
         assert AirPlacement.alongRay(player, new EntityHitResult(player), 3) == null;
         assert AirPlacement.alongRay(player, null, 3) == null;
         assert AirPlacement.alongRay(player, miss, -1) == null;
+        var preview = AirPlacement.previewHit(player, target);
+        assert preview != null && preview.getBlockPos().equals(target) : "Plan before switching to the building stack";
         assert AirPlacement.check(player, target, Hand.MAIN_HAND) == null;
         player.setStackInHand(Hand.MAIN_HAND, Items.STONE.getDefaultStack());
         player.setStackInHand(Hand.OFF_HAND, Items.TORCH.getDefaultStack());
@@ -86,6 +88,8 @@ public final class AirPlacementTest {
         assert AirPlacement.check(player, target, Hand.MAIN_HAND) == null;
         player.getAbilities().allowModifyWorld = true;
         world.setBlockState(target.north(), Blocks.STONE.getDefaultState());
+        assert AirPlacement.previewHit(player, target) == null;
+        assert AirPlacement.previewHit(player, target.north()) == null;
         assert AirPlacement.check(player, target, Hand.MAIN_HAND) == null : "No placement through a wall";
         assert AirPlacement.check(player, target.north(), Hand.MAIN_HAND) == null : "Occupied cell";
     }

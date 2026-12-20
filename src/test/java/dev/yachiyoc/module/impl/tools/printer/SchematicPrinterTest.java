@@ -20,6 +20,7 @@ import net.minecraft.component.type.ContainerComponent;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
 import net.minecraft.state.property.Properties;
+import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Box;
 import net.minecraft.util.math.Direction;
 
@@ -71,6 +72,9 @@ public final class SchematicPrinterTest {
         var count = (DoubleSetting) settings.get("multiply");
         var rotationDelay = (DoubleSetting) settings.get("rotation_delay");
         var split = (BoolSetting) settings.get("split_batch");
+        var airPlace = (BoolSetting) settings.get("air_place");
+        assert airPlace.isVisible() && !airPlace.get();
+        airPlace.set(true);
         assert rotationDelay.get() == 1 && rotationDelay.min() == 0 && rotationDelay.max() == 1;
         assert split.get() && !split.isVisible();
         assert delay.get() == 5 && delay.min() == 0 && delay.max() == 20;
@@ -151,6 +155,7 @@ public final class SchematicPrinterTest {
         assert SchematicPrinter.linking() && !modules.byId("auto_fill").enabled();
         var data = new ConfigData();
         modules.save(data);
+        airPlace.reset();
         silentHotbar.reset();
         free.reset();
         legacySwitch.reset();
@@ -162,6 +167,7 @@ public final class SchematicPrinterTest {
         rotationDelay.reset();
         split.reset();
         modules.load(data);
+        assert airPlace.get();
         assert legacySwitch.get();
         assert !silentHotbar.get();
         assert !free.get();
@@ -169,6 +175,8 @@ public final class SchematicPrinterTest {
         assert rotationDelay.get() == 0 && !split.get() && !refill.get() && !direct.get();
         assert link.get() && !modules.byId("auto_fill").enabled();
         var values = data.moduleSettings.get(printer.id());
+        values.remove("air_place");
+        airPlace.reset();
         values.remove("switch_mode");
         values.remove("hotbar_silent");
         silentHotbar.reset();
@@ -185,6 +193,7 @@ public final class SchematicPrinterTest {
         values.put("rotation", new JsonPrimitive("SMOOTH"));
         modules.load(data);
         assert rotation.get() == RotationChoice.FOLLOW && !backpack.get();
+        assert !airPlace.get();
         assert silentHotbar.get() && silentHotbar.isVisible();
         assert !legacySwitch.get() && !legacySwitch.isVisible();
         assert free.get() && !free.isVisible();
@@ -214,7 +223,14 @@ public final class SchematicPrinterTest {
         assert PrintStep.choose(lava, air, false, true).item() == Items.LAVA_BUCKET;
         var base = PrintStep.choose(wet, air, true, true);
         assert base.wanted() == slab && base.confirmed(air, slab);
+        var pos = BlockPos.ORIGIN;
+        var build = new PrintPlanner.Target(pos, wet, base, air, 9, 1);
+        assert new PrintPlanner.Plan(build.inSlot(1), pos, Direction.UP, 0, 90, false, null).airPlacement();
+        assert !new PrintPlanner.Plan(build, pos.down(), Direction.UP, 0, 90, false, null).airPlacement();
+        var source = PrintStep.choose(water, air, true, true);
+        assert !new PrintPlanner.Target(pos, water, source, air, 0, 1).airCandidate();
         var pour = PrintStep.choose(wet, slab, true, true);
+        assert !new PrintPlanner.Target(pos, wet, pour, slab, 0, 1).airCandidate();
         assert pour.item() == Items.WATER_BUCKET && pour.confirmed(slab, wet);
         assert !pour.confirmed(slab, water) && !pour.confirmed(slab, slab);
         var plant = Blocks.POTTED_DANDELION.getDefaultState();
