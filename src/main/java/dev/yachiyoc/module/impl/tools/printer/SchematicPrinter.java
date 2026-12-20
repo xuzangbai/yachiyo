@@ -194,19 +194,6 @@ public final class SchematicPrinter extends Module {
         return instance == null || !instance.enabled() ? null : SchematicView.current(instance.layers.get());
     }
 
-    public static boolean keepWorldTicking(MinecraftClient mc) {
-        if (instance == null || !instance.enabled() || mc.world == null || mc.player == null
-                || mc.getCameraEntity() != mc.player || !mc.player.isAlive() || mc.player.isSpectator()
-                || !mc.player.getAbilities().allowModifyWorld) return false;
-        try {
-            // A paused integrated server cannot process placements. Only override menu pauses
-            // while there is an enabled, visible projection in this world.
-            return projection() != null;
-        } catch (ReflectiveOperationException | LinkageError | RuntimeException error) {
-            return false;
-        }
-    }
-
     public static PlayerInput printerInput(Input input) {
         var keys = input.playerInput;
         var printer = instance;

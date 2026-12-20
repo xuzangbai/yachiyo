@@ -1,6 +1,5 @@
 package dev.yachiyoc.mixin;
 
-import com.llamalad7.mixinextras.injector.ModifyExpressionValue;
 import com.llamalad7.mixinextras.injector.v2.WrapWithCondition;
 import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
@@ -10,7 +9,6 @@ import dev.yachiyoc.module.impl.combat.PacketMine;
 import dev.yachiyoc.module.impl.player.AirPlace;
 import dev.yachiyoc.module.impl.render.HandView;
 import dev.yachiyoc.module.impl.tools.elytra.AutoElytra;
-import dev.yachiyoc.module.impl.tools.printer.SchematicPrinter;
 import dev.yachiyoc.platform.MinecraftClientAccessor;
 import dev.yachiyoc.rotation.ManualBlockUse;
 import dev.yachiyoc.ui.home.HomeScreens;
@@ -46,14 +44,6 @@ public abstract class MinecraftClientMixin implements MinecraftClientAccessor {
     @Override
     public FontManager yachiyoc$fontManager() {
         return fontManager;
-    }
-
-    @ModifyExpressionValue(method = "render", at = {
-            @At(value = "INVOKE", target = "Lnet/minecraft/client/gui/screen/Screen;shouldPause()Z"),
-            @At(value = "INVOKE", target = "Lnet/minecraft/client/gui/screen/Overlay;pausesGame()Z")
-    })
-    private boolean yachiyoc$pauseForScreen(boolean pause) {
-        return pause && !SchematicPrinter.keepWorldTicking((MinecraftClient) (Object) this);
     }
 
     @WrapMethod(method = "setScreen")

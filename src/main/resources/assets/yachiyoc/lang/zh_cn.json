@@ -1,6 +1,6 @@
 {
   "module.yachiyoc.schematic_printer": "投影打印",
-  "module.yachiyoc.schematic_printer.description": "按 Litematica 投影放置方块，校验落点与朝向，保留已有建筑。打开界面仍会打印。单人模式下启用打印且有可见投影时，菜单不会暂停世界。",
+  "module.yachiyoc.schematic_printer.description": "按 Litematica 投影放置方块，校验落点与朝向，保留已有建筑。打开聊天框、背包或容器时继续打印，游戏暂停时同步暂停。",
   "ui.yachiyoc.group.printer_scan": "打印范围",
   "ui.yachiyoc.group.printer_place": "放置与朝向",
   "ui.yachiyoc.group.printer_items": "取材与联动",

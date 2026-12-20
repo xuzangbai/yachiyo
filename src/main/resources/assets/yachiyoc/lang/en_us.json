@@ -1,6 +1,6 @@
 {
   "module.yachiyoc.schematic_printer": "Schematic Printer",
-  "module.yachiyoc.schematic_printer.description": "Checks placement and orientation and preserves existing blocks. Printing continues with screens open. In singleplayer, menus do not pause the world while the printer is on with a visible Litematica schematic.",
+  "module.yachiyoc.schematic_printer.description": "Builds Litematica schematics, checks orientation and preserves existing blocks. Printing continues with chat, inventory or containers open and pauses with the game.",
   "ui.yachiyoc.group.printer_scan": "Print area",
   "ui.yachiyoc.group.printer_place": "Placement",
   "ui.yachiyoc.group.printer_items": "Materials and filling",
