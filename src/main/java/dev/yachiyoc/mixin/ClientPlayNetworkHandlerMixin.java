@@ -2,6 +2,7 @@ package dev.yachiyoc.mixin;
 
 import com.llamalad7.mixinextras.injector.v2.WrapWithCondition;
 import dev.yachiyoc.YachiyoC;
+import dev.yachiyoc.item.AirPlacement;
 import dev.yachiyoc.module.impl.combat.PacketMine;
 import dev.yachiyoc.module.impl.tools.AutoFill;
 import dev.yachiyoc.module.impl.tools.elytra.AutoElytra;
@@ -66,6 +67,7 @@ public abstract class ClientPlayNetworkHandlerMixin {
         var e = yachiyoc$expedition();
         if (e != null) e.acknowledged(packet.sequence());
         SchematicPrinter.acknowledge(packet.sequence());
+        AirPlacement.acknowledge(packet.sequence());
     }
 
     @Inject(method = "onBlockUpdate", at = @At("TAIL"))

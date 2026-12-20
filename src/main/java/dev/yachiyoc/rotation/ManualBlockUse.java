@@ -1,6 +1,7 @@
 package dev.yachiyoc.rotation;
 
 import dev.yachiyoc.mixin.KeyBindingAccessor;
+import dev.yachiyoc.module.impl.player.AirPlace;
 import dev.yachiyoc.platform.MinecraftClientAccessor;
 import net.minecraft.block.BlockState;
 import net.minecraft.client.MinecraftClient;
@@ -46,6 +47,11 @@ public final class ManualBlockUse {
         return presses > 0 || held && cooldown <= 1;
     }
 
+    private static BlockHitResult target(MinecraftClient mc, HitResult pick) {
+        if (pick instanceof BlockHitResult block && pick.getType() == HitResult.Type.BLOCK) return block;
+        return pick != null && pick.getType() == HitResult.Type.MISS ? AirPlace.target(mc, pick) : null;
+    }
+
     static void beginTick(MinecraftClient mc, boolean previousAura) {
         if (!ready(mc) || mc.getCameraEntity() == null) {
             reset();
@@ -59,8 +65,8 @@ public final class ManualBlockUse {
         boolean next = !due && key.isPressed() && cooldown == 2;
         if (!due && !next && pending == null) return;
         // Last frame's crosshair can be stale. The previous silent camera has already been restored.
-        var hit = mc.player.getCrosshairTarget(1.0F, mc.getCameraEntity());
-        if (hit instanceof BlockHitResult block && hit.getType() == HitResult.Type.BLOCK) {
+        var block = target(mc, mc.player.getCrosshairTarget(1.0F, mc.getCameraEntity()));
+        if (block != null) {
             if (pending != null && !pending.matches(mc, block)) pending = null;
             requested = due || pending != null;
             repeatNextTick = next;
@@ -78,8 +84,9 @@ public final class ManualBlockUse {
     // A real click supersedes a delayed click. A held key still follows vanilla's cooldown.
     public static boolean defer(MinecraftClient mc) {
         pending = null;
-        if ((!restoringView && !RotationManager.auraOwnsTurn()) || !ready(mc)
-                || !(mc.crosshairTarget instanceof BlockHitResult hit) || hit.getType() != HitResult.Type.BLOCK) return false;
+        if ((!restoringView && !RotationManager.auraOwnsTurn()) || !ready(mc)) return false;
+        var hit = target(mc, mc.crosshairTarget);
+        if (hit == null) return false;
         var player = mc.player;
         var pos = hit.getBlockPos().toImmutable();
         pending = new Pending(player, mc.world, pos, hit.getSide(), mc.world.getBlockState(pos),
@@ -92,7 +99,8 @@ public final class ManualBlockUse {
         if (pending == null || restoringView || RotationManager.auraOwnsTurn()) return false;
         var click = pending;
         pending = null;
-        return ready(mc) && mc.crosshairTarget instanceof BlockHitResult hit && hit.getType() == HitResult.Type.BLOCK
-                && click.matches(mc, hit);
+        if (!ready(mc)) return false;
+        var hit = target(mc, mc.crosshairTarget);
+        return hit != null && click.matches(mc, hit);
     }
 }

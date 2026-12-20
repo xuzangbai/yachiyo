@@ -16,7 +16,7 @@
     "ClientPlayerEntityMixin",
     "ClientPlayerInteractionManagerAccessor",
     "ClientPlayerInteractionManagerMixin",
-    "PrinterBlockItemAccess",
+    "BlockItemAccessor",
     "PrinterInputMixin",
     "InputAccessor",
     "RotationInputMixin",

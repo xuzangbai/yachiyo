@@ -1,6 +1,6 @@
 package dev.yachiyoc.module.impl.tools.printer;
 
-import dev.yachiyoc.mixin.PrinterBlockItemAccess;
+import dev.yachiyoc.mixin.BlockItemAccessor;
 import dev.yachiyoc.module.impl.tools.SchematicView;
 import dev.yachiyoc.rotation.RotationManager;
 import net.minecraft.block.*;
@@ -323,7 +323,7 @@ final class PrintPlanner {
             if (!input.canPlace()) return false;
             var context = item.getPlacementContext(input);
             if (context == null || !context.getBlockPos().equals(t.pos)) return false;
-            var result = ((PrinterBlockItemAccess) item).yachiyoc$placementState(context);
+            var result = ((BlockItemAccessor) item).yachiyoc$placementState(context);
             if (result == null) return false;
             result = stack.getOrDefault(DataComponentTypes.BLOCK_STATE, BlockStateComponent.DEFAULT).applyToState(result);
             if (t.wanted().contains(Properties.CHEST_TYPE) && t.wanted().get(Properties.CHEST_TYPE) != ChestType.SINGLE

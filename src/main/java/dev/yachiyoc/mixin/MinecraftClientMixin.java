@@ -3,8 +3,10 @@ package dev.yachiyoc.mixin;
 import com.llamalad7.mixinextras.injector.v2.WrapWithCondition;
 import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import dev.yachiyoc.YachiyoC;
 import dev.yachiyoc.module.impl.combat.PacketMine;
+import dev.yachiyoc.module.impl.player.AirPlace;
 import dev.yachiyoc.module.impl.render.HandView;
 import dev.yachiyoc.module.impl.tools.elytra.AutoElytra;
 import dev.yachiyoc.platform.MinecraftClientAccessor;
@@ -15,6 +17,11 @@ import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.font.FontManager;
 import net.minecraft.client.gui.screen.Overlay;
 import net.minecraft.client.gui.screen.Screen;
+import net.minecraft.client.network.ClientPlayerInteractionManager;
+import net.minecraft.entity.player.PlayerEntity;
+import net.minecraft.util.ActionResult;
+import net.minecraft.util.Hand;
+import net.minecraft.util.hit.HitResult;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
@@ -73,6 +80,19 @@ public abstract class MinecraftClientMixin implements MinecraftClientAccessor {
     @Inject(method = "doItemUse", at = @At("HEAD"), cancellable = true)
     private void yachiyoc$coordinateManualUse(CallbackInfo ci) {
         if (ManualBlockUse.defer((MinecraftClient) (Object) this)) ci.cancel();
+    }
+
+    // Vanilla still owns the hand loop, click cooldown, swing and first-person animation.
+    @WrapOperation(method = "doItemUse", at = @At(value = "INVOKE", target =
+            "Lnet/minecraft/client/network/ClientPlayerInteractionManager;interactItem(Lnet/minecraft/entity/player/PlayerEntity;Lnet/minecraft/util/Hand;)Lnet/minecraft/util/ActionResult;"))
+    private ActionResult yachiyoc$airPlace(ClientPlayerInteractionManager manager, PlayerEntity player, Hand hand,
+                                          Operation<ActionResult> original) {
+        var mc = (MinecraftClient) (Object) this;
+        if (mc.crosshairTarget != null && mc.crosshairTarget.getType() == HitResult.Type.MISS) {
+            var action = AirPlace.use(mc, hand);
+            if (action != ActionResult.PASS) return action;
+        }
+        return original.call(manager, player, hand);
     }
 
     @Inject(method = "handleInputEvents", at = @At("RETURN"))

@@ -7,7 +7,7 @@ import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.gen.Invoker;
 
 @Mixin(BlockItem.class)
-public interface PrinterBlockItemAccess {
+public interface BlockItemAccessor {
     @Invoker("getPlacementState")
     BlockState yachiyoc$placementState(ItemPlacementContext context);
 }
