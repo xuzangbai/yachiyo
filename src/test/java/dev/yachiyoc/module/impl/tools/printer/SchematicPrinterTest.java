@@ -73,8 +73,16 @@ public final class SchematicPrinterTest {
         var rotationDelay = (DoubleSetting) settings.get("rotation_delay");
         var split = (BoolSetting) settings.get("split_batch");
         var airPlace = (BoolSetting) settings.get("air_place");
+        var preferAir = (BoolSetting) settings.get("prefer_air_support");
+        assert !preferAir.isVisible() && preferAir.get();
+        var throughWalls = (BoolSetting) settings.get("through_walls");
         assert airPlace.isVisible() && !airPlace.get();
+        assert throughWalls.isVisible() && !throughWalls.get();
+        throughWalls.set(true);
+        assert !airPlace.get();
         airPlace.set(true);
+        assert preferAir.isVisible() && preferAir.get();
+        preferAir.set(false);
         assert rotationDelay.get() == 1 && rotationDelay.min() == 0 && rotationDelay.max() == 1;
         assert split.get() && !split.isVisible();
         assert delay.get() == 5 && delay.min() == 0 && delay.max() == 20;
@@ -156,6 +164,8 @@ public final class SchematicPrinterTest {
         var data = new ConfigData();
         modules.save(data);
         airPlace.reset();
+        preferAir.reset();
+        throughWalls.reset();
         silentHotbar.reset();
         free.reset();
         legacySwitch.reset();
@@ -168,6 +178,8 @@ public final class SchematicPrinterTest {
         split.reset();
         modules.load(data);
         assert airPlace.get();
+        assert preferAir.isVisible() && !preferAir.get();
+        assert throughWalls.get();
         assert legacySwitch.get();
         assert !silentHotbar.get();
         assert !free.get();
@@ -176,7 +188,11 @@ public final class SchematicPrinterTest {
         assert link.get() && !modules.byId("auto_fill").enabled();
         var values = data.moduleSettings.get(printer.id());
         values.remove("air_place");
+        values.remove("prefer_air_support");
+        values.remove("through_walls");
         airPlace.reset();
+        preferAir.reset();
+        throughWalls.reset();
         values.remove("switch_mode");
         values.remove("hotbar_silent");
         silentHotbar.reset();
@@ -194,6 +210,8 @@ public final class SchematicPrinterTest {
         modules.load(data);
         assert rotation.get() == RotationChoice.FOLLOW && !backpack.get();
         assert !airPlace.get();
+        assert !preferAir.isVisible() && preferAir.get();
+        assert !throughWalls.get();
         assert silentHotbar.get() && silentHotbar.isVisible();
         assert !legacySwitch.get() && !legacySwitch.isVisible();
         assert free.get() && !free.isVisible();

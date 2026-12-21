@@ -28,6 +28,16 @@ final class PrintSupportChecks {
         assert !visible(posts, front, Direction.NORTH, 4, p -> p.x > .2 && p.x < .8);
 
         var cube = VoxelShapes.fullCube();
+        var nearEdge = new Vec3d(1.12, .62, -.32);
+        assert cube.raycast(nearEdge, BlockPos.ORIGIN.toCenterPos(), BlockPos.ORIGIN).getSide() == Direction.NORTH;
+        assert visible(cube, nearEdge, Direction.EAST, 4, p -> true);
+        assert !visible(cube, new Vec3d(1, .62, -.32), Direction.EAST, 4, p -> true);
+        assert PrintPlanner.probeFaces(cube, BlockPos.ORIGIN, Direction.EAST, new Vec3d(1, .62, -.32),
+                4, true, (face, point) -> PLAIN) == PLAIN;
+        assert PrintPlanner.probeFaces(cube, BlockPos.ORIGIN, Direction.EAST, new Vec3d(.999, .62, -.32),
+                4, true, (face, point) -> PLAIN) == null;
+        assert !visible(cube, new Vec3d(.545, .62, -.32), Direction.EAST, 4, p -> true);
+        assert !visible(cube, new Vec3d(.545, .62, -2.5), Direction.EAST, 4, p -> true);
         var left = new Box(-1, -1, -.05, .94, 2, -.01);
         var bottom = new Box(-1, -1, -.05, 2, .94, -.01);
         assert visible(cube, front, Direction.NORTH, 4, p -> p.x > .94 && p.y > .94, left, bottom);

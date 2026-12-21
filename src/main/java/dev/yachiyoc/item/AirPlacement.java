@@ -18,6 +18,8 @@ import net.minecraft.util.hit.BlockHitResult;
 import net.minecraft.util.hit.HitResult;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Box;
+import net.minecraft.util.math.Direction;
+import net.minecraft.util.math.Vec3d;
 import net.minecraft.world.RaycastContext;
 
 import java.util.HashMap;
@@ -58,18 +60,33 @@ public final class AirPlacement {
 
     /** Returns a validated click on the air cell itself, or null. Does not reserve the cell. */
     public static BlockHitResult findHit(MinecraftClient mc, BlockPos pos, Hand hand) {
+        return findHit(mc, pos, hand, false, null);
+    }
+
+    private static BlockHitResult findHit(MinecraftClient mc, BlockPos pos, Hand hand, boolean throughWalls,
+                                          BlockHitResult planned) {
         if (pos == null || mc.player == null || mc.world == null || mc.interactionManager == null
                 || mc.interactionManager.isBreakingBlock()) return null;
-        return check(mc.player, pos, hand);
+        return check(mc.player, pos, hand, throughWalls, planned);
     }
 
     static BlockHitResult check(PlayerEntity player, BlockPos pos, Hand hand) {
+        return check(player, pos, hand, false);
+    }
+
+    static BlockHitResult check(PlayerEntity player, BlockPos pos, Hand hand, boolean throughWalls) {
+        return check(player, pos, hand, throughWalls, null);
+    }
+
+    static BlockHitResult check(PlayerEntity player, BlockPos pos, Hand hand, boolean throughWalls, BlockHitResult planned) {
+        if (planned != null && (!planned.getBlockPos().equals(pos) || planned.getType() != HitResult.Type.BLOCK)) return null;
         var stack = player.getStackInHand(hand);
         if (stack.isEmpty() || !(stack.getItem() instanceof BlockItem item)
                 || !stack.isItemEnabled(player.getEntityWorld().getEnabledFeatures())
                 || player.getItemCooldownManager().isCoolingDown(stack)) return null;
-        var hit = previewHit(player, pos);
-        if (hit == null) return null;
+        var hit = planned == null ? previewHit(player, pos, throughWalls)
+                : previewHit(player, pos, throughWalls, planned.getPos(), planned.getSide());
+        if (hit == null || planned != null && hit.getPos().squaredDistanceTo(planned.getPos()) > 1.0e-12) return null;
         var input = new ItemPlacementContext(player, hand, stack, hit);
         if (!input.canPlace()) return null;
         var context = item.getPlacementContext(input);
@@ -80,6 +97,14 @@ public final class AirPlacement {
 
     /** Visible air face for planning before selecting a stack. place() still validates the actual hand. */
     public static BlockHitResult previewHit(PlayerEntity player, BlockPos pos) {
+        return previewHit(player, pos, false);
+    }
+
+    public static BlockHitResult previewHit(PlayerEntity player, BlockPos pos, boolean throughWalls) {
+        return previewHit(player, pos, throughWalls, null, null);
+    }
+
+    public static BlockHitResult previewHit(PlayerEntity player, BlockPos pos, boolean throughWalls, Vec3d end, Direction face) {
         var world = player.getEntityWorld();
         if (pos == null || pending.containsKey(pos) || !player.isAlive() || player.isSpectator()
                 || player.isUsingItem() || player.isSleeping() || !player.getAbilities().allowModifyWorld
@@ -88,10 +113,23 @@ public final class AirPlacement {
                 || !world.getChunkManager().isChunkLoaded(pos.getX() >> 4, pos.getZ() >> 4)
                 || !world.isAir(pos)) return null;
 
-        // Intersect a virtual cube to get the near face, including above and below the player.
         var eye = player.getEyePos();
-        var hit = Box.raycast(UNIT, eye, pos.toCenterPos(), pos.toImmutable());
-        if (hit == null || world.raycast(new RaycastContext(eye, hit.getPos(), RaycastContext.ShapeType.OUTLINE,
+        // Box.raycast excludes its endpoint. A saved click can lie exactly on the face.
+        var through = end == null ? pos.toCenterPos() : end.add(end.subtract(eye).multiply(1.0e-6));
+        var hit = Box.raycast(UNIT, eye, through, pos.toImmutable());
+        if (hit == null) return null;
+        double reach = player.getBlockInteractionRange();
+        if (end != null && eye.squaredDistanceTo(hit.getPos()) > reach * reach) return null;
+        // Two faces can share the first point of entry. Never select the back of the cell.
+        if (face != null && hit.getSide() != face) {
+            var normal = face.getDoubleVector();
+            var onPlane = pos.toCenterPos().add(normal.multiply(.5));
+            if (eye.subtract(onPlane).dotProduct(normal) < 0
+                    || Math.abs(hit.getPos().subtract(onPlane).dotProduct(normal)) > 1.0e-7) return null;
+            hit = hit.withSide(face);
+        }
+        if (throughWalls) return hit;
+        if (world.raycast(new RaycastContext(eye, hit.getPos(), RaycastContext.ShapeType.OUTLINE,
                 RaycastContext.FluidHandling.NONE, player)).getType() != HitResult.Type.MISS) return null;
         return hit;
     }
@@ -102,7 +140,17 @@ public final class AirPlacement {
 
     /** Recheck immediately before a single sequenced interaction. Pass false if vanilla will swing. */
     public static Attempt place(MinecraftClient mc, BlockPos pos, Hand hand, boolean swing) {
-        var hit = findHit(mc, pos, hand);
+        return place(mc, pos, hand, swing, false);
+    }
+
+    public static Attempt place(MinecraftClient mc, BlockPos pos, Hand hand, boolean swing, boolean throughWalls) {
+        return place(mc, pos, hand, swing, throughWalls, null);
+    }
+
+    /** Revalidate the selected face and height after switching to the building stack. */
+    public static Attempt place(MinecraftClient mc, BlockPos pos, Hand hand, boolean swing, boolean throughWalls,
+                                BlockHitResult planned) {
+        var hit = findHit(mc, pos, hand, throughWalls, planned);
         if (hit == null) return notSent(ActionResult.PASS);
         var player = mc.player;
         var world = mc.world;

@@ -65,6 +65,8 @@ public final class SchematicPrinter extends Module {
     private final RegistryListSetting filter = add(new RegistryListSetting(ID, "filter", RegistryKind.BLOCK, List.of()));
     private final BoolSetting sneak = add(new BoolSetting(ID, "sneak", true));
     private final BoolSetting airPlace = add(new BoolSetting(ID, "air_place", false));
+    private final BoolSetting preferAirSupport = add(new BoolSetting(ID, "prefer_air_support", true));
+    private final BoolSetting throughWalls = add(new BoolSetting(ID, "through_walls", false));
     private final BoolSetting adjust = add(new BoolSetting(ID, "adjust", true));
     private final BoolSetting correctFacing = add(new BoolSetting(ID, "correct_facing", true));
     private final BoolSetting liquids = add(new BoolSetting(ID, "liquids", true));
@@ -109,7 +111,9 @@ public final class SchematicPrinter extends Module {
     public SchematicPrinter() {
         super(ID, ModuleCategory.TOOLS);
         instance = this;
-        group("printer_place", rotation, rotationDelay, correctFacing, sneak, airPlace, adjust, liquids, swing);
+        group("printer_place", rotation, rotationDelay, correctFacing, sneak, airPlace, preferAirSupport,
+                throughWalls, adjust, liquids, swing);
+        preferAirSupport.visibleWhen(airPlace::get);
         rotationDelay.visibleWhen(() -> rotationMode() == RotationMode.CLIENT_SILENT);
         correctFacing.visibleWhen(() -> rotationMode() != RotationMode.NONE);
         group("printer_items", switchMode, hotbarSilent, swapInventory, autoRefill, refillToHand, refillFreeSlot, legacySwitch, refillSlot, restore,
@@ -380,10 +384,15 @@ public final class SchematicPrinter extends Module {
         if (held) continuation = previous;
     }
 
+    private PrintPlanner.AirMode airMode() {
+        if (!airPlace.get()) return PrintPlanner.AirMode.OFF;
+        return preferAirSupport.get() ? PrintPlanner.AirMode.FIRST : PrintPlanner.AirMode.FALLBACK;
+    }
+
     private PrintPlanner planner() {
         return new PrintPlanner(player, reach(), sneak.get() && player.isOnGround()
                 && !player.getAbilities().flying && !player.isSwimming(), rotationMode() == RotationMode.NONE,
-                correctFacing.get(), airPlace.get(), batch::reserved);
+                correctFacing.get(), airMode(), throughWalls.get(), batch::reserved);
     }
 
     private boolean simplePlacement(Target t) {
@@ -728,7 +737,7 @@ public final class SchematicPrinter extends Module {
 
         // Keep the synchronized orientation and the same hand for the entire batch. Check
         // each new ray against the world as predicted after the preceding placement.
-        var fixed = new PrintPlanner(player, reach(), false, true, false, airPlace.get(),
+        var fixed = new PrintPlanner(player, reach(), false, true, false, airMode(), throughWalls.get(),
                 pos -> batch.awaitingEarlierBatch(pos, ticks));
         int probes = 0;
         for (int i = 0; i < candidates.size() && batch.placed() < limit && probes < PROBE_LIMIT; i++) {
@@ -768,7 +777,7 @@ public final class SchematicPrinter extends Module {
         int previous = updates.getSequence();
         // The printer owns swinging and tracks the same vanilla sequence for the whole batch.
         ActionResult result;
-        if (request.airPlacement()) result = AirPlacement.place(mc, t.pos(), Hand.MAIN_HAND, false).action();
+        if (request.airPlacement()) result = AirPlacement.place(mc, t.pos(), Hand.MAIN_HAND, false, throughWalls.get(), hit).action();
         else if (t.bucket()) result = mc.interactionManager.interactItem(player, Hand.MAIN_HAND);
         else result = mc.interactionManager.interactBlock(player, Hand.MAIN_HAND, hit);
         if (result.isAccepted() && swing.get()) player.swingHand(Hand.MAIN_HAND);

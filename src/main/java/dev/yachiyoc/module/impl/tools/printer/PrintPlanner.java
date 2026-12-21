@@ -28,6 +28,7 @@ import net.minecraft.util.hit.BlockHitResult;
 import net.minecraft.util.hit.HitResult;
 import net.minecraft.util.math.*;
 import net.minecraft.util.shape.VoxelShape;
+import net.minecraft.util.shape.VoxelShapes;
 import net.minecraft.world.RaycastContext;
 import net.minecraft.world.World;
 import net.minecraft.world.attribute.EnvironmentAttributes;
@@ -37,8 +38,9 @@ import java.util.Arrays;
 import java.util.function.BiFunction;
 import java.util.function.Predicate;
 
-/** Prefer real faces. A placement is usable only when the item predicts the requested state. */
+/** A placement is usable only when the item predicts the requested state. */
 final class PrintPlanner {
+    enum AirMode { OFF, FALLBACK, FIRST }
     record Target(BlockPos pos, BlockState projected, PrintStep step, BlockState before, int slot, double distance) {
         boolean adjust() { return step.kind() == PrintStep.Kind.ADJUST; }
         boolean bucket() { return step.kind() == PrintStep.Kind.BUCKET; }
@@ -69,11 +71,12 @@ final class PrintPlanner {
     private final boolean autoSneak;
     private final boolean noRotation;
     private final boolean correctFacing;
-    private final boolean airPlace;
+    private final AirMode airMode;
+    private final boolean throughWalls;
     private final Predicate<BlockPos> awaitingConfirmation;
 
     PrintPlanner(ClientPlayerEntity player, double reach, boolean autoSneak, boolean noRotation, boolean correctFacing,
-                 boolean airPlace, Predicate<BlockPos> awaitingConfirmation) {
+                 AirMode airMode, boolean throughWalls, Predicate<BlockPos> awaitingConfirmation) {
         this.player = player;
         this.world = player.getEntityWorld();
         this.eye = player.getEyePos();
@@ -81,7 +84,8 @@ final class PrintPlanner {
         this.autoSneak = autoSneak;
         this.noRotation = noRotation;
         this.correctFacing = correctFacing && !noRotation;
-        this.airPlace = airPlace;
+        this.airMode = airMode;
+        this.throughWalls = throughWalls;
         this.awaitingConfirmation = awaitingConfirmation;
     }
 
@@ -119,7 +123,7 @@ final class PrintPlanner {
 
     // Cheap scan filter. Non-air targets may be clickable themselves.
     boolean canProbe(Target t) {
-        if (!t.before.isAir() || t.bucket() && noRotation || airPlace && t.airCandidate()) return true;
+        if (!t.before.isAir() || t.bucket() && noRotation || airMode != AirMode.OFF && t.airCandidate()) return true;
         var neighbor = new BlockPos.Mutable();
         for (Direction face : FACES)
             if (canSupport(neighbor.set(t.pos, face.getOpposite()))) return true;
@@ -137,8 +141,12 @@ final class PrintPlanner {
 
     Plan find(Target t, ItemStack stack) {
         if (t.bucket() && noRotation) {
-            var hit = ray(player.getYaw(), player.getPitch());
+            var hit = ray(t, t.pos, player.getYaw(), player.getPitch());
             return validHit(hit) ? test(t, stack, hit, player.getYaw(), player.getPitch()) : null;
+        }
+        if (airMode == AirMode.FIRST && t.airCandidate()) {
+            var air = findAir(t, stack);
+            if (air != null) return air;
         }
         boolean sneaking = player.isSneaking();
         // Adjustments require a direct click. For replacement or stacking, compare
@@ -152,29 +160,39 @@ final class PrintPlanner {
             if (cost(plan, sneaking) == 0) return plan;
             if (cost(plan, sneaking) < cost(best, sneaking)) best = plan;
         }
-        if (best != null || !airPlace || !t.airCandidate()) return best;
-        var hit = airHit(t);
-        if (hit == null) return null;
-        var delta = hit.getPos().subtract(eye);
-        var angles = RotationManager.anglesTo(delta.x, delta.y, delta.z);
-        return test(t, stack, hit, angles[0], angles[1]);
+        if (best != null || airMode != AirMode.FALLBACK || !t.airCandidate()) return best;
+        return findAir(t, stack);
     }
 
-    private BlockHitResult airHit(Target t) {
-        if (!airPlace) return null;
-        var hit = AirPlacement.previewHit(player, t.pos);
+    private Plan findAir(Target t, ItemStack stack) {
+        // Most blocks work on the center ray. Sample other faces and heights only if needed.
+        var delta = t.pos.toCenterPos().subtract(eye);
+        var angles = RotationManager.anglesTo(delta.x, delta.y, delta.z);
+        var hit = airHit(t, angles[0], angles[1], null);
+        if (hit != null) {
+            var center = test(t, stack, hit, angles[0], angles[1]);
+            if (center != null) return center;
+        }
+        return probe(t, stack, t.pos, null);
+    }
+
+    private BlockHitResult airHit(Target t, float yaw, float pitch, Direction face) {
+        if (airMode == AirMode.OFF) return null;
+        var end = eye.add(Vec3d.fromPolar(pitch, yaw).multiply(reach));
+        var hit = AirPlacement.previewHit(player, t.pos, throughWalls, end, face);
         return hit != null && eye.squaredDistanceTo(hit.getPos()) <= reach * reach ? hit : null;
     }
 
     private Plan probe(Target t, ItemStack stack, BlockPos pos, Direction required) {
         if (!player.canInteractWithBlockAt(pos, 0) || !world.getWorldBorder().contains(pos)) return null;
-        var outline = world.getBlockState(pos).getOutlineShape(world, pos, ShapeContext.of(player));
+        boolean air = t.airCandidate() && pos.equals(t.pos);
+        var outline = air ? VoxelShapes.fullCube() : world.getBlockState(pos).getOutlineShape(world, pos, ShapeContext.of(player));
         if (outline.isEmpty()) return null;
-        return probeFaces(outline, pos, required, eye, reach, (face, point) -> {
+        return probeFaces(outline, pos, required, eye, reach, air, (face, point) -> {
             Vec3d delta = point.subtract(eye);
             var angles = RotationManager.anglesTo(delta.x, delta.y, delta.z);
             float yaw = angles[0], pitch = angles[1];
-            var hit = ray(yaw, pitch);
+            var hit = air ? airHit(t, yaw, pitch, face) : ray(t, pos, yaw, pitch);
             if (!validHit(hit) || !pos.equals(hit.getBlockPos()) || hit.getSide() != face) return null;
             return test(t, stack, hit, yaw, pitch);
         });
@@ -192,6 +210,11 @@ final class PrintPlanner {
 
     static Plan probeFaces(VoxelShape outline, BlockPos pos, Direction required, Vec3d eye, double reach,
                            BiFunction<Direction, Vec3d, Plan> tryHit) {
+        return probeFaces(outline, pos, required, eye, reach, false, tryHit);
+    }
+
+    static Plan probeFaces(VoxelShape outline, BlockPos pos, Direction required, Vec3d eye, double reach,
+                           boolean air, BiFunction<Direction, Vec3d, Plan> tryHit) {
         double reachSq = reach * reach;
         var surfaces = new ArrayList<Surface>();
         for (Box local : outline.getBoundingBoxes()) {
@@ -200,7 +223,8 @@ final class PrintPlanner {
             for (Direction face : FACES) {
                 if (required != null && face != required) continue;
                 Vec3d center = sample(box, face, .5, .5);
-                if (eye.subtract(center).dotProduct(face.getDoubleVector()) <= 0) continue;
+                double offset = eye.subtract(center).dotProduct(face.getDoubleVector());
+                if (offset < 0 || offset == 0 && !air) continue;
                 double u = face.getAxis() == Direction.Axis.X
                         ? inset(eye.z, box.minZ, box.maxZ) : inset(eye.x, box.minX, box.maxX);
                 double v = face.getAxis() == Direction.Axis.Y
@@ -241,9 +265,13 @@ final class PrintPlanner {
         };
     }
 
-    private BlockHitResult ray(float yaw, float pitch) {
-        return world.raycast(new RaycastContext(eye, eye.add(Vec3d.fromPolar(pitch, yaw).multiply(reach)),
-                RaycastContext.ShapeType.OUTLINE, RaycastContext.FluidHandling.NONE, player));
+    private BlockHitResult ray(Target target, BlockPos support, float yaw, float pitch) {
+        var end = eye.add(Vec3d.fromPolar(pitch, yaw).multiply(reach));
+        var context = new RaycastContext(eye, end, RaycastContext.ShapeType.OUTLINE, RaycastContext.FluidHandling.NONE, player);
+        if (!throughWalls || target.step.kind() != PrintStep.Kind.PLACE) return world.raycast(context);
+        // Keep the same aim and reach. Only the chosen support participates in the block raycast.
+        var state = world.getBlockState(support);
+        return world.raycastBlock(eye, end, support, context.getBlockShape(state, world, support), state);
     }
 
     private boolean validHit(BlockHitResult hit) {
@@ -254,7 +282,8 @@ final class PrintPlanner {
     // At a platform edge the side may only just be visible. Aim at the same point
     // from the expected post-travel eye. check() still raycasts from the real eye.
     Plan movingAim(Plan plan, PlayerInput keys, float viewYaw) {
-        var hit = plan.airPlacement() ? airHit(plan.target) : ray(plan.yaw, plan.pitch);
+        var hit = plan.airPlacement() ? airHit(plan.target, plan.yaw, plan.pitch, plan.face)
+                : ray(plan.target, plan.support, plan.yaw, plan.pitch);
         if (!validHit(hit) || !plan.support.equals(hit.getBlockPos()) || plan.face != hit.getSide()) return plan;
         var velocity = player.getVelocity();
         var base = eye.add(velocity.x, 0, velocity.z);
@@ -274,8 +303,10 @@ final class PrintPlanner {
     // Reconstruct the hit from the actual view. Movement, the new crouching eye height and
     // neighbor changes can all invalidate an apparently good plan between two client ticks.
     BlockHitResult check(Plan plan, ItemStack stack) {
-        var hit = plan.airPlacement() ? airHit(plan.target)
-                : noRotation && !plan.target.bucket() ? ray(plan.yaw, plan.pitch) : ray(player.getYaw(), player.getPitch());
+        boolean plannedRay = noRotation && !plan.target.bucket();
+        float yaw = plannedRay ? plan.yaw : player.getYaw();
+        float pitch = plannedRay ? plan.pitch : player.getPitch();
+        var hit = plan.airPlacement() ? airHit(plan.target, yaw, pitch, plan.face) : ray(plan.target, plan.support, yaw, pitch);
         if (!validHit(hit) || !plan.support.equals(hit.getBlockPos()) || plan.face != hit.getSide()
                 || player.isSneaking() != player.getLastPlayerInput().sneak()
                 || plan.sneak && !player.shouldCancelInteraction()) return null;
