@@ -36,7 +36,7 @@ final class RealtimeRoute {
     private UUID requestArchive;
     private Point origin;
     private ShipRoute.Algorithm method;
-    private int radius, calculations;
+    private int radius, completed;
 
     RealtimeRoute(ExpeditionLog.Trip trip, Supplier<UUID> archive,
                   BiFunction<BlockPos, Integer, CompletableFuture<List<StructureResult>>> find) {
@@ -45,7 +45,9 @@ final class RealtimeRoute {
         this.find = find;
     }
 
-    int calculations() { return calculations; }
+    // Reserve one calculation while either stage is in flight. A discarded batch
+    // must not exhaust the limit before its replacement can start.
+    int calculations() { return completed + (request != null || planning != null ? 1 : 0); }
     int radius() { return radius; }
 
     // Poll only from the client tick. Finder may need that same thread to export waypoints.
@@ -55,33 +57,39 @@ final class RealtimeRoute {
             if (trip.live != null && !requestArchive.equals(trip.live.archive())) trip.live = null;
             while (trip.live != null && trip.handledShip(trip.live.center())) trip.live = trip.live.advance();
             if (trip.live != null) return Status.READY;
-            if (limit > 0 && calculations >= limit) return Status.LIMIT;
+            if (limit > 0 && completed >= limit) return Status.LIMIT;
 
             origin = new Point(position.getX(),position.getY(),position.getZ());
             radius = searchRadius;
             method = algorithm;
             request = find.apply(position.toImmutable(),radius);
-            calculations++;
         }
         if (request != null) {
             if (!request.isDone()) return Status.WAITING;
-            var results = request.getNow(List.of());
+            // Detach before getNow so failure or cancellation propagates exactly once.
+            var finished = request;
             request = null;
+            var results = finished.getNow(List.of());
             if (!requestArchive.equals(archive.get())) return Status.WAITING;
             var ships = ShipRoute.fromStructures(results);
             // Range searches include prior results. Filter on the client thread, then
             // hand only the snapshot to the route optimizer, never the live journal.
             ships.removeIf(trip::handledShip);
-            if (ships.isEmpty()) return Status.EMPTY;
+            if (ships.isEmpty()) {
+                completed++;
+                return Status.EMPTY;
+            }
             Point start = origin;
             var selected = method;
             planning = CompletableFuture.supplyAsync(() -> ShipRoute.plan(start,ships,selected));
         }
         if (!planning.isDone()) return Status.WAITING;
-        var route = planning.getNow(List.of());
+        var finished = planning;
         planning = null;
+        var route = finished.getNow(List.of());
         if (!requestArchive.equals(archive.get())) return Status.WAITING;
         trip.live = new Batch(requestArchive,origin,route);
+        completed++;
         return Status.READY;
     }
 

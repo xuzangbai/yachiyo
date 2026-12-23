@@ -3,7 +3,7 @@
   "id": "yachiyoc",
   "version": "${version}",
   "name": "YachiyoC",
-  "description": "A modular utility client for Minecraft anarchy survival. UI shell / foundation build.",
+  "description": "A modular utility client for Minecraft anarchy survival.",
   "authors": [
     "YachiyoC"
   ],

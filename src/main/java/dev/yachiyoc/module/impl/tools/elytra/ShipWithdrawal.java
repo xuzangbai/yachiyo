@@ -93,11 +93,7 @@ final class ShipWithdrawal {
                 if (fill || giveBack) click.send(room.target,0,SlotActionType.PICKUP);
             } finally {
                 // On an interrupted click only return our own pickup to its original slot.
-                var cursor = h.getCursorStack();
-                var left = slot.getStack();
-                if (!cursor.isEmpty() && ItemStack.areItemsAndComponentsEqual(cursor,stack)
-                        && (left.isEmpty() || ItemStack.areItemsAndComponentsEqual(left,stack))
-                        && cursor.getCount()+left.getCount() <= count && slot.canInsert(cursor))
+                if (ShipCursor.canReturn(slot,h.getCursorStack(),stack))
                     click.send(source,0,SlotActionType.PICKUP);
             }
         }

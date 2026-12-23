@@ -8,7 +8,9 @@ import dev.yachiyoc.module.impl.tools.structure.StructureResult;
 import dev.yachiyoc.module.impl.tools.structure.StructureResult.Position;
 import java.nio.file.*;
 import java.util.*;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Direction;
 
@@ -76,6 +78,7 @@ public final class ShipRouteTest {
             System.out.println("Dragon head history migration, restart, isolation and revisit passed");
             checkStructureRoute(temp);
             checkRealtimeRoute(temp);
+            checkRealtimeRetry(temp);
             checkRealtimeResume(temp);
             checkReplanOnEnable(temp);
             checkShipQueue(temp);
@@ -184,7 +187,42 @@ public final class ShipRouteTest {
         if (interrupted.poll(start,256,Algorithm.NEAREST,0)!=Status.WAITING)
             throw new AssertionError("Expected an outstanding search");
         interrupted.cancel();
-        if (!pending.isCancelled() || trip.live!=null) throw new AssertionError("Did not cancel the original request");
+        if (!pending.isCancelled() || trip.live!=null || interrupted.calculations()!=0)
+            throw new AssertionError("Did not release the original request");
+    }
+
+    private static void checkRealtimeRetry(Path temp) throws Exception {
+        var trip = new ExpeditionLog(temp).trip("realtime-retry");
+        var archive = UUID.randomUUID();
+        var first = new Point(20,90,0);
+        var second = new Point(45,90,0);
+        var failed = new CompletableFuture<List<StructureResult>>();
+        var cancelled = new CompletableFuture<List<StructureResult>>();
+        var requests = new ArrayDeque<>(List.of(CompletableFuture.completedFuture(ships(first)),failed,
+                cancelled,CompletableFuture.completedFuture(ships(first,second))));
+        var route = new RealtimeRoute(trip,() -> archive,(pos,radius) -> requests.remove());
+        if (pollBatch(route,BlockPos.ORIGIN,256,Algorithm.NEAREST,2)!=Status.READY)
+            throw new AssertionError("Missing first batch");
+        route.finish();
+        for (var pending : List.of(failed,cancelled)) {
+            if (route.poll(BlockPos.ORIGIN,256,Algorithm.NEAREST,2)!=Status.WAITING || route.calculations()!=2)
+                throw new AssertionError("A retry should reserve the remaining calculation");
+            if (pending==failed) pending.completeExceptionally(new IllegalStateException("search unavailable"));
+            else pending.cancel(false);
+            try {
+                route.poll(BlockPos.ORIGIN,256,Algorithm.NEAREST,2);
+                throw new AssertionError("A failed search must report its cause to the module");
+            } catch (CompletionException | CancellationException expected) {
+                if (route.calculations()!=1 || trip.live!=null || !trip.visited.equals(Set.of(first.column())))
+                    throw new AssertionError("Retry lost progress or spent a calculation");
+            }
+        }
+        if (pollBatch(route,BlockPos.ORIGIN,256,Algorithm.NEAREST,2)!=Status.READY
+                || !trip.live.route().equals(List.of(second)) || route.calculations()!=2)
+            throw new AssertionError("Failed and cancelled searches must allow a replacement batch");
+        route.finish();
+        if (route.poll(BlockPos.ORIGIN,256,Algorithm.NEAREST,2)!=Status.LIMIT)
+            throw new AssertionError("Successful retries must honor the original limit");
     }
 
     private static void checkRealtimeResume(Path temp) throws Exception {

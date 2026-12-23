@@ -67,6 +67,10 @@ final class ShipQuarryChecks {
         assert ShipQuarry.underfoot(origin,feet) && ShipQuarry.underfoot(origin.east(),feet);
         assert !ShipQuarry.underfoot(origin.south(),feet);
         checkReplacementSites(origin,air);
+        assert ShipQuarry.returnSite(origin,p -> air.test(p) && island.test(p.down())).equals(origin.up());
+        var nearby = origin.east(2).up();
+        assert ShipQuarry.returnSite(origin,nearby::equals).equals(nearby) : "Return to a clear cell if the site changed";
+        assert ShipQuarry.returnSite(origin,p -> false).equals(origin.up()) : "Keep the target outside render distance";
 
         var inventory = new SimpleInventory(36);
         for (int i=0; i<36; i++) inventory.setStack(i,new ItemStack(Items.DIRT,64));

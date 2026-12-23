@@ -18,10 +18,12 @@ import dev.yachiyoc.platform.Debug;
 import net.minecraft.block.*;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.screen.ingame.CreativeInventoryScreen;
+import net.minecraft.client.gui.screen.ingame.HandledScreen;
 import net.minecraft.component.DataComponentTypes;
 import net.minecraft.entity.EquipmentSlot;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.ItemEntity;
+import net.minecraft.entity.LivingEntity;
 import net.minecraft.entity.player.PlayerInventory;
 import net.minecraft.entity.projectile.FireworkRocketEntity;
 import net.minecraft.item.*;
@@ -38,6 +40,7 @@ import net.minecraft.world.BlockView;
 import net.minecraft.world.Heightmap;
 import net.minecraft.world.RaycastContext;
 import net.minecraft.world.chunk.ChunkStatus;
+import org.lwjgl.glfw.GLFW;
 
 import java.util.Set;
 import java.util.Map;
@@ -52,6 +55,10 @@ final class ShipActions {
     final MinecraftClient mc;
     final ShipStock stock;
     private final RocketBoostTimer rocketTimer = new RocketBoostTimer();
+    private final ShipCursor cursor = new ShipCursor();
+    private ShipWindow closing;
+    private int swapDelay;
+    private double cursorX, cursorY;
     private FireworkRocketEntity activeRocket;
     private Goal ownGoal;
     private Predicate<Entity> pickupFilter;
@@ -304,7 +311,7 @@ final class ShipActions {
 
     private int readyRocketSlot(double intervalSeconds) {
         if (!rocketTimer.ready(mc.player.age,intervalSeconds)) return -1;
-        return useSlot(mc.player.getInventory(),equipmentHandler(),Items.FIREWORK_ROCKET);
+        return useSlot(stack -> stack.isOf(Items.FIREWORK_ROCKET));
     }
 
     boolean rocketAvailable(double intervalSeconds) {
@@ -343,25 +350,111 @@ final class ShipActions {
                 ? player.playerScreenHandler : player.currentScreenHandler;
     }
 
+    void closeWhenEmpty(ShipWindow window) {
+        var h = mc.player.currentScreenHandler;
+        if (window.owns(h) && !h.getCursorStack().isEmpty()) closing = window;
+        else window.close(mc);
+    }
+
+    boolean cursorFull() { return cursor.blocked(equipmentHandler()); }
+
+    private boolean draggingItem() {
+        // Handled screens consume mouse events before vanilla updates its gameplay button state.
+        boolean moved = cursorX != mc.mouse.getX() || cursorY != mc.mouse.getY();
+        cursorX = mc.mouse.getX();
+        cursorY = mc.mouse.getY();
+        long window = mc.getWindow().getHandle();
+        return moved || GLFW.glfwGetMouseButton(window,GLFW.GLFW_MOUSE_BUTTON_LEFT) == GLFW.GLFW_PRESS
+                || GLFW.glfwGetMouseButton(window,GLFW.GLFW_MOUSE_BUTTON_RIGHT) == GLFW.GLFW_PRESS
+                || GLFW.glfwGetMouseButton(window,GLFW.GLFW_MOUSE_BUTTON_MIDDLE) == GLFW.GLFW_PRESS;
+    }
+
+    boolean recoverCursor(ShipService service, ShipChests chests) {
+        if (swapDelay > 0) swapDelay--;
+        var h = equipmentHandler();
+        var inventory = mc.player.playerScreenHandler;
+        if (closing != null && (!closing.owns(h) || h.getCursorStack().isEmpty())) {
+            closing.close(mc);
+            closing = null;
+            return false;
+        }
+        var window = closing != null ? closing
+                : service != null && service.window.owns(h) ? service.window
+                : chests != null && chests.window.owns(h) ? chests.window : null;
+        if (window != null && h.getCursorStack().isEmpty() && !inventory.getCursorStack().isEmpty()) {
+            // An inventory visible behind our hidden window received a late correction.
+            window.close(mc);
+            return false;
+        }
+        boolean visible = mc.currentScreen instanceof HandledScreen<?>;
+        boolean busy = !h.getCursorStack().isEmpty() && (visible && draggingItem() || GhostHand.silentBusy(mc.player));
+        return cursor.recover(mc.player.getInventory(),inventory,h,window,visible && mc.player.isOnGround(),
+                busy,slot -> {
+                    swapDelay = 1;
+                    inventoryClick(h,slot,0,SlotActionType.PICKUP);
+                });
+    }
+
+    private void inventoryClick(ScreenHandler h, int slot, int button, SlotActionType type) {
+        if (h != equipmentHandler()) return;
+        if (h != mc.player.currentScreenHandler) {
+            h.onSlotClick(slot,button,type,mc.player);
+            h.sendContentUpdates(); // CreativeInventoryListener synchronizes both changed slots.
+        } else mc.interactionManager.clickSlot(h.syncId,slot,button,type,mc.player);
+    }
+
     static int useSlot(PlayerInventory inv,ScreenHandler handler,Item item) {
-        if (inv.getStack(PlayerInventory.OFF_HAND_SLOT).isOf(item)) return PlayerInventory.OFF_HAND_SLOT;
-        if (inv.getSelectedStack().isOf(item)) return inv.getSelectedSlot();
+        return useSlot(inv,handler,s -> s.isOf(item),false);
+    }
+
+    private int useSlot(Predicate<ItemStack> matches) {
+        var h = equipmentHandler();
+        return useSlot(mc.player.getInventory(),h,matches,cursor.blocked(h));
+    }
+
+    static int useSlot(PlayerInventory inv,ScreenHandler handler,Predicate<ItemStack> matches,boolean keepCursor) {
+        if (matches.test(inv.getStack(PlayerInventory.OFF_HAND_SLOT))) return PlayerInventory.OFF_HAND_SLOT;
+        if (matches.test(inv.getSelectedStack())) return inv.getSelectedSlot();
         for (int i=0; i<PlayerInventory.MAIN_SIZE; i++) {
-            if (inv.getStack(i).isOf(item) && (PlayerInventory.isValidHotbarIndex(i) || swapSlot(inv,handler,i) >= 0))
+            if (matches.test(inv.getStack(i)) && (PlayerInventory.isValidHotbarIndex(i) || swapSlot(inv,handler,i,keepCursor) >= 0))
                 return i;
         }
         return -1;
     }
 
     static int swapSlot(PlayerInventory inv,ScreenHandler handler,int slot) {
-        if (!handler.getCursorStack().isEmpty() || handler.getSlotIndex(inv,inv.getSelectedSlot()).isEmpty()) return -1;
-        return handler.getSlotIndex(inv,slot).orElse(-1);
+        return swapSlot(inv,handler,slot,false);
     }
 
-    Hand prepare(Item item) {
-        int slot = useSlot(mc.player.getInventory(),equipmentHandler(),item);
-        if (slot == PlayerInventory.OFF_HAND_SLOT) return Hand.OFF_HAND;
-        if (!equip(slot) || !mc.player.getMainHandStack().isOf(item)) return null;
+    private static int swapSlot(PlayerInventory inv,ScreenHandler handler,int slot,boolean keepCursor) {
+        if (slot < 0 || slot >= PlayerInventory.MAIN_SIZE) return -1;
+        var wanted = inv.getStack(slot);
+        if (!handler.getCursorStack().isEmpty()
+                && (!keepCursor || !wanted.isOf(Items.FIREWORK_ROCKET) && !usableWing(wanted))) return -1;
+        int source = handler.getSlotIndex(inv,slot).orElse(-1);
+        int target = handler.getSlotIndex(inv,inv.getSelectedSlot()).orElse(-1);
+        if (source < 0 || target < 0) return -1;
+        // A number-key SWAP leaves a stranded cursor untouched. Both stacks must fit without overflow.
+        var from = handler.getSlot(source);
+        var to = handler.getSlot(target);
+        var held = to.getStack();
+        if (!from.isEnabled() || !to.isEnabled() || !held.isEmpty()
+                && (!from.canInsert(held) || from.getMaxItemCount(held) < held.getCount())) return -1;
+        return to.canInsert(wanted) && to.getMaxItemCount(wanted) >= wanted.getCount() ? source : -1;
+    }
+
+    static boolean usableWing(ItemStack stack) {
+        return stack.isOf(Items.ELYTRA) && LivingEntity.canGlideWith(stack,EquipmentSlot.CHEST);
+    }
+
+    Hand prepareWing() { return prepare(ShipActions::usableWing); }
+
+    Hand prepare(Item item) { return prepare(stack -> stack.isOf(item)); }
+
+    private Hand prepare(Predicate<ItemStack> matches) {
+        int slot = useSlot(matches);
+        if (slot == PlayerInventory.OFF_HAND_SLOT) return matches.test(mc.player.getOffHandStack()) ? Hand.OFF_HAND : null;
+        if (!equip(slot) || !matches.test(mc.player.getMainHandStack())) return null;
         // Other modules can send a hotbar change without updating vanilla's cached slot.
         // Make interactItem synchronize even if the local hand already holds the rocket.
         ((ClientPlayerInteractionManagerAccessor)mc.interactionManager).yachiyoc$setLastSelectedSlot(-1);
@@ -371,23 +464,24 @@ final class ShipActions {
     boolean equip(int slot) {
         if (slot < 0 || slot >= PlayerInventory.MAIN_SIZE) return false;
         var inv = mc.player.getInventory();
-        if (PlayerInventory.isValidHotbarIndex(slot)) { inv.setSelectedSlot(slot); return true; }
-        var handler = equipmentHandler();
-        int source = swapSlot(inv,handler,slot);
-        if (source < 0 || GhostHand.silentBusy(mc.player)) return false;
-        if (handler != mc.player.currentScreenHandler) {
-            handler.onSlotClick(source,inv.getSelectedSlot(),SlotActionType.SWAP,mc.player);
-            handler.sendContentUpdates(); // CreativeInventoryListener synchronizes both changed slots.
-        } else {
-            mc.interactionManager.clickSlot(handler.syncId,source,inv.getSelectedSlot(),SlotActionType.SWAP,mc.player);
+        var wanted = inv.getStack(slot);
+        if (wanted.isEmpty()) return false;
+        if (PlayerInventory.isValidHotbarIndex(slot)) {
+            inv.setSelectedSlot(slot);
+            return inv.getSelectedSlot() == slot && ItemStack.areEqual(wanted,mc.player.getMainHandStack());
         }
+        var handler = equipmentHandler();
+        int source = swapSlot(inv,handler,slot,cursor.blocked(handler));
+        if (source < 0 || swapDelay > 0 || GhostHand.silentBusy(mc.player)) return false;
+        swapDelay = 4;
+        inventoryClick(handler,source,inv.getSelectedSlot(),SlotActionType.SWAP);
         return false; // observe the new hotbar contents before using the item
     }
 
     boolean equipMatching(Predicate<ItemStack> matches) {
-        if (mc.player.currentScreenHandler != mc.player.playerScreenHandler) return false;
+        if (equipmentHandler() != mc.player.playerScreenHandler || !mc.player.playerScreenHandler.getCursorStack().isEmpty()
+                || GhostHand.silentBusy(mc.player)) return false;
         if (matches.test(mc.player.getMainHandStack())) return true;
-        if (GhostHand.silentBusy(mc.player)) return false;
         if (!equip(find(matches)) || !matches.test(mc.player.getMainHandStack())) return false;
         // A direct hotbar switch by another module can leave vanilla's cached
         // slot pointing at our block. Let interactBlock sync the selection again.
@@ -580,7 +674,7 @@ final class ShipActions {
         return ShipLanding.blocked(landing, mc.world::isAir);
     }
 
-    BlockPos landingSite(boolean resupplying) {
+    BlockPos landingSite(boolean resupplying, double minY) {
         boolean mining = resupplying && needsBlocks();
         var p = mc.player.getBlockPos();
         int reach = Math.min(160, mc.options.getViewDistance().getValue() * 16);
@@ -589,8 +683,8 @@ final class ShipActions {
                 for (int dz = -r; dz <= r; dz += 8) {
                     if (Math.max(Math.abs(dx), Math.abs(dz)) != r) continue;
                     BlockPos floor = surface(p.getX()+dx, p.getZ()+dz);
-                    if (floor == null || !mc.world.getBlockState(floor).isOf(Blocks.END_STONE)) continue;
-                    if (!flatLanding(floor)) continue;
+                    if (floor == null || floor.getY()+1 < minY || !mc.world.getBlockState(floor).isOf(Blocks.END_STONE)) continue;
+                    if (!flatLanding(floor,!resupplying)) continue;
                     if (resupplying && !(mining ? ShipQuarry.canLand(this,floor) : ShipQuarry.largeIsland(floor,this::endStoneAt))) continue;
                     if (safeColumn(floor)) return floor.up();
                 }
@@ -604,12 +698,17 @@ final class ShipActions {
                 && mc.world.getBlockState(pos).isOf(Blocks.END_STONE);
     }
 
-    private boolean flatLanding(BlockPos floor) {
+    boolean safeIdleSite(BlockPos feet) {
+        return flatLanding(feet.down(),true);
+    }
+
+    private boolean flatLanding(BlockPos floor, boolean requireEndStone) {
         // Reject uneven landing pads before scanning the entire approach cylinder.
         for (int dx=-2; dx<=2; dx++) for (int dz=-2; dz<=2; dz++) {
             int x = floor.getX()+dx, z = floor.getZ()+dz;
             if (!mc.world.getChunkManager().isChunkLoaded(x >> 4,z >> 4)
-                    || mc.world.getTopY(Heightmap.Type.WORLD_SURFACE,x,z) != floor.getY()+1) return false;
+                    || mc.world.getTopY(Heightmap.Type.WORLD_SURFACE,x,z) != floor.getY()+1
+                    || requireEndStone && !mc.world.getBlockState(floor.add(dx,0,dz)).isOf(Blocks.END_STONE)) return false;
         }
         return true;
     }
@@ -798,6 +897,9 @@ final class ShipActions {
     }
 
     boolean interact(BlockHitResult hit) {
+        if (!equipmentHandler().getCursorStack().isEmpty()) return false;
+        // A silent swap can leave vanilla's cached selection stale between aiming and placement.
+        ((ClientPlayerInteractionManagerAccessor)mc.interactionManager).yachiyoc$setLastSelectedSlot(-1);
         if (!mc.interactionManager.interactBlock(mc.player, Hand.MAIN_HAND, hit).isAccepted()) return false;
         mc.player.swingHand(Hand.MAIN_HAND);
         return true;

@@ -30,7 +30,7 @@ final class ShipQuarry {
     private List<BlockPos> candidates;
     private final int goal;
     private int stalled, before, resumeDelay;
-    private BlockPos digging, walkingTo;
+    private BlockPos currentSite, digging, walkingTo;
     private SiteSearch search;
     private double bestDistance;
     String problem;
@@ -38,7 +38,8 @@ final class ShipQuarry {
     private ShipQuarry(ShipActions a,List<BlockPos> candidates) {
         this.a = a;
         mc = a.mc;
-        sites.add(mc.player.getSteppingPos());
+        currentSite = mc.player.getSteppingPos();
+        sites.add(currentSite);
         this.candidates = candidates;
         goal = stones() + a.stock.mineBlocks.get().intValue();
     }
@@ -195,6 +196,33 @@ final class ShipQuarry {
 
     private boolean fail(String key) { problem = key; return true; }
 
+    void retryAfterFailure() {
+        stop();
+        problem = null;
+        digging = walkingTo = null;
+        search = null;
+        stalled = resumeDelay = 0;
+        // Restart the search budget without increasing the original pickup goal.
+        sites.clear();
+        sites.add(currentSite);
+        int needed = goal - stones();
+        if (needed > 0 && candidates.isEmpty() && largeIsland(currentSite,a::endStoneAt))
+            candidates = available(currentSite,needed,a::endStoneAt,mc.world::isAir);
+    }
+
+    BlockPos returnSite() {
+        return returnSite(currentSite,a::clearSpace);
+    }
+
+    // A walking destination may still be unreachable. Return to the last site
+    // we actually reached, adjusting for any changes to its surface.
+    static BlockPos returnSite(BlockPos floor,Predicate<BlockPos> clearFeet) {
+        BlockPos feet = floor.up();
+        for (var p : BlockPos.iterateOutwards(feet,5,1,5))
+            if (clearFeet.test(p)) return p.toImmutable();
+        return feet; // Keep the known location while the island is out of view.
+    }
+
     private boolean retry() {
         stop();
         digging = walkingTo = null;
@@ -225,6 +253,7 @@ final class ShipQuarry {
             // Recheck terrain and inventory after walking. A late pickup reduces the work here.
             if (!largeIsland(walkingTo,a::endStoneAt) || !exposed(walkingTo,a::endStoneAt,mc.world::isAir))
                 return retry();
+            currentSite = walkingTo;
             candidates = available(walkingTo,needed,a::endStoneAt,mc.world::isAir);
             walkingTo = null;
             stalled = 0;

@@ -23,7 +23,7 @@ final class ShipChests {
     private final List<BlockPos> targets;
     private final BlockPos cabin;
     private final List<ShipTransfer> transfers = new ArrayList<>();
-    private final ShipWindow window = new ShipWindow();
+    final ShipWindow window = new ShipWindow();
     private int index, ticks, nextSlot, retryAt;
     private boolean verifying;
     boolean skipped;
@@ -51,6 +51,11 @@ final class ShipChests {
 
     void close() {
         window.close(mc);
+        retryAt = 0;
+    }
+
+    void interruptedByFall() {
+        a.closeWhenEmpty(window);
         retryAt = 0;
     }
 

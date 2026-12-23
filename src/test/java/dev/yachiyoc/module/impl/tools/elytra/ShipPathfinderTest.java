@@ -74,6 +74,7 @@ public final class ShipPathfinderTest {
         ShipChestChecks.verify();
         ShipQuarryChecks.verify();
         ShipWithdrawalChecks.verify();
+        ShipCursorChecks.run();
         checkBoxUnderBeam();
         var skull = blocks.get(new BlockPos(6,8,0)).getFirst();
         for (Direction aft:Direction.Type.HORIZONTAL) {
@@ -95,6 +96,13 @@ public final class ShipPathfinderTest {
         checkMiningRoute(blocks,bowHull,deck,target,mount);
         checkMiningDetour(blocks,bowHull,deck,target,mount);
         checkFallLanding(blocks,target);
+        // A false airborne tick after touchdown must not restart the glide, including on a skull.
+        var feet = Box.of(target.add(0,.3,0),.6,.6,.6);
+        Vec3d contact = ShipLanding.floorBelow(feet,6,p -> blocks.getOrDefault(p,List.of()));
+        assert ShipLanding.touchingFloor(feet.minY,contact);
+        assert !ShipLanding.touchingFloor(feet.minY+.05,contact);
+        assert !ShipLanding.touchingFloor(feet.minY,null);
+        assert ShipLanding.touchingFloor(120,new Vec3d(392.5,120,-7.5));
         var hull = blocks.entrySet().stream()
                 .flatMap(entry -> entry.getValue().stream().map(box -> box.offset(entry.getKey()))).toList();
         Predicate<Box> clearOfHull = area -> hull.stream().noneMatch(area::intersects);
@@ -561,7 +569,7 @@ public final class ShipPathfinderTest {
         planner=new FlightAvoidance(b -> b.minY>=70 && !wall.intersects(b));
         Vec3d velocity=motion.velocity();
         for (int tick=0;tick<22;tick++) {
-            assert !takeoff.landedBackThreeTimes(body,false);
+            takeoff.updateLaunch(body,true);
             var flying=new FlightAvoidance.Motion(body,velocity,.08,tick>0,tick==0);
             course=planner.steerLaunch(flying,direct,takeoff.launchCourse(),preview,target);
             if (tick==0) {
@@ -584,12 +592,26 @@ public final class ShipPathfinderTest {
         course=planner.steerLaunch(motion,direct,launch,preview,target);
         assert !course.equals(direct) && preview.forward.blocked : "Boosted into a low ceiling";
 
-        // A standing tick is not a failed jump. Count completed returns to the site.
-        for (int attempt=1;attempt<=3;attempt++) {
+        // Failed launches must remain retryable, including after repeated server corrections.
+        for (int attempt=1;attempt<=20;attempt++) {
             assert takeoff.choose(deck,Vec3d.ZERO,0,-65,true)!=null;
-            assert !takeoff.landedBackThreeTimes(deck,true) && !takeoff.landedBackThreeTimes(deck.offset(0,.8,0),false);
-            assert takeoff.landedBackThreeTimes(deck,true)==(attempt==3);
+            takeoff.updateLaunch(deck.offset(0,.8,0),false);
+            assert takeoff.initialJump();
+            takeoff.updateLaunch(deck,false);
+            assert takeoff.launchCourse()!=null;
+            assert !takeoff.canJoinCruise(deck,Vec3d.ZERO,0,-65,false);
         }
+        takeoff.updateLaunch(deck.offset(0,1.2,0),true);
+        takeoff.updateLaunch(deck.offset(0,2,0),false);
+        assert !takeoff.initialJump() && takeoff.launchCourse()!=null : "Reopen mid-boost without waiting for an apex";
+        takeoff.updateLaunch(deck.offset(0,12,0),true);
+        assert takeoff.launchCourse()==null;
+        assert !ShipTakeoff.recovered(5,5,false,true);
+        assert !ShipTakeoff.recovered(17,5,false,false);
+        assert !ShipTakeoff.recovered(17,5,true,true);
+        assert ShipTakeoff.recovered(17,5,false,true);
+        assert !ShipTakeoff.recovered(17,32,false,true);
+        assert ShipTakeoff.recovered(44,32,false,true);
     }
 
     private static void checkAirborneShipArrival(BlockPos deck, Predicate<Box> clear) {

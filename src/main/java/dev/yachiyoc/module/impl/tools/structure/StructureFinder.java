@@ -17,6 +17,8 @@ import net.minecraft.util.*;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.world.World;
 import net.minecraft.world.dimension.DimensionOptions;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import java.nio.file.Path;
 import java.io.IOException;
 import java.util.*;
@@ -24,6 +26,7 @@ import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 
 public final class StructureFinder extends Module {
+    private static final Logger LOGGER = LoggerFactory.getLogger(StructureFinder.class);
     public static final String ID = "structure_finder";
     public static final int MIN_RADIUS = 16, MAX_RADIUS = 8192;
     enum Mode { RANGE, REALTIME }
@@ -88,7 +91,7 @@ public final class StructureFinder extends Module {
         } catch (Exception e) {
             // Xaero initializes its session after the connection opens.
             retryCleanupTicks = 200;
-            org.slf4j.LoggerFactory.getLogger(StructureFinder.class).debug("Waiting to clear container waypoints", e);
+            LOGGER.debug("Waiting to clear container waypoints", e);
         }
     }
 
@@ -290,6 +293,36 @@ public final class StructureFinder extends Module {
         return submit(filters, origin.toImmutable(), count, radius.get().intValue());
     }
 
+    static List<StructureResult> resolveHits(PredictionServer sim, List<StructureSearch.Hit> hits,
+                                             Map<String, StructureResult> known, boolean calculateLoot, Runnable check) {
+        var results = new ArrayList<StructureResult>(hits.size());
+        for (var hit : hits) {
+            check.run();
+            var result = hit.result();
+            if (!calculateLoot) {
+                results.add(result);
+                continue;
+            }
+            var previous = known.get(result.key());
+            if (previous != null && previous.lootComputed()) {
+                // An older archive may still list an unreachable ship. Reuse only the containers.
+                results.add(result.withLoot(previous.containers()));
+                continue;
+            }
+            var world = sim.getWorld(RegistryKey.of(RegistryKeys.WORLD, Identifier.of(result.dimension())));
+            try {
+                result = result.withLoot(sim.trace.read(world, hit, check));
+            } catch (CancellationException e) {
+                throw e;
+            } catch (RuntimeException e) {
+                // Keep the waypoint with lootComputed=false so a later scan can retry.
+                LOGGER.warn("Could not predict loot for {} at {}", result.key(), result.position(), e);
+            }
+            results.add(result);
+        }
+        return results;
+    }
+
     private CompletableFuture<List<StructureResult>> submit(Map<RegistryKey<World>, StructureFilter> filters,
                                                               BlockPos origin, int count, int blocks) {
         var mc = MinecraftClient.getInstance();
@@ -324,7 +357,7 @@ public final class StructureFinder extends Module {
                     var archive = new StructureArchive(directory, src.archiveScope(), seed);
                     var known = archive.load();
                     check.run();
-                    var results = new ArrayList<StructureResult>();
+                    List<StructureResult> results;
                     var sim = prediction(new Context(src, seed, generators, ticket), services);
                     try {
                         check.run();
@@ -332,19 +365,8 @@ public final class StructureFinder extends Module {
                         for (var entry : filters.entrySet()) {
                             scans.add(new StructureSearch(sim.getWorld(entry.getKey()), origin.getX(), origin.getZ(), entry.getValue(), check));
                         }
-                        for (var hit : StructureSearch.find(scans, blocks, count, count == 0 ? Set.of() : known.cached())) {
-                            check.run();
-                            var result = hit.result();
-                            if (calculateLoot) {
-                                var previous = known.structures().get(result.key());
-                                if (previous != null && previous.lootComputed()) result = previous;
-                                else {
-                                    var world = sim.getWorld(RegistryKey.of(RegistryKeys.WORLD, Identifier.of(result.dimension())));
-                                    result = result.withLoot(sim.trace.read(world, hit, check));
-                                }
-                            }
-                            results.add(result);
-                        }
+                        var hits = StructureSearch.find(scans, blocks, count, count == 0 ? Set.of() : known.cached());
+                        results = resolveHits(sim, hits, known.structures(), calculateLoot, check);
                     } finally {
                         if (count == 0 || ticket != generation.get() || worker.isShutdown()) releasePrediction();
                         else idleClose = worker.schedule(this::releasePrediction, 45, TimeUnit.SECONDS);

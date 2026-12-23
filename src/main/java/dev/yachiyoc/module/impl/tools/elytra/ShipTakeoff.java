@@ -68,15 +68,14 @@ final class ShipTakeoff {
     private final Predicate<Box> clear;
     private Course course;
     private Box launchSite;
-    private boolean guidingLaunch;
-    private boolean leftGround;
-    private int failedJumps;
+    private boolean guidingLaunch, opened;
 
     ShipTakeoff(Predicate<Box> clear) {
         this.clear = clear;
     }
 
     Course launchCourse() { return guidingLaunch ? course : null; }
+    boolean initialJump() { return guidingLaunch && !opened; }
 
     static boolean readyToDeploy(double verticalSpeed, boolean jumpedLastTick) {
         // At the highest position gravity has already made the next step non-positive.
@@ -84,19 +83,16 @@ final class ShipTakeoff {
         return verticalSpeed <= 0 && !jumpedLastTick;
     }
 
-    boolean landedBackThreeTimes(Box body, boolean grounded) {
-        if (!guidingLaunch) return false;
-        Vec3d displacement=body.getCenter().subtract(launchSite.getCenter());
-        if (displacement.y>=8 || displacement.horizontalLengthSquared()>=8*8) {
-            guidingLaunch=false;
-            leftGround=false;
-            failedJumps=0;
-        } else if (!grounded) leftGround=true;
-        else if (leftGround) {
-            leftGround=false;
-            return ++failedJumps>=3;
-        }
-        return false;
+    void updateLaunch(Box body, boolean gliding) {
+        if (!guidingLaunch) return;
+        if (gliding) opened = true;
+        Vec3d displacement = body.getCenter().subtract(launchSite.getCenter());
+        if (displacement.y >= 8 || displacement.horizontalLengthSquared() >= 8*8) guidingLaunch = false;
+    }
+
+    // Leave enough room for a correction before returning to the interrupted approach.
+    static boolean recovered(double y, double threshold, boolean grounded, boolean gliding) {
+        return !grounded && gliding && y >= threshold + LAUNCH_CLEARANCE;
     }
 
     Course choose(Box body, Vec3d velocity, float targetYaw, float climbPitch, boolean grounded) {
@@ -111,6 +107,7 @@ final class ShipTakeoff {
         if (grounded) {
             launchSite = body;
             guidingLaunch = true;
+            opened = false;
         }
         Course direct = new Course(targetYaw, climbPitch);
         if (course != null && !course.equals(direct)

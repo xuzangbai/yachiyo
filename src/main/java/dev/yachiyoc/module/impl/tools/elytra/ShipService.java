@@ -1,6 +1,5 @@
 package dev.yachiyoc.module.impl.tools.elytra;
 
-import dev.yachiyoc.mixin.ClientPlayerInteractionManagerAccessor;
 import dev.yachiyoc.platform.Debug;
 import net.minecraft.block.*;
 import net.minecraft.component.DataComponentTypes;
@@ -28,7 +27,7 @@ final class ShipService {
     final AutoElytra owner;
     private final ShipStock stock;
     private final ShipLoot loot;
-    private final ShipWindow window = new ShipWindow();
+    final ShipWindow window = new ShipWindow();
     final ShipActions a;
     final net.minecraft.client.MinecraftClient mc;
     Step step = Step.PLAN;
@@ -90,9 +89,39 @@ final class ShipService {
     }
     void close() { window.close(mc); }
     void interruptedByFall() {
-        close();
+        a.closeWhenEmpty(window);
         if (step == Step.INVENTORY || step == Step.OPEN || step == Step.REOPEN) change(Step.REOPEN);
         returnToContainer = step == Step.REOPEN || step == Step.PLACE || step == Step.BREAK;
+    }
+    void retryAfterFailure() {
+        interruptedByFall();
+        age = repairAge = groundedTicks = retryAt = lostSightTicks = 0;
+        problem = null;
+        siteOrigin = null;
+        triedSites.clear();
+        if (owner.trip.placed == null) {
+            // Includes a failure reported by finishPickup after the box was already recovered.
+            returnToContainer = false;
+            change(Step.PLAN);
+            return;
+        }
+        // Keep pending transfers, the packing snapshot and the original drop receipt across retries.
+        if (!mc.world.getChunkManager().isChunkLoaded(pos.getX()>>4,pos.getZ()>>4)) return;
+        var state = mc.world.getBlockState(pos);
+        if (step == Step.PLACE) {
+            if (isContainer(state)) change(Step.REOPEN);
+            else a.watch(pos); // An acknowledgement may have been lost with the placement.
+        } else if (step == Step.REOPEN && state.isAir()) {
+            // A box can disappear while its screen is being recovered. Look for the
+            // missing drop using the same checks as a resumed placement.
+            returnToContainer = false;
+            recovery = true;
+            if (kind == Kind.ENDER) enderPickup = new EnderPickup();
+            change(Step.PICKUP);
+        } else if (step == Step.BREAK && state.isAir()) {
+            returnToContainer = false;
+            change(Step.PICKUP);
+        } else if (step == Step.PICKUP && isContainer(state)) recovery = true;
     }
     static Kind classify(ShipStock stock,ItemStack s) {
         if (!(s.getItem() instanceof BlockItem b && b.getBlock() instanceof ShulkerBoxBlock)) return null;
@@ -271,9 +300,8 @@ final class ShipService {
                 if (owner.trip.placed == null) {
                     owner.trip.placed = new ExpeditionLog.Placed(kind.name(),pos.getX(),pos.getY(),pos.getZ(),
                             Registries.ITEM.getId(item).toString(),before,placedName);
-                    owner.persist();
+                    if (!owner.persist()) break;
                 }
-                ((ClientPlayerInteractionManagerAccessor)mc.interactionManager).yachiyoc$setLastSelectedSlot(-1);
                 a.watch(pos);
                 if (a.interact(hit)) a.sent();
                 retryAt = age+6;
@@ -461,8 +489,13 @@ final class ShipService {
                 swapButton = -1;
             } else {
                 int moved = transfer.confirmed(h);
-                if (moved == 0 || requested > 0 && moved != requested) problem = "no_space";
-                else if (requested > 0) remaining -= moved;
+                // A rejected split can leave all or just part of the requested amount at the source.
+                // Only charge the observed move and retry an unchanged source from this fresh snapshot.
+                if (requested > 0) {
+                    if (moved > requested || moved == 0 && !ItemStack.areEqual(transfer.source(),
+                            h.getSlot(transfer.slot()).getStack())) problem = "no_space";
+                    remaining = Math.max(0,remaining-moved);
+                } else if (moved == 0) problem = "no_space";
                 else if (kind == Kind.MISC) loot.packed(transfer.source(),moved);
             }
             requested = 0;
@@ -507,14 +540,21 @@ final class ShipService {
         }
         transfer = ShipTransfer.start(h,slot);
         if (supplies) {
-            requested = ShipWithdrawal.move(mc,h,slot,remaining,kind == Kind.ENDER);
-            if (!h.getCursorStack().isEmpty()) { stop("cursor"); return; }
-            if (requested <= 0) {
+            window.pickup = transfer;
+            requested = remaining;
+            int moved = ShipWithdrawal.move(mc,h,slot,remaining,kind == Kind.ENDER);
+            if (!h.getCursorStack().isEmpty()) {
+                interruptedByFall();
+                return;
+            }
+            if (moved <= 0) {
                 transfer = null;
+                requested = 0;
                 problem = "no_space";
                 close(); a.watch(pos); change(Step.BREAK);
                 return;
             }
+            requested = moved;
         } else if (swapButton >= 0) {
             swappedStack = h.getSlot(h.slots.size()-9+swapButton).getStack().copy();
             mc.interactionManager.clickSlot(h.syncId, slot, swapButton, SlotActionType.SWAP, mc.player);

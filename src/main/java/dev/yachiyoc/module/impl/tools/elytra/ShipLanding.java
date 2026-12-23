@@ -43,6 +43,12 @@ final class ShipLanding {
         return (fallen + remaining + 1.0e-6 - safeDistance) * multiplier >= 1;
     }
 
+    // The tick after a glide touches down can have onGround=false even while
+    // the feet still rest exactly on the collision surface. Do not re-open there.
+    static boolean touchingFloor(double feetY, Vec3d floor) {
+        return floor != null && Math.abs(feetY-floor.y) < 1.0e-4;
+    }
+
     static Vec3d glideAim(Vec3d anchor, Vec3d velocity) {
         // Counter lateral momentum before crossing the landing point.
         return anchor.subtract(velocity.multiply(4,0,4));

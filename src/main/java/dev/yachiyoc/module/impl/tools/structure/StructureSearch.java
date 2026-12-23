@@ -13,6 +13,9 @@ import java.util.function.Consumer;
 
 final class StructureSearch {
     static final int WORLD_EDGE = 29_999_984;
+    // ChunkGenerator.addStructureReferences only links starts within this square (8 chunks in 1.21.11).
+    private static final int REFERENCE_REACH = ChunkSectionPos.getBlockCoord(ChunkGenerationSteps.GENERATION
+            .get(ChunkStatus.STRUCTURE_REFERENCES).getAdditionalLevel(ChunkStatus.STRUCTURE_STARTS));
     // Vanilla end cities recurse at most eight levels. A level's horizontal pieces plus
     // the final bridge-to-ship offset fit conservatively within 128 blocks per level.
     private static final int SHIP_SEARCH_MARGIN = 8 * 128;
@@ -125,21 +128,27 @@ final class StructureSearch {
         }
     }
 
+    private static boolean canPlacePiece(ChunkPos start, BlockBox box) {
+        // A long bridge can put the entire ship outside the city's reach. Edge chunks can still place part of it.
+        return box.intersectsXZ(start.getStartX() - REFERENCE_REACH, start.getStartZ() - REFERENCE_REACH,
+                start.getEndX() + REFERENCE_REACH, start.getEndZ() + REFERENCE_REACH);
+    }
+
     private void addTargets(StructureStart start, Set<String> excluded, List<Hit> hits) {
         var registry = world.getRegistryManager().getOrThrow(RegistryKeys.STRUCTURE);
         String id = registry.getId(start.getStructure()).toString();
         if (!filter.includes(id)) return;
+        var chunk = start.getPos();
         BlockBox shipBox = null;
         if (id.equals("minecraft:end_city")) {
             for (var piece : start.getChildren()) {
                 String template = piece.toNbt(StructureContext.from(world)).getString("Template", "");
-                if (template.equals("ship") || template.endsWith("/ship")) {
+                if ((template.equals("ship") || template.endsWith("/ship")) && canPlacePiece(chunk, piece.getBoundingBox())) {
                     shipBox = piece.getBoundingBox();
                     break;
                 }
             }
         }
-        var chunk = start.getPos();
         var pos = chunk.getCenterAtY(start.getChildren().getFirst().getBoundingBox().getCenter().getY());
         String dimension = world.getRegistryKey().getValue().toString();
         var ship = shipBox == null ? null : StructureResult.Position.of(shipBox.getCenter());

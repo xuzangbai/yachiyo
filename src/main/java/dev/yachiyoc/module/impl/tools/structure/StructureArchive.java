@@ -18,7 +18,8 @@ final class StructureArchive {
     record State(Map<String, StructureResult> structures, Set<String> cached) {
         void remember(StructureResult result) {
             cached.add(result.key());
-            structures.merge(result.key(), result, (old, fresh) -> fresh.lootComputed() ? fresh : old);
+            structures.merge(result.key(), result, (old, fresh) -> old.lootComputed() && !fresh.lootComputed()
+                    ? fresh.withLoot(old.containers()) : fresh);
         }
     }
     private record Location(StructureResult.Position position, StructureResult.Position ship) {}

@@ -11,6 +11,8 @@ import net.minecraft.world.World;
 import net.minecraft.world.chunk.ChunkStatus;
 import java.nio.file.Files;
 import java.util.*;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
 public final class StructureFixtures {
@@ -72,6 +74,51 @@ public final class StructureFixtures {
         }
     }
 
+    private static void checkShipPlacement(PredictionServer server, StructureSearch.Hit vessel) {
+        var end = server.getWorld(World.END);
+        var ships = StructureFilter.of(List.of("end_ship"));
+        // Seed 42. The city plans a ship 9-10 chunks west, entirely outside its structure references.
+        var missing = new Position(-17073, 145, -49518);
+        var city = new StructureSearch(end, -16920, -49512, StructureFilter.of(List.of("end_city/no_ship")), () -> {})
+                .find(0, 0, Set.of()).getFirst();
+        var box = city.start().getChildren().stream().map(piece -> piece.getBoundingBox())
+                .filter(b -> Position.of(b.getCenter()).equals(missing)).findFirst().orElseThrow();
+        var search = new StructureSearch(end, missing.x(), missing.z(), ships, () -> {});
+        if (city.result().ship() != null || !search.find(16, 0, Set.of()).isEmpty()
+                || search.find(0, 1, Set.of()).getFirst().result().position().equals(missing))
+            throw new AssertionError("Unplaced ship in city, range or nearest results");
+
+        // This ship's center is outside the limit, but part of its hull is in the eighth chunk.
+        var edge = new StructureSearch(end, 44198, 11158, ships, () -> {}).find(0, 0, Set.of()).getFirst();
+        if (!edge.result().position().equals(new Position(44198, 157, 11158)))
+            throw new AssertionError("Lost partially generated ship");
+
+        // Force the old missing-placement failure while reading loot. The next hit must still be processed.
+        var unplaced = new StructureSearch.Hit(city.start(), city.result(), box);
+        var batch = StructureFinder.resolveHits(server, List.of(unplaced, vessel), Map.of(), true, () -> {});
+        if (!batch.getFirst().equals(city.result()) || !batch.getLast().lootComputed()
+                || batch.getLast().containers().size() != 2)
+            throw new AssertionError("Failed loot must remain uncomputed without interrupting the batch");
+
+        var current = city.result();
+        var legacy = new StructureResult(current.dimension(), current.structure(), current.chunkX(), current.chunkZ(),
+                current.position(), missing, true, List.of());
+        var state = new StructureArchive.State(new LinkedHashMap<>(), new LinkedHashSet<>());
+        state.remember(legacy);
+        var cached = StructureFinder.resolveHits(server, List.of(city), state.structures(), true, () -> {}).getFirst();
+        state.remember(current);
+        if (!cached.equals(current.withLoot(List.of())) || !cached.equals(state.structures().get(current.key())))
+            throw new AssertionError("Cached loot restored an unplaced ship");
+
+        var checks = new AtomicInteger();
+        try {
+            StructureFinder.resolveHits(server, List.of(vessel), Map.of(), true, () -> {
+                if (checks.incrementAndGet() == 2) throw new CancellationException();
+            });
+            throw new AssertionError("Loot lookup ignored cancellation");
+        } catch (CancellationException expected) {}
+    }
+
     public static void withWorld(Consumer<ServerWorld> checks) throws Exception {
         try (var server = openServer()) {
             checks.accept(server.getOverworld());
@@ -94,6 +141,7 @@ public final class StructureFixtures {
             var vessels = new StructureSearch(end, anchor.x(), anchor.z(),
                     StructureFilter.of(List.of("minecraft:end_ship")), () -> {});
             var vessel = vessels.find(0, 0, Set.of()).getFirst();
+            checkShipPlacement(server, vessel);
             if (!vessel.result().position().equals(anchor) || !vessel.result().structure().equals("minecraft:end_ship")
                     || ship.result().position().distanceSq(anchor.x(), anchor.z()) <= 16 * 16
                     || !vessels.find(0, 1, Set.of()).getFirst().result().equals(vessel.result()))

@@ -18,11 +18,13 @@ final class ShipWindow {
     private ScreenHandlerType<?> expected;
     private int id = -1;
     private ScreenHandler synced;
+    ShipTransfer pickup;
 
     void reset() {
         expected = null;
         id = -1;
         synced = null;
+        pickup = null;
     }
 
     boolean interact(ShipActions a,BlockHitResult hit,ScreenHandlerType<?> type) {
@@ -59,9 +61,9 @@ final class ShipWindow {
         if (syncId == id && owns(h)) synced = h;
     }
 
-    boolean ready(ScreenHandler h) {
-        return h == synced && h.getCursorStack().isEmpty();
-    }
+    boolean synced(ScreenHandler h) { return h == synced; }
+
+    boolean ready(ScreenHandler h) { return synced(h) && h.getCursorStack().isEmpty(); }
 
     boolean busy(PlayerScreenHandler inventory,ScreenHandler current) {
         return !inventory.getCursorStack().isEmpty() || !inventory.getCraftingInput().isEmpty()
@@ -72,8 +74,8 @@ final class ShipWindow {
         var player = mc.player;
         var h = player.currentScreenHandler;
         if (!busy(player.playerScreenHandler,h)) return false;
-        // Release a hidden handler so the user can resume dragging or crafting in their inventory.
-        if (owns(h)) close(mc);
+        // Keep a stuck cursor in its original window until it can be returned safely.
+        if (owns(h) && h.getCursorStack().isEmpty()) close(mc);
         return true;
     }
 
