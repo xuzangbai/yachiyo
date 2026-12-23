@@ -7,7 +7,7 @@
   "authors": [
     "YachiyoC"
   ],
-  "license": "MIT",
+  "license": "GPL-3.0-only",
   "environment": "client",
   "icon": "assets/yachiyoc/icon.png",
   "entrypoints": {

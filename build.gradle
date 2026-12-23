@@ -92,6 +92,12 @@ java {
     withSourcesJar()
 }
 
+['jar', 'sourcesJar'].each { taskName ->
+    tasks.named(taskName, Jar) {
+        from('LICENSE')
+    }
+}
+
 tasks.register('sonarGeometryTest', JavaExec) {
     dependsOn testClasses
     classpath = sourceSets.test.runtimeClasspath
