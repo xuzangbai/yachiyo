@@ -1,5 +1,7 @@
 package dev.yachiyoc.module.impl.tools.elytra;
 
+import dev.yachiyoc.item.ItemSwitchController;
+
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
@@ -52,10 +54,8 @@ final class ShipWithdrawal {
     static int move(MinecraftClient mc, ScreenHandler h, int source, int limit, boolean ender) {
         if (mc.player == null || mc.player.currentScreenHandler != h || mc.interactionManager == null
                 || source < 0 || source >= 27 || !h.getSlot(source).canTakeItems(mc.player)) return 0;
-        return move(h,source,limit,ender,(slot,button,type) -> {
-            if (mc.player != null && mc.player.currentScreenHandler == h && mc.interactionManager != null)
-                mc.interactionManager.clickSlot(h.syncId,slot,button,type,mc.player);
-        });
+        return move(h,source,limit,ender,(slot,button,type) ->
+                ItemSwitchController.ELYTRA.click(h,slot,button,type));
     }
 
     static int move(ScreenHandler h, int source, int limit, boolean ender, Click click) {

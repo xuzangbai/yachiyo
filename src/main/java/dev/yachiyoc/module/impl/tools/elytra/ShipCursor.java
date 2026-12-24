@@ -15,6 +15,9 @@ final class ShipCursor {
     private int stable, retry;
     boolean full;
 
+    // No click took place. Revalidate the stack next tick without the retry cooldown.
+    void deferred() { retry = 0; }
+
     boolean recover(PlayerInventory inv, PlayerScreenHandler inventory, ScreenHandler h, ShipWindow window,
                     boolean visible, boolean dragging, IntConsumer click) {
         full = false;

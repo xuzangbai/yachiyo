@@ -47,6 +47,7 @@ public final class ClickGuiScreen extends Screen {
     private final List<ModuleCard> visibleCards = new ArrayList<>();
     private final HudRailButton hudRail = new HudRailButton("hud.yachiyoc.editor.short");
     private final HudRailButton rotationRail = new HudRailButton("ui.yachiyoc.rotation_priority.title");
+    private final HudRailButton itemRail = new HudRailButton("ui.yachiyoc.item_switch.title");
     private ModuleSettingsWindow moduleWindow;
     private final Anim open = new Anim(0.0F, 280L, Easing.OUT_EXPO);
     private final Anim switchAnim = new Anim(1.0F, 240L, Easing.OUT_EXPO);
@@ -155,8 +156,8 @@ public final class ClickGuiScreen extends Screen {
         search.setBounds(contentX + contentWidth - 176.0F, contentY + 4.0F, 172.0F, Theme.SEARCH_HEIGHT);
 
         float tabTop = sidebarY + 24.0F;
-        // Keep both editor shortcuts in view while the category list scrolls independently.
-        railActionsY = sidebarY + sidebarHeight - 32.0F;
+        // Scroll only the category list. Both rows of editor shortcuts remain pinned.
+        railActionsY = sidebarY + sidebarHeight - 60.0F;
         float available = railActionsY - 6.0F - tabTop;
         float tabHeight = Math.clamp((available + Theme.TAB_GAP) / tabs.size() - Theme.TAB_GAP,
                 21.0F, (float) Theme.TAB_HEIGHT);
@@ -179,6 +180,7 @@ public final class ClickGuiScreen extends Screen {
         float hudWidth = tabWidth * .30F;
         hudRail.setBounds(tabX, railActionsY, hudWidth, 24);
         rotationRail.setBounds(tabX + hudWidth + 4, railActionsY, tabWidth - hudWidth - 4, 24);
+        itemRail.setBounds(tabX, railActionsY + 28, tabWidth, 24);
 
         List<ModuleCard> filtered = visibleCards.stream().filter(card -> search.matches(card.module())).toList();
         float total = 0.0F;
@@ -313,6 +315,7 @@ public final class ClickGuiScreen extends Screen {
         Render2D.unscissor(ctx);
         hudRail.render(ctx, mouseX, mouseY);
         rotationRail.render(ctx, mouseX, mouseY);
+        itemRail.render(ctx, mouseX, mouseY);
 
         // footer
         Render2D.horizontalLine(ctx, windowX + Theme.PADDING, windowY + windowHeight - 24.0F,
@@ -433,6 +436,10 @@ public final class ClickGuiScreen extends Screen {
             }
             if (rotationRail.mouseClicked(click)) {
                 this.client.setScreen(new RotationPriorityScreen(this));
+                return true;
+            }
+            if (itemRail.mouseClicked(click)) {
+                ItemSwitchScreen.open();
                 return true;
             }
         }

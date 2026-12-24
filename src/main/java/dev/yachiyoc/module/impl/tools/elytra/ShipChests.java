@@ -1,5 +1,7 @@
 package dev.yachiyoc.module.impl.tools.elytra;
 
+import dev.yachiyoc.item.ItemSwitchController;
+
 import net.minecraft.block.Blocks;
 import net.minecraft.block.ChestBlock;
 import net.minecraft.block.enums.ChestType;
@@ -88,6 +90,10 @@ final class ShipChests {
         }
         if (!window.ready(h)) return false;
 
+        if (!ItemSwitchController.ELYTRA.acquire()) {
+            ticks--;
+            return false;
+        }
         // Reopen once after the batch, even if all predicted clicks were accepted silently.
         if (verifying) {
             for (var transfer : transfers) {
@@ -103,7 +109,7 @@ final class ShipChests {
             if (!stock.take(stack)) continue;
             if (!space(h,stack)) { skipped = true; continue; }
             transfers.add(ShipTransfer.start(h,slot));
-            mc.interactionManager.clickSlot(h.syncId,slot,0,SlotActionType.QUICK_MOVE,mc.player);
+            ItemSwitchController.ELYTRA.click(h,slot,0,SlotActionType.QUICK_MOVE);
             return false;
         }
         if (transfers.isEmpty()) return advance(false);

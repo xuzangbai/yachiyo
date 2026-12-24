@@ -1,5 +1,7 @@
 package dev.yachiyoc.module.impl.tools;
 
+import dev.yachiyoc.item.ItemSwitchController;
+
 import dev.yachiyoc.mixin.LocalScreenAccess;
 import dev.yachiyoc.module.Module;
 import dev.yachiyoc.module.ModuleCategory;
@@ -79,7 +81,7 @@ public final class AutoFill extends Module {
     private List<ItemStack> received;
     private List<ItemStack> expected;
     private long ticks, deadline, generation, scanAt, lastPlacement;
-    private boolean changed, interacting;
+    private boolean changed, interacting, finishing;
     private Text lastHint;
 
     public AutoFill() {
@@ -265,6 +267,7 @@ public final class AutoFill extends Module {
     }
 
     private void forget() {
+        ItemSwitchController.FILL.cancel();
         generation++;
         releaseHidden();
         job = null;
@@ -272,7 +275,7 @@ public final class AutoFill extends Module {
         handler = null;
         received = null;
         expected = null;
-        changed = false;
+        changed = finishing = false;
         repairing = false;
         handling = FillTransfer.Handling.SKIP;
         pickedUp = ItemStack.EMPTY;
@@ -537,6 +540,10 @@ public final class AutoFill extends Module {
             settleCursor(mc);
             return;
         }
+        if (finishing) {
+            finish();
+            return;
+        }
         if (t.goal == null) {
             if (empty(received)) {
                 say(tr("empty"));
@@ -592,7 +599,7 @@ public final class AutoFill extends Module {
             finish();
             return;
         }
-        // Only delay transfers. A completed layout can close on the next tick.
+        // The placement interval applies only to transfers.
         if (!placementDue(ticks, lastPlacement) && !FillTransfer.equal(expected, t.goal)) {
             // Extra waiting beyond the original two-tick cadence must not exhaust the fill timeout.
             if (ticks - lastPlacement >= 2) deadline++;
@@ -621,6 +628,11 @@ public final class AutoFill extends Module {
                 if (!check.get()) status("placed", t);
             }
             finish();
+            return;
+        }
+        // Reserve the whole move before changing verification state or picking up a stack.
+        if (!ItemSwitchController.FILL.acquire()) {
+            deadline++;
             return;
         }
         if (repairing && !changed) {
@@ -680,6 +692,7 @@ public final class AutoFill extends Module {
             forget();
             return;
         }
+        if (!returning && !recovered.contains(pending.key) && !ItemSwitchController.FILL.acquire()) return;
         if (!returning && !recovered.contains(pending.key)
                 && FillTransfer.stowCursor(mc, handler, pickedUp)) {
             returning = true;
@@ -702,6 +715,12 @@ public final class AutoFill extends Module {
     }
 
     private void finish() {
+        // An automated close is also a container operation. Do not repeat a
+        // verification or a completed transfer while waiting for quiet input.
+        if (hidden != null && !ItemSwitchController.FILL.acquire()) {
+            finishing = true;
+            return;
+        }
         boolean recheck = changed && check.get() && (!linked || !retry.containsKey(pending.key));
         if (recheck) verify.add(pending.key);
         var next = recheck ? job : null;

@@ -3,6 +3,7 @@ package dev.yachiyoc;
 import dev.yachiyoc.command.CommandManager;
 import dev.yachiyoc.config.ConfigManager;
 import dev.yachiyoc.hud.HudManager;
+import dev.yachiyoc.item.ItemSwitchController;
 import dev.yachiyoc.net.PacketOrderManager;
 import dev.yachiyoc.rotation.RotationManager;
 import dev.yachiyoc.rotation.RotationSource;
@@ -83,6 +84,8 @@ public final class YachiyoC implements ClientModInitializer {
         dev.yachiyoc.platform.Debug.setAll(config.data().debugFeatures);
 
         PacketOrderManager.initialize();
+        ItemSwitchController.configure(config.data());
+        ItemSwitchController.initialize();
         modules = new ModuleRegistry();
         modules.bootstrap();
         modules.load(config.data());
@@ -303,6 +306,7 @@ public final class YachiyoC implements ClientModInitializer {
 
     public static void reloadAll() {
         config.load();
+        ItemSwitchController.configure(config.data());
         MinecraftClient client = MinecraftClient.getInstance();
         if (applyConfiguredLanguage(client)) {
             client.reloadResources();

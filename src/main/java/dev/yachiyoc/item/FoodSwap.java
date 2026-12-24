@@ -1,20 +1,34 @@
 package dev.yachiyoc.item;
 
+import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.gui.screen.ingame.HandledScreen;
 import net.minecraft.client.network.ClientPlayerEntity;
-import net.minecraft.client.network.ClientPlayerInteractionManager;
 import net.minecraft.component.DataComponentTypes;
+import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.entity.player.PlayerInventory;
 import net.minecraft.item.ItemStack;
-import net.minecraft.screen.slot.SlotActionType;
+import net.minecraft.screen.ScreenHandler;
 import net.minecraft.util.Hand;
 
 /** One reversible hand change. Never swap an unrelated stack back over another action. */
 record FoodSwap(int source, int originalSlot, ItemStack original, ItemStack food) {
-    static FoodSwap prepare(ClientPlayerEntity player, ClientPlayerInteractionManager manager, int source) {
+    static boolean available(ClientPlayerEntity player) {
+        var screen = MinecraftClient.getInstance().currentScreen;
+        return available(player, screen instanceof HandledScreen<?> handled ? handled.getScreenHandler() : null);
+    }
+
+    // A menu or chat leaves the player inventory active. A hidden container belongs to another module.
+    static boolean available(PlayerEntity player, ScreenHandler visible) {
+        var handler = player.currentScreenHandler;
+        return handler == (visible == null ? player.playerScreenHandler : visible)
+                && handler.getCursorStack().isEmpty();
+    }
+
+    static FoodSwap prepare(ClientPlayerEntity player, int source) {
         var inv = player.getInventory();
         var change = new FoodSwap(source, inv.getSelectedSlot(), inv.getSelectedStack().copy(), inv.getStack(source).copy());
         if (change.fromInventory()) {
-            change.swap(player, manager);
+            if (!change.swap(player)) return null;
         } else if (source != PlayerInventory.OFF_HAND_SLOT && source != change.originalSlot) {
             inv.setSelectedSlot(source);
         }
@@ -55,19 +69,27 @@ record FoodSwap(int source, int originalSlot, ItemStack original, ItemStack food
                 && (ItemStack.areEqual(inv.getStack(originalSlot), food) || consumed(inv));
     }
 
-    void restore(ClientPlayerEntity player, ClientPlayerInteractionManager manager) {
+    boolean restore(ClientPlayerEntity player) {
         var inv = player.getInventory();
         if (canSwapBack(inv)) {
-            swap(player, manager);
+            // Recheck the cursor and resolve slots again if the UI changed during the meal.
+            return available(player) && swap(player);
         } else if (selected() != originalSlot && inv.getSelectedSlot() == selected()) {
             inv.setSelectedSlot(originalSlot);
         }
+        return true;
     }
 
-    private void swap(ClientPlayerEntity player, ClientPlayerInteractionManager manager) {
+    int sourceSlot(ScreenHandler handler, PlayerInventory inv) {
+        int from = handler.getSlotIndex(inv, source).orElse(-1);
+        int to = handler.getSlotIndex(inv, originalSlot).orElse(-1);
+        if (from < 0 || to < 0 || !handler.getSlot(from).isEnabled() || !handler.getSlot(to).isEnabled()) return -1;
+        return from;
+    }
+
+    private boolean swap(ClientPlayerEntity player) {
         var handler = player.currentScreenHandler;
-        if (!handler.getCursorStack().isEmpty()) return;
-        int slot = handler.getSlotIndex(player.getInventory(), source).orElse(-1);
-        if (slot >= 0) manager.clickSlot(handler.syncId, slot, originalSlot, SlotActionType.SWAP, player);
+        int slot = sourceSlot(handler, player.getInventory());
+        return slot >= 0 && ItemSwitchController.FOOD.swap(handler, slot, originalSlot);
     }
 }

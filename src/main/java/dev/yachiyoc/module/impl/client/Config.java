@@ -16,6 +16,7 @@ import dev.yachiyoc.rotation.RotationManager;
 import dev.yachiyoc.rotation.RotationMode;
 import dev.yachiyoc.ui.render.Text2D;
 import dev.yachiyoc.ui.UiStyle;
+import dev.yachiyoc.ui.ItemSwitchScreen;
 import dev.yachiyoc.ui.loading.LoadingPreferences;
 import dev.yachiyoc.ui.home.HomeScreens;
 import dev.yachiyoc.ui.menuvideo.MenuBackgroundSettingsScreen;
@@ -27,6 +28,8 @@ import net.minecraft.text.Text;
  */
 public final class Config extends Module {
     public final BoolSetting smoothMotion = add(new BoolSetting("client.config", "smooth_motion", true));
+    public final ButtonSetting itemSwitch = add(new ButtonSetting("client.config", "item_switch",
+            ItemSwitchScreen::open, () -> Text.translatable("ui.yachiyoc.item_switch.open")));
     public final ButtonSetting menuBackground = add(new ButtonSetting(
             "client.config", "menu_background", MenuBackgroundSettingsScreen::open));
     public final ButtonSetting homeLayout = add(new ButtonSetting(
@@ -79,6 +82,8 @@ public final class Config extends Module {
         LoadingPreferences.configure(loadingAnimation, loadingSound, loadingVolume);
         glassStrength.visibleWhen(liquidGlass::get);
         group("appearance", smoothMotion, menuBackground, homeLayout, liquidGlass, glassStrength, font);
+        group("item_switch", itemSwitch);
+        itemSwitch.description(() -> Text.translatable(itemSwitch.translationKey() + ".description"));
         group("moon_audio", moonSound, moonVolume, moonHover, moonActions, moonPreview);
         homeLayout.description(() -> Text.translatable("setting.yachiyoc.client.config.home_layout.description"));
         menuBackground.description(() -> Text.translatable("setting.yachiyoc.client.config.menu_background.description"));

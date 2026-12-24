@@ -1,5 +1,7 @@
 package dev.yachiyoc.module.impl.tools.elytra;
 
+import dev.yachiyoc.item.ItemSwitchController;
+
 import dev.yachiyoc.platform.Debug;
 import net.minecraft.block.*;
 import net.minecraft.component.DataComponentTypes;
@@ -482,6 +484,10 @@ final class ShipService {
             change(Step.REOPEN);
             return;
         }
+        if (!ItemSwitchController.ELYTRA.acquire()) {
+            age--;
+            return;
+        }
         if (transfer != null) {
             if (swapButton >= 0) {
                 if (!ItemStack.areEqual(h.getSlot(transfer.slot()).getStack(),swappedStack) || !ItemStack.areEqual(transfer.source(),
@@ -557,8 +563,8 @@ final class ShipService {
             requested = moved;
         } else if (swapButton >= 0) {
             swappedStack = h.getSlot(h.slots.size()-9+swapButton).getStack().copy();
-            mc.interactionManager.clickSlot(h.syncId, slot, swapButton, SlotActionType.SWAP, mc.player);
-        } else mc.interactionManager.clickSlot(h.syncId, slot, 0, SlotActionType.QUICK_MOVE, mc.player);
+            ItemSwitchController.ELYTRA.swap(h, slot, swapButton);
+        } else ItemSwitchController.ELYTRA.click(h, slot, 0, SlotActionType.QUICK_MOVE);
         close();
         change(Step.REOPEN);
     }

@@ -43,10 +43,10 @@ public final class AutoEat extends Module {
                 () -> Text.translatable("ui.yachiyoc.food.edit", foods.count())));
         for (var setting : List.of(inventory, health, hunger, retry, pauseBaritone, edit))
             setting.description(() -> Text.translatable(setting.translationKey() + ".description"));
-        // Run after default-phase listeners, including hotkeys and delayed hand restorations.
+        // Choose the meal after rotation planning, before vanilla processes item use and movement.
         var phase = Identifier.of("yachiyoc", ID);
-        ClientTickEvents.END_CLIENT_TICK.addPhaseOrdering(Event.DEFAULT_PHASE, phase);
-        ClientTickEvents.END_CLIENT_TICK.register(phase, this::tick);
+        ClientTickEvents.START_CLIENT_TICK.addPhaseOrdering(Event.DEFAULT_PHASE, phase);
+        ClientTickEvents.START_CLIENT_TICK.register(phase, this::tick);
         ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> onDisable());
     }
 

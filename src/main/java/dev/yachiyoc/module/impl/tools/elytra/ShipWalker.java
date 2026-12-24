@@ -4,6 +4,7 @@ import net.minecraft.client.MinecraftClient;
 import net.minecraft.block.BlockState;
 import net.minecraft.block.ShapeContext;
 import net.minecraft.registry.tag.ItemTags;
+import net.minecraft.util.PlayerInput;
 import net.minecraft.util.math.*;
 import java.util.*;
 import java.util.function.Predicate;
@@ -36,8 +37,15 @@ final class ShipWalker {
 
     private void keys(boolean forward,boolean sneak,boolean jump) {
         mc.options.forwardKey.setPressed(forward);
-        actions.sneak(sneak);
+        actions.sneakRequested = sneak;
         mc.options.jumpKey.setPressed(jump);
+    }
+
+    // Merge the walker's request with live input without touching the player's
+    // sneak binding or its toggle. Keep edge protection while still moving.
+    static PlayerInput withSneak(PlayerInput keys, boolean needsIdle) {
+        if (keys.sneak() || needsIdle && keys.equals(PlayerInput.DEFAULT)) return keys;
+        return new PlayerInput(keys.forward(),keys.backward(),keys.left(),keys.right(),keys.jump(),true,keys.sprint());
     }
 
     void holdSneak() {
@@ -52,8 +60,12 @@ final class ShipWalker {
     }
 
     static boolean still(boolean grounded, boolean sneaking, Vec3d velocity) {
+        return sneaking && stationary(grounded,velocity);
+    }
+
+    static boolean stationary(boolean grounded, Vec3d velocity) {
         // Vanilla keeps a small downward velocity even while resting on a block.
-        return grounded && sneaking && velocity.y<=0 && velocity.y>=-.08 && velocity.horizontalLength()<.01;
+        return grounded && velocity.y<=0 && velocity.y>=-.08 && velocity.horizontalLength()<.01;
     }
 
     void stop() {

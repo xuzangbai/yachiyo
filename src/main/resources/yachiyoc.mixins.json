@@ -19,6 +19,7 @@
     "BlockItemAccessor",
     "PrinterInputMixin",
     "InputAccessor",
+    "ItemSwitchInputMixin",
     "RotationInputMixin",
     "ClientWorldAccessor",
     "ChatHudMixin",

@@ -2,6 +2,7 @@ package dev.yachiyoc.module.impl.combat;
 
 import dev.yachiyoc.combat.AttackScheduler;
 import dev.yachiyoc.combat.GhostHand;
+import dev.yachiyoc.item.ItemSwitchController;
 import dev.yachiyoc.module.impl.tools.elytra.AutoElytra;
 import dev.yachiyoc.combat.GrimReach;
 import dev.yachiyoc.combat.NeutralMobFilter;
@@ -231,6 +232,7 @@ public final class Aura extends Module {
 
     @Override
     public void onDisable() {
+        ItemSwitchController.AURA.cancel();
         attackTarget = null;
         justAttackedProjectile = null;
         neutralMobs.trackLocalPlayer(null);
@@ -434,7 +436,7 @@ public final class Aura extends Module {
         boolean silentMace = category == WeaponCategory.MACE && maceSilent.get();
         if (swap && mode == WeaponSwitchMode.SWAP_BACK && !silentMace) {
             // 不管冷却好没好，只要范围内还有目标就一直拿着武器
-            GhostHand.hold(player, category, swapInventory.get(), true);
+            if (!GhostHand.hold(player, category, swapInventory.get(), true)) return;
         }
 
         double delay = attackDelay.get();
@@ -473,7 +475,7 @@ public final class Aura extends Module {
                     case SILENT -> attackSilent(client, player, target, category);
                     case PER_ATTACK -> {
                         // 每次攻击切换：只负责切过去，之后不管换回原快捷栏
-                        GhostHand.hold(player, category, swapInventory.get(), false);
+                        if (!GhostHand.hold(player, category, swapInventory.get(), false)) return;
                         applyMaceSpoof(player, category);
                         AttackScheduler.attackNow(client, player, target);
                     }
@@ -659,12 +661,8 @@ public final class Aura extends Module {
     /**
      * 静默出手。
      *
-     * <p>和 SLM 的 {@code Attack#attackWithSettings} 一致：
-     * <pre>
-     * Runnable restore = GhostHand.swapInSilent(...);   // 点一下，把背包里的刀换进手
-     * AttackScheduler.attackNow(...);                   // 立刻出手（冷却已在换手前判过）
-     * if (restore != null) restore.run();               // 同一个 tick 点回去
-     * </pre>
+     * <p>背包操作仍在等待时，本刻跳过攻击。获准后在同一刻完成换入、出手和换回。
+     * 换回放在 finally 中，即使攻击中断也能执行。
      * 点击在本地是预测生效的，所以“刀在手上”只存在于这一个 tick 的中间态，一帧都渲染不到；
      * 服务端按包序处理，先应用换手再收攻击，那一刀用的就是刀。
      *
@@ -680,15 +678,13 @@ public final class Aura extends Module {
             AttackScheduler.attackSilent(client, player, target, hotbar);
             return;
         }
-        Runnable restore = swapInventory.get() && !GhostHand.silentBusy(player)
-                ? GhostHand.swapInSilent(player, category)
-                : null;
-        if (restore == null) {
-            // 背包里没有这一类武器（或上一轮换手还没收干净）：就用现在的手打
+        if (!swapInventory.get() || GhostHand.silentBusy(player)) {
             applyMaceSpoof(player, category);
             AttackScheduler.attackNow(client, player, target);
             return;
         }
+        Runnable restore = GhostHand.swapInSilent(player, category);
+        if (restore == null) return; // Re-evaluate the target and inventory on the next turn.
         try {
             applyMaceSpoof(player, category);
             AttackScheduler.attackNow(client, player, target);

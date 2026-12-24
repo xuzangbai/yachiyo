@@ -1,5 +1,7 @@
 package dev.yachiyoc.module.impl.tools;
 
+import dev.yachiyoc.item.ItemSwitchController;
+
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.inventory.Inventory;
 import net.minecraft.item.ItemStack;
@@ -111,7 +113,7 @@ final class FillTransfer {
         if (slot.inventory == mc.player.getInventory() || !slot.canTakeItems(mc.player)
                 || item.isEmpty() || item.getCount() != move.count() || configured(goal, item)) return false;
         // Ctrl+Q on the container slot. Never pick up the stack or click outside the window.
-        mc.interactionManager.clickSlot(h.syncId, from, 1, SlotActionType.THROW, mc.player);
+        if (!ItemSwitchController.FILL.click(h, from, 1, SlotActionType.THROW)) return false;
         return !slot.hasStack() && h.getCursorStack().isEmpty();
     }
 
@@ -133,8 +135,7 @@ final class FillTransfer {
     static boolean stowCursor(MinecraftClient mc, ScreenHandler h, ItemStack pickedUp) {
         var slot = recoverySlot(h.slots, mc.player.getInventory(), h.getCursorStack(), pickedUp);
         if (slot == null) return false;
-        click(mc, h, slot.id, 0);
-        return true;
+        return ItemSwitchController.FILL.click(h, slot.id, 0, SlotActionType.PICKUP);
     }
 
     static Slot recoverySlot(List<Slot> slots, Inventory player, ItemStack cursor, ItemStack pickedUp) {
@@ -153,7 +154,7 @@ final class FillTransfer {
         if (quick) {
             // Vanilla picks the destination(s) for a complete return without ever holding an item.
             int before = carried(mc, h, original);
-            mc.interactionManager.clickSlot(h.syncId, from, 0, SlotActionType.QUICK_MOVE, mc.player);
+            if (!ItemSwitchController.FILL.click(h, from, 0, SlotActionType.QUICK_MOVE)) return false;
             return h.getCursorStack().isEmpty() && !h.getSlot(from).hasStack()
                     && carried(mc, h, original) == before + original.getCount();
         }
@@ -162,23 +163,23 @@ final class FillTransfer {
         boolean split = need < original.getCount() && half <= need;
         int held = split ? half : original.getCount();
         int amount = held <= need ? held : Math.min(need, 4);
-        click(mc, h, from, split ? 1 : 0);
+        click(h, from, split ? 1 : 0);
         if (!ItemStack.areEqual(h.getCursorStack(), original.copyWithCount(held))) return false;
-        if (held == amount) click(mc, h, to, 0);
+        if (held == amount) click(h, to, 0);
         else {
             for (int n = 0; n < amount; n++) {
-                click(mc, h, to, 1);
+                click(h, to, 1);
                 if (h.getCursorStack().getCount() != held - n - 1) break;
             }
         }
         if (!h.getCursorStack().isEmpty() && ItemStack.areItemsAndComponentsEqual(h.getCursorStack(), original))
-            click(mc, h, from, 0);
+            click(h, from, 0);
         return h.getCursorStack().isEmpty()
                 && ItemStack.areEqual(h.getSlot(to).getStack(), original.copyWithCount(before + amount))
                 && h.getSlot(from).getStack().getCount() == original.getCount() - amount;
     }
 
-    private static void click(MinecraftClient mc, ScreenHandler h, int slot, int button) {
-        mc.interactionManager.clickSlot(h.syncId, slot, button, SlotActionType.PICKUP, mc.player);
+    private static void click(ScreenHandler h, int slot, int button) {
+        ItemSwitchController.FILL.click(h, slot, button, SlotActionType.PICKUP);
     }
 }

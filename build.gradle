@@ -149,6 +149,13 @@ tasks.register('moonLayoutTest', JavaExec) {
     enableAssertions = true
 }
 
+tasks.register('itemSwitchTest', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'dev.yachiyoc.item.ItemSwitchTest'
+    enableAssertions = true
+}
+
 tasks.register('autoFillTest', JavaExec) {
     dependsOn testClasses
     classpath = sourceSets.test.runtimeClasspath
@@ -188,6 +195,7 @@ tasks.register('schematicPrinterTest', JavaExec) {
 tasks.named('test', Test) {
     exclude 'dev/yachiyoc/module/impl/player/AutoEatTest.class'
     exclude 'dev/yachiyoc/item/FoodChecks.class'
+    exclude 'dev/yachiyoc/item/ItemSwitchTest.class'
     exclude 'dev/yachiyoc/item/AirPlacementTest.class'
     exclude 'dev/yachiyoc/platform/BaritonePauseTest.class'
     exclude 'dev/yachiyoc/combat/AuraTargetTest.class'
@@ -251,6 +259,7 @@ tasks.register('shipPathfinderTest', JavaExec) {
 }
 
 tasks.named('check') {
+    dependsOn tasks.named('itemSwitchTest')
     dependsOn tasks.named('airPlacementTest')
     dependsOn tasks.named('autoEatTest'), tasks.named('baritonePauseTest')
     dependsOn tasks.named('breakConfirmationTest')

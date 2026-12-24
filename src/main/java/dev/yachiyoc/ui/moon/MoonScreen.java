@@ -4,6 +4,7 @@ import dev.yachiyoc.YachiyoC;
 import dev.yachiyoc.config.ConfigData;
 import dev.yachiyoc.hud.HudEditorScreen;
 import dev.yachiyoc.ui.RotationPriorityScreen;
+import dev.yachiyoc.ui.ItemSwitchScreen;
 import dev.yachiyoc.module.Module;
 import dev.yachiyoc.module.ModuleCategory;
 import dev.yachiyoc.module.setting.*;
@@ -278,6 +279,8 @@ public final class MoonScreen extends Screen {
         pill(ctx,474,66,78,44,null,"HUD","HUD",false,()->client.setScreen(new HudEditorScreen()));
         String priorities = Text.translatable("ui.yachiyoc.rotation_priority.title").getString();
         pill(ctx,611,66,174,44,null,priorities,priorities,false,()->client.setScreen(new RotationPriorityScreen(this)));
+        String items = Text.translatable("ui.yachiyoc.item_switch.title").getString();
+        pill(ctx,804,66,190,44,null,items,items,false,ItemSwitchScreen::open);
         float x=sw-56;
         pill(ctx,x,62,44,44,"X",null,tr("close"),false,this::close);
         pill(ctx,x-54,62,44,44,prefs.moonPaused?"Play":"Pause",null,tr("pause"),prefs.moonPaused,()->{

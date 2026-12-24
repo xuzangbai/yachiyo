@@ -1,6 +1,7 @@
 package dev.yachiyoc.config;
 
 import com.google.gson.JsonElement;
+import dev.yachiyoc.item.ItemSwitchSettings;
 
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -23,6 +24,7 @@ public final class ConfigData {
     public float guiHeight = 440.0F;
     /** Highest priority first. Missing modules are appended in default order. */
     public java.util.List<String> rotationPriority = new java.util.ArrayList<>();
+    public ItemSwitchSettings itemSwitch = ItemSwitchSettings.DEFAULT;
     public boolean moonGui = true;
     public boolean moonMuted, moonPaused, moonLake;
     public Set<String> moonFavorites = new LinkedHashSet<>(java.util.List.of(

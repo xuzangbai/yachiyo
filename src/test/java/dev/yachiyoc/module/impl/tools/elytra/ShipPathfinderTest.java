@@ -628,6 +628,16 @@ public final class ShipPathfinderTest {
         assert !ShipWalker.onSkull(skull.add(.24,0,0),skull);
         assert !ShipWalker.onSkull(skull.add(0,-.75,0),skull);
         Vec3d resting = new Vec3d(0,-.0784,0);
+        assert ShipWalker.stationary(true,resting);
+        assert !ShipWalker.stationary(false,resting);
+        assert !ShipWalker.stationary(true,resting.add(.035,0,0));
+        var idle = net.minecraft.util.PlayerInput.DEFAULT;
+        var manual = ShipWalker.withSneak(idle,false);
+        assert manual.sneak() && ShipWalker.withSneak(manual,true) == manual;
+        assert ShipWalker.withSneak(idle,true) == idle : "release only automatic sneak for inventory";
+        assert ShipWalker.withSneak(idle,false).sneak() : "resume after inventory";
+        var walking = new net.minecraft.util.PlayerInput(true,false,false,false,false,false,false);
+        assert ShipWalker.withSneak(walking,true).sneak() : "protect moving players at the edge";
         assert ShipWalker.still(true,true,resting);
         assert !ShipWalker.still(true,false,resting);
         assert !ShipWalker.still(false,true,resting);

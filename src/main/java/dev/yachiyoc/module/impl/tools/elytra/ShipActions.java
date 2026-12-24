@@ -8,6 +8,7 @@ import baritone.api.pathing.goals.GoalBlock;
 import baritone.api.pathing.goals.GoalComposite;
 import baritone.api.pathing.goals.GoalNear;
 import dev.yachiyoc.combat.GhostHand;
+import dev.yachiyoc.item.ItemSwitchController;
 import dev.yachiyoc.mixin.ClientPlayerInteractionManagerAccessor;
 import dev.yachiyoc.mixin.ClientWorldAccessor;
 import dev.yachiyoc.mixin.LocalFireworkAccess;
@@ -75,15 +76,9 @@ final class ShipActions {
     private int actionSequence = -1, acknowledged = -1;
     private BlockState reported;
     private PacketMine packetMiner;
-    boolean minedThisTick;
+    boolean minedThisTick, sneakRequested;
 
     ShipActions(MinecraftClient mc,ShipStock stock) { this.mc = mc; this.stock = stock; }
-
-    void sneak(boolean pressed) {
-        var key = mc.options.sneakKey;
-        // In toggle mode each press flips the state and releases are ignored.
-        if (key.isPressed() != pressed) key.setPressed(pressed || mc.options.getSneakToggled().getValue());
-    }
 
     void walk(BlockPos pos, int radius) {
         restorePathSettings();
@@ -390,17 +385,20 @@ final class ShipActions {
         boolean busy = !h.getCursorStack().isEmpty() && (visible && draggingItem() || GhostHand.silentBusy(mc.player));
         return cursor.recover(mc.player.getInventory(),inventory,h,window,visible && mc.player.isOnGround(),
                 busy,slot -> {
-                    swapDelay = 1;
-                    inventoryClick(h,slot,0,SlotActionType.PICKUP);
+                    if (inventoryClick(h,slot,0,SlotActionType.PICKUP)) swapDelay = 1;
+                    else cursor.deferred();
                 });
     }
 
-    private void inventoryClick(ScreenHandler h, int slot, int button, SlotActionType type) {
-        if (h != equipmentHandler()) return;
+    private boolean inventoryClick(ScreenHandler h, int slot, int button, SlotActionType type) {
+        if (h != equipmentHandler()) return false;
         if (h != mc.player.currentScreenHandler) {
+            if (!ItemSwitchController.ELYTRA.acquire()) return false;
             h.onSlotClick(slot,button,type,mc.player);
             h.sendContentUpdates(); // CreativeInventoryListener synchronizes both changed slots.
-        } else mc.interactionManager.clickSlot(h.syncId,slot,button,type,mc.player);
+            return true;
+        }
+        return ItemSwitchController.ELYTRA.click(h,slot,button,type);
     }
 
     static int useSlot(PlayerInventory inv,ScreenHandler handler,Item item) {
@@ -473,8 +471,7 @@ final class ShipActions {
         var handler = equipmentHandler();
         int source = swapSlot(inv,handler,slot,cursor.blocked(handler));
         if (source < 0 || swapDelay > 0 || GhostHand.silentBusy(mc.player)) return false;
-        swapDelay = 4;
-        inventoryClick(handler,source,inv.getSelectedSlot(),SlotActionType.SWAP);
+        if (inventoryClick(handler,source,inv.getSelectedSlot(),SlotActionType.SWAP)) swapDelay = 4;
         return false; // observe the new hotbar contents before using the item
     }
 

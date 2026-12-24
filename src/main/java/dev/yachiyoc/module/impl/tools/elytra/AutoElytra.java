@@ -1,5 +1,7 @@
 package dev.yachiyoc.module.impl.tools.elytra;
 
+import dev.yachiyoc.item.ItemSwitchController;
+
 import dev.yachiyoc.module.Module;
 import dev.yachiyoc.module.ModuleCategory;
 import dev.yachiyoc.module.impl.tools.structure.StructureFinder;
@@ -29,6 +31,7 @@ import net.minecraft.item.*;
 import net.minecraft.registry.tag.ItemTags;
 import net.minecraft.text.Text;
 import net.minecraft.util.Hand;
+import net.minecraft.util.PlayerInput;
 import net.minecraft.util.Util;
 import net.minecraft.util.WorldSavePath;
 import net.minecraft.util.hit.BlockHitResult;
@@ -395,6 +398,7 @@ public final class AutoElytra extends Module {
     }
 
     private void releaseSession() {
+        ItemSwitchController.ELYTRA.cancel();
         if (savePending) persist();
         if (a == null) return;
         RotationManager.release(RotationSource.AUTO_ELYTRA);
@@ -1450,7 +1454,7 @@ public final class AutoElytra extends Module {
                 a.stopWalking();
                 if (!a.yaw(cutColumn.toCenterPos())) { releaseLedge(); return; }
                 movingToLedge = true;
-                a.sneak(false); mc.options.forwardKey.setPressed(true);
+                a.sneakRequested = false; mc.options.forwardKey.setPressed(true);
             }
             return;
         }
@@ -1471,14 +1475,19 @@ public final class AutoElytra extends Module {
         }
         if (!a.yaw(point)) { releaseLedge(); return false; }
         movingToLedge = true;
-        a.sneak(true); mc.options.forwardKey.setPressed(true);
+        a.sneakRequested = true; mc.options.forwardKey.setPressed(true);
         return false;
     }
 
     private void releaseLedge() {
         if (!movingToLedge) return;
         movingToLedge = false;
-        a.sneak(false); mc.options.forwardKey.setPressed(false);
+        a.sneakRequested = false; mc.options.forwardKey.setPressed(false);
+    }
+
+    public PlayerInput walkingInput(PlayerInput keys) {
+        if (!enabled() || a == null || !a.sneakRequested || mc.world != world) return keys;
+        return ShipWalker.withSneak(keys,ItemSwitchController.needsIdleInput());
     }
 
 
@@ -1631,13 +1640,14 @@ public final class AutoElytra extends Module {
         }
         Vec3d target = skullTop(state);
         if (target == null || !ShipWalker.onSkull(mc.player.getEntityPos(),target)
-                || !ShipWalker.still(mc.player.isOnGround(),mc.player.isSneaking(),mc.player.getVelocity())) {
+                || !ShipWalker.stationary(mc.player.isOnGround(),mc.player.getVelocity())) {
             if (phase == Phase.BREAK_HEAD) mc.interactionManager.cancelBlockBreaking();
             change(Phase.HEAD);
             return;
         }
         if (phase == Phase.SUPPORT) support();
-        else breakHead();
+        else if (mc.player.isSneaking()) breakHead();
+        else mc.interactionManager.cancelBlockBreaking();
     }
 
     private Vec3d skullTop(BlockState state) {
@@ -1659,8 +1669,11 @@ public final class AutoElytra extends Module {
     }
     private void support() {
         BlockPos below = head.down();
+        boolean sneaking = mc.player.isSneaking();
+        if (!sneaking) supportAim = null;
         if (supportBlock == null && world.getBlockState(below).isSideSolidFullSquare(world,below,Direction.UP)
             || supportBlock != null && a.confirmed(s -> s.isOf(supportBlock))) {
+            if (!sneaking) return;
             a.watch(head);
             if (!trackingHeadDrop) {
                 a.expectDrop(head,s -> s.isOf(Items.DRAGON_HEAD));
@@ -1669,13 +1682,16 @@ public final class AutoElytra extends Module {
             }
             change(Phase.BREAK_HEAD); return;
         }
-        if ((supportAim == null && age % 12 != 1) || !a.canRetryPlacement()) return;
+        if (!a.canRetryPlacement()) return;
+        // Poll for the material every tick, including the tick when the switch
+        // controller releases sneak. Only placement needs a crouched eye position.
         Block block = a.findSupport();
         if (block == null) { fail("no_support"); return; }
         if (!a.equipMatching(stack -> a.supportBlock(stack)==block)) {
             supportAim = null;
             return;
         }
+        if (!sneaking || supportAim == null && age % 12 != 1) return;
         if (!world.getBlockState(below).isReplaceable()) { fail("no_site"); return; }
         BlockHitResult hit = a.supportHit(head);
         if (hit == null) { fail("no_site"); return; }
