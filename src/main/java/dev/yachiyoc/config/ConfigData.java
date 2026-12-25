@@ -1,6 +1,7 @@
 package dev.yachiyoc.config;
 
 import com.google.gson.JsonElement;
+import dev.yachiyoc.item.HotbarSwitchSettings;
 import dev.yachiyoc.item.ItemSwitchSettings;
 
 import java.util.LinkedHashMap;
@@ -25,6 +26,7 @@ public final class ConfigData {
     /** Highest priority first. Missing modules are appended in default order. */
     public java.util.List<String> rotationPriority = new java.util.ArrayList<>();
     public ItemSwitchSettings itemSwitch = ItemSwitchSettings.DEFAULT;
+    public HotbarSwitchSettings hotbarSwitch = HotbarSwitchSettings.DEFAULT;
     public boolean moonGui = true;
     public boolean moonMuted, moonPaused, moonLake;
     public Set<String> moonFavorites = new LinkedHashSet<>(java.util.List.of(

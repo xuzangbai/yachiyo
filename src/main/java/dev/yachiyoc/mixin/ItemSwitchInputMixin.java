@@ -15,7 +15,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(value = ClientPlayerEntity.class, priority = 850)
 abstract class ItemSwitchInputMixin {
-    @Unique private boolean yachiyoc$pausedForInventory;
+    @Unique private ItemSwitchSettings.Mode yachiyoc$inventoryPause;
 
     @Inject(method = "tickMovement", at = @At(value = "INVOKE",
             target = "Lnet/minecraft/client/input/Input;tick()V", shift = At.Shift.AFTER))
@@ -25,8 +25,8 @@ abstract class ItemSwitchInputMixin {
         var modules = YachiyoC.modules();
         if (modules != null && modules.byId("auto_elytra") instanceof AutoElytra ship)
             player.input.playerInput = ship.walkingInput(player.input.playerInput);
-        yachiyoc$pausedForInventory = ItemSwitchController.pauseSample(player);
-        if (yachiyoc$pausedForInventory) yachiyoc$applyInventoryPause(player);
+        yachiyoc$inventoryPause = ItemSwitchController.pauseSample(player);
+        if (yachiyoc$inventoryPause != null) yachiyoc$applyInventoryPause(player);
     }
 
     // Older protocol adapters can read the physical sprint key again after Input.tick().
@@ -34,24 +34,24 @@ abstract class ItemSwitchInputMixin {
     @Inject(method = "tickMovement", at = @At(value = "INVOKE",
             target = "Lnet/minecraft/client/network/AbstractClientPlayerEntity;tickMovement()V"))
     private void yachiyoc$beforeInventoryTravel(CallbackInfo ci) {
-        if (!yachiyoc$pausedForInventory) return;
+        if (yachiyoc$inventoryPause == null) return;
         var player = (ClientPlayerEntity) (Object) this;
         if (player.isSprinting()) player.setSprinting(false);
     }
 
     @Inject(method = "tickMovement", at = @At("RETURN"))
     private void yachiyoc$finishInventoryInput(CallbackInfo ci) {
-        if (!yachiyoc$pausedForInventory) return;
-        yachiyoc$pausedForInventory = false;
+        if (yachiyoc$inventoryPause == null) return;
         // Sprint decisions and automatic jumps happen after Input.tick().
         yachiyoc$applyInventoryPause((ClientPlayerEntity) (Object) this);
+        yachiyoc$inventoryPause = null;
     }
 
     @Unique
-    private static void yachiyoc$applyInventoryPause(ClientPlayerEntity player) {
+    private void yachiyoc$applyInventoryPause(ClientPlayerEntity player) {
         // Leave key bindings and momentum untouched. Read fresh keys next tick.
         if (player.isSprinting()) player.setSprinting(false);
-        if (ItemSwitchController.settings().mode() == ItemSwitchSettings.Mode.LEGACY) {
+        if (yachiyoc$inventoryPause == ItemSwitchSettings.Mode.LEGACY) {
             PlayerInput keys = player.input.playerInput;
             if (keys.sprint()) {
                 player.input.playerInput = new PlayerInput(keys.forward(), keys.backward(), keys.left(),

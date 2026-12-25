@@ -1,5 +1,7 @@
 package dev.yachiyoc.mixin;
 
+import com.llamalad7.mixinextras.injector.v2.WrapWithCondition;
+import dev.yachiyoc.item.HotbarSwitchController;
 import dev.yachiyoc.module.impl.combat.PacketMine;
 import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.client.network.ClientPlayerInteractionManager;
@@ -15,6 +17,13 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 @Mixin(ClientPlayerInteractionManager.class)
 public abstract class ClientPlayerInteractionManagerMixin {
+    // Defer only the routine tick sync. An actual attack or use still syncs the live hand first.
+    @WrapWithCondition(method = "tick", at = @At(value = "INVOKE",
+            target = "Lnet/minecraft/client/network/ClientPlayerInteractionManager;syncSelectedSlot()V"))
+    private boolean yachiyoc$syncIdleHand(ClientPlayerInteractionManager manager) {
+        return !HotbarSwitchController.deferTickSync(manager);
+    }
+
     @Inject(method = "interactBlock", at = @At("HEAD"))
     private void yachiyoc$restoreHandForPlacement(ClientPlayerEntity player, Hand hand, BlockHitResult hit,
                                                   CallbackInfoReturnable<ActionResult> cir) {

@@ -6,7 +6,7 @@ import dev.yachiyoc.config.ConfigData;
 import static dev.yachiyoc.item.ItemSwitchSettings.Mode.*;
 
 public final class ItemSwitchTest {
-    private static final Object FOOD = new Object(), GEAR = new Object();
+    private static final SwitchSource FOOD = SwitchSource.FOOD, GEAR = SwitchSource.ELYTRA;
 
     public static void main(String[] args) {
         if (!ItemSwitchTest.class.desiredAssertionStatus()) throw new IllegalStateException("Assertions disabled");
@@ -20,8 +20,11 @@ public final class ItemSwitchTest {
         automatedSneak();
         legacySprint();
         direct();
+        hotbar();
         config();
-        System.out.println("Item switching passed: tick boundaries, movement, arbitration, cancellation and config");
+        routing();
+        mixedModes();
+        System.out.println("Item switching passed: tick boundaries, movement, arbitration, routing, branches and config");
     }
 
     // Poll from the same phase each tick. The first sample can happen after a
@@ -80,7 +83,7 @@ public final class ItemSwitchTest {
 
     private static void fairness() {
         var gate = new SwitchGate(ItemSwitchSettings.DEFAULT);
-        var third = new Object();
+        var third = SwitchSource.FILL;
         gate.beginTick();
         gate.sample(false);
         assert gate.acquire(FOOD, false);
@@ -162,13 +165,139 @@ public final class ItemSwitchTest {
         }
     }
 
+    private static void hotbar() {
+        for (int delay = 1; delay <= HotbarSwitchSettings.MAX_TICKS; delay++) {
+            var pending = new HotbarReturn(0, 5, delay);
+            assert pending.valid(0, 5);
+            assert !pending.valid(1, 5) : "manual changes must win";
+            assert !pending.valid(0, 6) : "a new packet supersedes a borrowed slot";
+            for (int i = 1; i <= delay; i++) assert pending.due() == (i == delay);
+        }
+        assert new HotbarSwitchSettings(true, null, 0).equals(HotbarSwitchSettings.DEFAULT);
+        assert !HotbarSwitchSettings.DEFAULT.usesTickDelay();
+        assert new HotbarSwitchSettings(true, HotbarSwitchSettings.Mode.NEXT_TICK, 8).returnTicks() == 1;
+        assert new HotbarSwitchSettings(true, HotbarSwitchSettings.Mode.TRANSACTION, 8).returnTicks() == 3;
+        assert new HotbarSwitchSettings(true, HotbarSwitchSettings.Mode.DELAYED, 8).returnTicks() == 8;
+        assert !new HotbarSwitchSettings(false, HotbarSwitchSettings.Mode.DELAYED, 4).usesTickDelay();
+        assert new HotbarSwitchSettings(true, HotbarSwitchSettings.Mode.DELAYED, 100).ticks() == 10;
+    }
+
     private static void config() {
         var gson = new Gson();
         var data = gson.fromJson("{}", ConfigData.class);
         assert data.itemSwitch.equals(ItemSwitchSettings.DEFAULT);
+        assert data.hotbarSwitch.equals(HotbarSwitchSettings.DEFAULT);
+        for (var mode : HotbarSwitchSettings.Mode.values()) {
+            data.hotbarSwitch = new HotbarSwitchSettings(true, mode, 7);
+            var saved = gson.fromJson(gson.toJson(data), ConfigData.class);
+            assert saved.hotbarSwitch.equals(data.hotbarSwitch);
+            assert saved.itemSwitch.equals(ItemSwitchSettings.DEFAULT);
+        }
         assert new ItemSwitchSettings(true, null, 0).equals(ItemSwitchSettings.DEFAULT);
         assert new ItemSwitchSettings(true, LEGACY, 200).ticks() == ItemSwitchSettings.MAX_TICKS;
         data.itemSwitch = new ItemSwitchSettings(false, PLAYER_FIRST, 7);
         assert gson.fromJson(gson.toJson(data), ConfigData.class).itemSwitch.equals(data.itemSwitch);
+    }
+
+    private static void routing() {
+        var gson = new Gson();
+        var data = gson.fromJson("""
+                {"itemSwitch":{"enabled":true,"mode":"PLAYER_FIRST","ticks":6},
+                 "hotbarSwitch":{"enabled":true,"mode":"DELAYED","ticks":4}}
+                """, ConfigData.class);
+        var board = data.itemSwitch.board();
+        var hotbar = data.hotbarSwitch.board();
+        var firework = SwitchSource.FIREWORK;
+        assert board.sources().size() == 5 && hotbar.sources().equals(java.util.List.of(firework));
+        for (var source : board.sources()) {
+            assert board.mode(source) == PLAYER_FIRST && board.ticks(source) == 6;
+            assert !board.separate(source);
+        }
+        board.connect(GEAR, ITEM_FIRST);
+        board.split(FOOD);
+        assert board.ticks(FOOD) == 6;
+        board.setTicks(PLAYER_FIRST, 3);
+        board.setTicks(ITEM_FIRST, 5);
+        assert board.ticks(FOOD) == 6 && board.ticks(firework) == 3 && board.ticks(GEAR) == 5;
+        board.setTicks(FOOD, -1);
+        assert board.ticks(FOOD) == 1;
+        board.setTicks(FOOD, 3);
+        board.connect(SwitchSource.AURA, LEGACY);
+        board.split(SwitchSource.AURA);
+        assert !board.separate(SwitchSource.AURA);
+        hotbar.split(firework);
+        hotbar.setTicks(firework, 20);
+        assert data.itemSwitch.board().ticks(FOOD) == 6 && data.hotbarSwitch.board().ticks(firework) == 4;
+        data.itemSwitch = new ItemSwitchSettings(board);
+        data.hotbarSwitch = new HotbarSwitchSettings(hotbar);
+        var saved = gson.fromJson(gson.toJson(data), ConfigData.class);
+        board = saved.itemSwitch.board();
+        hotbar = saved.hotbarSwitch.board();
+        assert board.ticks(GEAR) == 5 && board.mode(GEAR) == ITEM_FIRST;
+        assert board.mode(SwitchSource.AURA) == LEGACY;
+        assert board.separate(FOOD) : "equal values must not collapse a branch";
+        board.setTicks(PLAYER_FIRST, 8);
+        assert board.ticks(FOOD) == 3;
+        board.connect(FOOD, PLAYER_FIRST);
+        assert !board.separate(FOOD) && board.ticks(FOOD) == 8;
+        assert board.ticks(firework) == 8 && hotbar.ticks(firework) == 10;
+        assert hotbar.mode(firework).returnTicks(hotbar.ticks(firework)) == 10;
+        hotbar.connect(firework, HotbarSwitchSettings.Mode.TRANSACTION);
+        assert !hotbar.separate(firework) && new HotbarSwitchSettings(hotbar).returnTicks() == 3;
+        board.toggle();
+        assert !new ItemSwitchSettings(board).enabled() && hotbar.enabled();
+        board.reset();
+        assert new ItemSwitchSettings(board).equals(ItemSwitchSettings.DEFAULT);
+        assert hotbar.mode(firework) == HotbarSwitchSettings.Mode.TRANSACTION;
+        var stale = gson.fromJson("""
+                {"links":{"modules":{"auto_eat":{"mode":"UNKNOWN","ticks":8},
+                   "schematic_printer":{"mode":"LEGACY"},"aura":null},"shared":{"PLAYER_FIRST":70}}}
+                """, ItemSwitchSettings.class).board();
+        assert !stale.separate(FOOD) && stale.mode(FOOD) == ITEM_FIRST && stale.ticks(PLAYER_FIRST) == 10;
+        assert new ItemSwitchSettings(stale).links().modules().isEmpty();
+    }
+
+    private static void mixedModes() {
+        var board = ItemSwitchSettings.DEFAULT.board();
+        board.connect(FOOD, PLAYER_FIRST);
+        board.setTicks(PLAYER_FIRST, 2);
+        board.split(GEAR);
+        board.setTicks(GEAR, 3);
+        board.connect(SwitchSource.FILL, LEGACY);
+        var gate = new SwitchGate(new ItemSwitchSettings(board));
+        for (int i = 1; i <= 3; i++) {
+            gate.beginTick();
+            assert !gate.acquire(FOOD, true);
+            assert !gate.acquire(GEAR, true);
+            assert gate.sample(true) && gate.pauseMode() == ITEM_FIRST;
+            assert !gate.acquire(FOOD, false) : "forced pause counted as natural idle";
+            assert gate.acquire(GEAR, false) == (i == 3) : "private pause delay";
+        }
+        gate.beginTick();
+        assert !gate.sample(false) && !gate.acquire(FOOD, false);
+        gate.beginTick();
+        assert !gate.sample(false) && gate.acquire(FOOD, false);
+        assert !gate.acquire(SwitchSource.FILL, true);
+        gate.beginTick();
+        assert !gate.acquire(SwitchSource.FILL, true, true);
+        assert !gate.needsIdleInput() && gate.sample(true) && gate.pauseMode() == LEGACY;
+        assert gate.acquire(SwitchSource.FILL, true, false);
+        assert !gate.acquire(GEAR, false);
+
+        // Two player-first clients can use different lengths of the same natural idle window.
+        board.connect(GEAR, PLAYER_FIRST);
+        board.split(GEAR);
+        board.setTicks(GEAR, 1);
+        gate = new SwitchGate(new ItemSwitchSettings(board));
+        gate.beginTick();
+        assert !gate.acquire(FOOD, true);
+        assert !gate.acquire(GEAR, true);
+        assert !gate.sample(false);
+        assert gate.acquire(GEAR, false);
+        assert !gate.acquire(FOOD, false);
+        gate.beginTick();
+        assert !gate.sample(false);
+        assert !gate.acquire(GEAR, false) : "earlier eligible caller lost its place";
+        assert gate.acquire(FOOD, false);
     }
 }

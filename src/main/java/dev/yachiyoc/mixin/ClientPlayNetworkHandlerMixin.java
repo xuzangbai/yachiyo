@@ -3,6 +3,8 @@ package dev.yachiyoc.mixin;
 import com.llamalad7.mixinextras.injector.v2.WrapWithCondition;
 import dev.yachiyoc.YachiyoC;
 import dev.yachiyoc.item.AirPlacement;
+import dev.yachiyoc.item.HotbarSwitchController;
+import net.minecraft.network.packet.s2c.play.UpdateSelectedSlotS2CPacket;
 import dev.yachiyoc.module.impl.combat.PacketMine;
 import dev.yachiyoc.module.impl.tools.AutoFill;
 import dev.yachiyoc.module.impl.tools.elytra.AutoElytra;
@@ -38,6 +40,11 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
  */
 @Mixin(ClientPlayNetworkHandler.class)
 public abstract class ClientPlayNetworkHandlerMixin {
+    @Inject(method = "onUpdateSelectedSlot", at = @At("TAIL"))
+    private void yachiyoc$serverSelection(UpdateSelectedSlotS2CPacket packet, CallbackInfo ci) {
+        HotbarSwitchController.observe(((ClientPlayNetworkHandler)(Object)this).getConnection(), packet.slot());
+    }
+
     // Let vanilla apply absolute or relative corrections to the user's current view.
     @Inject(method = {"onPlayerPositionLook", "onPlayerRotation"}, at = @At(value = "INVOKE", target =
             "Lnet/minecraft/network/NetworkThreadUtils;forceMainThread(Lnet/minecraft/network/packet/Packet;Lnet/minecraft/network/listener/PacketListener;Lnet/minecraft/network/PacketApplyBatcher;)V",

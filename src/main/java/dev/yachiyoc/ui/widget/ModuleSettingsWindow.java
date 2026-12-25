@@ -315,7 +315,12 @@ public final class ModuleSettingsWindow {
         if (closing) return true;
         if (confirmReset) { if (input.key() == GLFW.GLFW_KEY_ESCAPE) confirmReset = false; return true; }
         if (search.focused()) return search.keyPressed(input);
-        for (Entry entry : entries) if (entry.matches && entry.row.keyPressed(input)) return true;
+        return acceptBinding(input.key() == GLFW.GLFW_KEY_ESCAPE ? -1 : input.key());
+    }
+
+    public boolean acceptBinding(int code) {
+        if (closing || confirmReset) return false;
+        for (Entry entry : entries) if (entry.matches && entry.row.acceptBinding(code)) return true;
         return false;
     }
 

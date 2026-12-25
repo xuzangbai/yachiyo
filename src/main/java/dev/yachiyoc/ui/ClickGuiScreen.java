@@ -366,6 +366,13 @@ public final class ClickGuiScreen extends Screen {
     @Override
     public boolean mouseClicked(Click click, boolean doubled) {
         if (closing) return true;
+        int code = Keybinds.mouseCode(click.button());
+        if (code > 0) {
+            if (moduleWindow != null && moduleWindow.acceptBinding(code)) return true;
+            if (code == Keybinds.code()) { close(); return true; }
+        } else if (moduleWindow != null) {
+            moduleWindow.cancelListening();
+        }
         if (FontDropdownPopup.mouseClicked(click)) {
             return true;
         }

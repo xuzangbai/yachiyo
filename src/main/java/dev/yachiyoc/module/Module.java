@@ -24,7 +24,7 @@ public abstract class Module {
     private final boolean implemented;
     private final boolean toggleable;
     private final List<Setting<?>> settings = new ArrayList<>();
-    /** 模块内单个功能（设置项）的按键：settingId -> VK 码。 */
+    /** 模块内单个功能（设置项）的按键，沿用 Keybinds 的键盘和鼠标编码。 */
     private final Map<String, Integer> settingBinds = new LinkedHashMap<>();
     private boolean enabled;
 

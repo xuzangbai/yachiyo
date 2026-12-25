@@ -4,12 +4,14 @@ import dev.yachiyoc.command.CommandManager;
 import dev.yachiyoc.config.ConfigManager;
 import dev.yachiyoc.hud.HudManager;
 import dev.yachiyoc.item.ItemSwitchController;
+import dev.yachiyoc.item.HotbarSwitchController;
 import dev.yachiyoc.net.PacketOrderManager;
 import dev.yachiyoc.rotation.RotationManager;
 import dev.yachiyoc.rotation.RotationSource;
 import dev.yachiyoc.module.Module;
 import dev.yachiyoc.module.ModuleRegistry;
 import dev.yachiyoc.module.TriggerMode;
+import dev.yachiyoc.module.impl.player.SilentFirework;
 import dev.yachiyoc.module.impl.tools.printer.SchematicPrinter;
 import dev.yachiyoc.module.setting.BoolSetting;
 import dev.yachiyoc.module.setting.EnumSetting;
@@ -25,7 +27,6 @@ import net.fabricmc.fabric.api.client.message.v1.ClientSendMessageEvents;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.MinecraftClient;
-import net.minecraft.client.util.InputUtil;
 import net.minecraft.text.Text;
 import net.minecraft.util.Identifier;
 import org.slf4j.Logger;
@@ -86,6 +87,8 @@ public final class YachiyoC implements ClientModInitializer {
         PacketOrderManager.initialize();
         ItemSwitchController.configure(config.data());
         ItemSwitchController.initialize();
+        HotbarSwitchController.configure(config.data());
+        HotbarSwitchController.initialize();
         modules = new ModuleRegistry();
         modules.bootstrap();
         modules.load(config.data());
@@ -131,24 +134,48 @@ public final class YachiyoC implements ClientModInitializer {
     private static void pollModuleKeys(MinecraftClient client) {
         for (Module module : modules.all()) {
             int key = module.bind.get();
-            boolean wasDown = KEY_STATE.getOrDefault(module.id(), false);
-            boolean down = key > 0 && InputUtil.isKeyPressed(client.getWindow(), key);
-            if (down && !wasDown) {
-                if (module.trigger.get() == TriggerMode.HOLD) {
-                    setFromKey(module, true);
-                } else if (module.trigger.get() == TriggerMode.HOLD_TOGGLE) {
-                    boolean baseline = module.enabled();
-                    HOLD_BASELINE.put(module.id(), baseline);
-                    setFromKey(module, !baseline);
-                } else {
-                    setFromKey(module, !module.enabled());
-                }
-            } else if (!down && wasDown) {
-                releaseModuleKey(module, true);
-            }
-            KEY_STATE.put(module.id(), down);
+            if (!Keybinds.isMouse(key)) updateModuleKey(module, Keybinds.isPressed(client.getWindow(), key));
             pollSettingKeys(client, module);
         }
+    }
+
+    private static void updateModuleKey(Module module, boolean down) {
+        if (down == KEY_STATE.getOrDefault(module.id(), false)) return;
+        KEY_STATE.put(module.id(), down);
+        if (!down) {
+            releaseModuleKey(module, true);
+        } else if (module.trigger.get() == TriggerMode.HOLD) {
+            setFromKey(module, true);
+        } else if (module.trigger.get() == TriggerMode.HOLD_TOGGLE) {
+            boolean baseline = module.enabled();
+            HOLD_BASELINE.put(module.id(), baseline);
+            setFromKey(module, !baseline);
+        } else {
+            setFromKey(module, !module.enabled());
+        }
+    }
+
+    // Mouse taps can start and end within one tick. Only gameplay presses start actions.
+    public static boolean onMouseButton(MinecraftClient client, int code, boolean down) {
+        if (modules == null || !Keybinds.isMouse(code)) return false;
+        if (down && (client.currentScreen != null || client.getOverlay() != null || client.player == null)) return false;
+        boolean handled = false;
+        for (Module module : modules.all()) {
+            if (module.bind.get() == code) {
+                updateModuleKey(module, down);
+                handled = true;
+            }
+            if (!down) continue;
+            if (module instanceof SilentFirework rocket && rocket.press(client, code)) handled = true;
+            if (module.settingBinds().isEmpty()) continue;
+            for (Setting<?> setting : module.settings()) {
+                if (Module.bindable(setting) && module.bindOf(setting) == code) {
+                    toggleSetting(module, setting);
+                    handled = true;
+                }
+            }
+        }
+        return handled;
     }
 
     /**
@@ -161,12 +188,12 @@ public final class YachiyoC implements ClientModInitializer {
                 continue;
             }
             int key = module.bindOf(setting);
-            if (key <= 0) {
+            if (key <= 0 || Keybinds.isMouse(key)) {
                 continue;
             }
             String stateKey = module.id() + "#" + setting.id();
             boolean wasDown = KEY_STATE.getOrDefault(stateKey, false);
-            boolean down = InputUtil.isKeyPressed(client.getWindow(), key);
+            boolean down = Keybinds.isPressed(client.getWindow(), key);
             if (down && !wasDown) {
                 toggleSetting(module, setting);
             }
@@ -265,7 +292,7 @@ public final class YachiyoC implements ClientModInitializer {
             boolean printer = module instanceof SchematicPrinter;
             if (printer) {
                 int key = module.bind.get();
-                if (key > 0 && InputUtil.isKeyPressed(client.getWindow(), key)) continue;
+                if (Keybinds.isPressed(client.getWindow(), key)) continue;
             }
             releaseModuleKey(module, printer);
             KEY_STATE.put(module.id(), false);
@@ -307,6 +334,7 @@ public final class YachiyoC implements ClientModInitializer {
     public static void reloadAll() {
         config.load();
         ItemSwitchController.configure(config.data());
+        HotbarSwitchController.configure(config.data());
         MinecraftClient client = MinecraftClient.getInstance();
         if (applyConfiguredLanguage(client)) {
             client.reloadResources();

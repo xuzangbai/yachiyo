@@ -2,7 +2,7 @@ package dev.yachiyoc.module.setting;
 
 import com.google.gson.JsonElement;
 import com.google.gson.JsonPrimitive;
-import net.minecraft.client.util.InputUtil;
+import dev.yachiyoc.platform.Keybinds;
 import net.minecraft.util.Language;
 
 public final class BindSetting extends Setting<Integer> {
@@ -38,7 +38,7 @@ public final class BindSetting extends Setting<Integer> {
         if (code <= 0) {
             return Language.getInstance().get("ui.yachiyoc.none", "NONE");
         }
-        return InputUtil.Type.KEYSYM.createFromCode(code).getLocalizedText().getString();
+        return Keybinds.input(code).getLocalizedText().getString();
     }
 
     @Override

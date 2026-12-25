@@ -13,6 +13,7 @@ import dev.yachiyoc.module.setting.RegistryListSetting;
 import dev.yachiyoc.module.setting.Setting;
 import dev.yachiyoc.module.setting.SoundSetting;
 import dev.yachiyoc.module.setting.StringSetting;
+import dev.yachiyoc.platform.Keybinds;
 import dev.yachiyoc.ui.RegistrySelectionScreen;
 import dev.yachiyoc.ui.Theme;
 import dev.yachiyoc.ui.anim.Anim;
@@ -22,10 +23,7 @@ import dev.yachiyoc.ui.render.Text2D;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.Click;
 import net.minecraft.client.gui.DrawContext;
-import net.minecraft.client.input.KeyInput;
-import net.minecraft.client.util.InputUtil;
 import net.minecraft.text.Text;
-import org.lwjgl.glfw.GLFW;
 
 public final class SettingRow {
     private final Module module;
@@ -97,9 +95,14 @@ public final class SettingRow {
         int labelWidth = editingSlider == null
                 ? (int) width - labelSpace
                 : (int) Math.max(10.0F, editBoxX - x - 12.0F);
-        Text label = Text2D.trim(setting.label(), labelWidth);
+        Text chip = bindChip();
+        if (chip != null) {
+            int controlSpace = setting instanceof BoolSetting ? 58 : 92;
+            labelWidth = Math.min(labelWidth, (int) width - controlSpace - 22 - Text2D.width(chip));
+        }
+        Text label = Text2D.trim(setting.label(), Math.max(10, labelWidth));
         Text2D.draw(ctx, label, x + 8.0F, y + 7.0F, Theme.TEXT_DIM, false);
-        renderBindChip(ctx, label, accent);
+        if (chip != null) renderBindChip(ctx, label, chip, accent);
 
         if (setting instanceof BoolSetting bool) {
             boolAnim.set(bool.get() ? 1 : 0);
@@ -314,18 +317,17 @@ public final class SettingRow {
         return true;
     }
 
-    public boolean keyPressed(KeyInput input) {
+    public boolean acceptBinding(int code) {
         if (binding) {
-            module.setBind(setting, input.key() == GLFW.GLFW_KEY_ESCAPE ? -1 : input.key());
+            module.setBind(setting, code);
             binding = false;
-            YachiyoC.config().save();
-            return true;
+        } else if (setting instanceof BindSetting bind && bind.listening()) {
+            bind.setKey(code);
+        } else {
+            return false;
         }
-        if (setting instanceof BindSetting bind && bind.listening()) {
-            bind.setKey(input.key() == GLFW.GLFW_KEY_ESCAPE ? -1 : input.key());
-            return true;
-        }
-        return false;
+        YachiyoC.saveAll();
+        return true;
     }
 
     public void cancelListening() {
@@ -336,15 +338,14 @@ public final class SettingRow {
     }
 
     /** 功能级按键的小标签：`切锤 [V]`；绑定中显示 `...`，没绑就不画。 */
-    private void renderBindChip(DrawContext ctx, Text label, int accent) {
-        if (!bindable) {
-            return;
-        }
+    private Text bindChip() {
+        if (!bindable) return null;
+        if (binding) return Text.literal("...");
         int key = module.bindOf(setting);
-        if (!binding && key <= 0) {
-            return;
-        }
-        Text chipText = Text.literal(binding ? "..." : keyName(key));
+        return key > 0 ? Keybinds.input(key).getLocalizedText() : null;
+    }
+
+    private void renderBindChip(DrawContext ctx, Text label, Text chipText, int accent) {
         float chipW = Text2D.width(chipText) + 8.0F;
         float chipX = x + 8.0F + Text2D.width(label) + 6.0F;
         float limit = x + width - (setting instanceof BoolSetting ? 58.0F : 92.0F);
@@ -355,10 +356,6 @@ public final class SettingRow {
                 binding ? Render2D.withAlpha(accent, 0.35F) : Theme.FIELD);
         Text2D.drawCentered(ctx, chipText, chipX + chipW / 2.0F, y + 8.0F,
                 binding ? Theme.TEXT : Theme.TEXT_MUTED, false);
-    }
-
-    private static String keyName(int key) {
-        return InputUtil.Type.KEYSYM.createFromCode(key).getLocalizedText().getString();
     }
 
     public boolean mouseDragged(Click click, double deltaX, double deltaY) {

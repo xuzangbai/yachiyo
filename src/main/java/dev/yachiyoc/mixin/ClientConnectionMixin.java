@@ -1,5 +1,7 @@
 package dev.yachiyoc.mixin;
 
+import dev.yachiyoc.item.HotbarSwitchController;
+import net.minecraft.network.packet.c2s.play.UpdateSelectedSlotC2SPacket;
 import dev.yachiyoc.module.impl.misc.ViaFix;
 import dev.yachiyoc.module.impl.tools.FakeAdmin;
 import net.minecraft.network.packet.Packet;
@@ -31,6 +33,15 @@ public abstract class ClientConnectionMixin {
     private void yachiyoc$localOnly(Packet<?> packet, ChannelFutureListener listener, boolean flush, CallbackInfo ci) {
         if (FakeAdmin.blocks((ClientConnection)(Object)this, packet)) ci.cancel();
     }
+
+    // Include direct connection sends. Observation never cancels or rewrites a selection.
+    @Inject(method = "send(Lnet/minecraft/network/packet/Packet;Lio/netty/channel/ChannelFutureListener;Z)V",
+            at = @At("RETURN"))
+    private void yachiyoc$observeSelection(Packet<?> packet, ChannelFutureListener listener, boolean flush, CallbackInfo ci) {
+        if (packet instanceof UpdateSelectedSlotC2SPacket selected)
+            HotbarSwitchController.observe((ClientConnection)(Object)this, selected.getSelectedSlot());
+    }
+
     private static final Logger YACHIYOC_LOGGER = LoggerFactory.getLogger("yachiyoc");
 
     @Inject(method = "exceptionCaught", at = @At("HEAD"), cancellable = true)

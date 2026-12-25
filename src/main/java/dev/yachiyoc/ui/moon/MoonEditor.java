@@ -3,6 +3,7 @@ package dev.yachiyoc.ui.moon;
 import dev.yachiyoc.YachiyoC;
 import dev.yachiyoc.module.Module;
 import dev.yachiyoc.module.setting.*;
+import dev.yachiyoc.platform.Keybinds;
 import dev.yachiyoc.ui.RegistrySelectionScreen;
 import dev.yachiyoc.ui.anim.Anim;
 import dev.yachiyoc.ui.anim.Easing;
@@ -13,7 +14,6 @@ import net.minecraft.client.gui.Click;
 import net.minecraft.client.gui.DrawContext;
 import net.minecraft.client.input.CharInput;
 import net.minecraft.client.input.KeyInput;
-import net.minecraft.client.util.InputUtil;
 import org.lwjgl.glfw.GLFW;
 
 import java.util.IdentityHashMap;
@@ -35,21 +35,20 @@ final class MoonEditor {
 
     MoonEditor(MoonScreen screen){this.screen=screen;}
 
-    private String title(Module m,Setting<?> s){
+    private String title(Setting<?> s){
         String title=s.label().getString();
-        if(title.startsWith("setting.yachiyoc."))title=s.id();
-        if(binding==s)return title+" [...]";
-        int key=m.bindOf(s);
-        if(key>0) title+=" ["+InputUtil.Type.KEYSYM.createFromCode(key).getLocalizedText().getString()+"]";
-        return title;
+        return title.startsWith("setting.yachiyoc.")?s.id():title;
     }
 
     void tile(DrawContext ctx,Module m,Setting<?> s,int n,float x,float y){
         float w=n>22?108:n>10?142:n>8?166:182;
         float h=n>22?94:n>10?106:112;
-        String name=title(m,s);
+        String name=title(s);
+        int code=m.bindOf(s);
+        String shortcut=binding==s?"...":code>0?Keybinds.input(code).getLocalizedText().getString():"";
+        String hint=shortcut.isEmpty()?name:name+" ["+shortcut+"]";
         float track=w*.64F;
-        boolean hot=screen.hit(x,y,w,h,name+"  ·  "+s.displayValue(),(b,px,py)->{
+        boolean hot=screen.hit(x,y,w,h,hint+"  ·  "+s.displayValue(),(b,px,py)->{
             if(special(m,s,b))return;
             if(s instanceof DoubleSetting number)numberClick(number,px,py>y+14,x-track/2,track);
             else activate(s,x,y+h/2);
@@ -60,6 +59,11 @@ final class MoonEditor {
         float light=glow.value();
         if(light>.01F)fx(ctx,HALO,x,y,w*1.6F,h*1.75F,Render2D.withAlpha(0xCCDF9BFF,light));
         box(ctx,x,y,w,h,n>10?42:32,Render2D.mix(STROKE,PINK,light),Render2D.mix(PANEL,0xFF53406D,light));
+        if(!shortcut.isEmpty()&&Module.bindable(s)){
+            float badgeWidth=Math.min(104,w-40),badgeY=y-h/2+8;
+            box(ctx,x,badgeY,badgeWidth,20,10,STROKE,0xFF594571);
+            label(ctx,shortcut,x,badgeY,14,badgeWidth-6,PINK);
+        }
         boolean numeric=s instanceof DoubleSetting;
         float labelY=y-(numeric?28:16);
         label(ctx,name,numeric?x-6:x,labelY,n>22?16:18,numeric?w-38:w-14,hot?PINK:WHITE);
@@ -111,7 +115,7 @@ final class MoonEditor {
         for(int j=0;j<3;j++){
             DoubleSetting s=(DoubleSetting)axes.get(j);
             float row=y-22+j*38;
-            boolean hot=screen.hit(x-15,row,202,34,title(m,s),(b,px,py)->{
+            boolean hot=screen.hit(x-15,row,202,34,title(s),(b,px,py)->{
                 if(!special(m,s,b))numberClick(s,px,px<x+20,x-78,88);
             });
             label(ctx,"XYZ".substring(j,j+1),x-101,row,18,25,hot?PINK:PALE);
@@ -196,6 +200,13 @@ final class MoonEditor {
         return true;
     }
 
+    boolean acceptBinding(int code){
+        if(binding==null)return false;
+        if(bindingOwner!=null)bindingOwner.setBind(binding,code);
+        else if(binding instanceof BindSetting b)b.setKey(code);
+        binding=null;bindingOwner=null;screen.play("save");YachiyoC.saveAll();return true;
+    }
+
     boolean key(KeyInput event){
         int k=event.key();
         boolean esc=k==GLFW.GLFW_KEY_ESCAPE,enter=k==GLFW.GLFW_KEY_ENTER||k==GLFW.GLFW_KEY_KP_ENTER;
@@ -203,12 +214,7 @@ final class MoonEditor {
             if(!ColorPickerPopup.keyPressed(event)&&esc)finish();
             return true;
         }
-        if(binding!=null){
-            int code=esc?-1:k;
-            if(bindingOwner!=null)bindingOwner.setBind(binding,code);
-            else if(binding instanceof BindSetting b)b.setKey(code);
-            binding=null;bindingOwner=null;screen.play("save");YachiyoC.saveAll();return true;
-        }
+        if(acceptBinding(esc?-1:k))return true;
         DoubleSetting number=DoubleSetting.active();
         if(number!=null){
             if(esc)number.cancel();

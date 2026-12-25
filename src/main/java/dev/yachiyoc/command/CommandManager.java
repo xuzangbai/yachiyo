@@ -215,7 +215,8 @@ public final class CommandManager {
         return switch (name) {
             case "help" -> commandNames();
             case "openkey" -> List.of("up", "down", "left", "right",
-                    "rshift", "lshift", "rctrl", "lctrl", "enter", "tab", "space");
+                    "rshift", "lshift", "rctrl", "lctrl", "enter", "tab", "space",
+                    "mouse3", "mouse4", "mouse5", "mouse6", "mouse7", "mouse8");
             case "language" -> List.of("auto", "en_us", "zh_cn");
             case "config" -> List.of("save", "reload");
             case "debug" -> List.copyOf(Debug.knownFeatures());
@@ -267,7 +268,9 @@ public final class CommandManager {
         if (raw.isEmpty()) {
             return -1;
         }
+        if (raw.matches("mouse[3-8]")) return Keybinds.mouseCode(Integer.parseInt(raw.substring(5)) - 1);
         return switch (raw) {
+            case "middle" -> Keybinds.mouseCode(GLFW.GLFW_MOUSE_BUTTON_MIDDLE);
             case "up" -> GLFW.GLFW_KEY_UP;
             case "down" -> GLFW.GLFW_KEY_DOWN;
             case "left" -> GLFW.GLFW_KEY_LEFT;

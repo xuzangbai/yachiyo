@@ -466,7 +466,13 @@ public final class MoonScreen extends Screen {
     }
 
     @Override public boolean mouseClicked(Click click,boolean doubled) {
-        if(closing||editor.popupClick(click))return true;
+        if(closing)return true;
+        int code=Keybinds.mouseCode(click.button());
+        if(code>0){
+            if(editor.acceptBinding(code))return true;
+            if(code==Keybinds.code()){close();return true;}
+        }
+        if(editor.popupClick(click))return true;
         float x=(float)click.x()/scale,y=(float)click.y()/scale;
         editor.finish();search.unfocus();
         for(int i=hits.size()-1;i>=0;i--){

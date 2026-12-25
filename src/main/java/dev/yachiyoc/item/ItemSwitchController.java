@@ -18,10 +18,17 @@ import net.minecraft.util.PlayerInput;
  * Hotbar selections and manual screen clicks never request an input pause.
  */
 public final class ItemSwitchController {
-    public static final ItemSwitchController AURA = new ItemSwitchController();
-    public static final ItemSwitchController FOOD = new ItemSwitchController();
-    public static final ItemSwitchController ELYTRA = new ItemSwitchController();
-    public static final ItemSwitchController FILL = new ItemSwitchController();
+    public static final ItemSwitchController AURA = new ItemSwitchController(SwitchSource.AURA);
+    public static final ItemSwitchController FOOD = new ItemSwitchController(SwitchSource.FOOD);
+    public static final ItemSwitchController ELYTRA = new ItemSwitchController(SwitchSource.ELYTRA);
+    public static final ItemSwitchController FILL = new ItemSwitchController(SwitchSource.FILL);
+
+    private final SwitchSource source;
+
+    public ItemSwitchController(SwitchSource source) {
+        if (!source.supports(SwitchSource.Channel.INVENTORY)) throw new IllegalArgumentException(source.moduleId);
+        this.source = source;
+    }
 
     private static ItemSwitchSettings settings = ItemSwitchSettings.DEFAULT;
     private static SwitchGate gate = new SwitchGate(settings);
@@ -56,10 +63,10 @@ public final class ItemSwitchController {
     public static boolean needsIdleInput() { return gate.needsIdleInput(); }
 
     /** Called once after keyboard/pathfinding input and before vanilla applies it. */
-    public static boolean pauseSample(ClientPlayerEntity current) {
-        if (player != current || world == null || !current.isAlive() || !settings.enabled()) return false;
+    public static ItemSwitchSettings.Mode pauseSample(ClientPlayerEntity current) {
+        if (player != current || world == null || !current.isAlive() || !settings.enabled()) return null;
         // The sprint flag here still belongs to the previous tick. Check it at the point of use.
-        return gate.sample(!PlayerInput.DEFAULT.equals(current.input.playerInput));
+        return gate.sample(!PlayerInput.DEFAULT.equals(current.input.playerInput)) ? gate.pauseMode() : null;
     }
 
     public boolean acquire() {
@@ -71,10 +78,10 @@ public final class ItemSwitchController {
                 || !PlayerInput.DEFAULT.equals(player.getLastPlayerInput());
         // Holding the sprint key while sneaking or standing still does not imply sprinting.
         boolean sprinting = player.isSprinting() || ((ClientPlayerEntityAccessor) player).yachiyoc$lastSprinting();
-        return gate.acquire(this, active, sprinting);
+        return gate.acquire(source, active, sprinting);
     }
 
-    public void cancel() { gate.cancel(this); }
+    public void cancel() { gate.cancel(source); }
 
     public boolean swap(ScreenHandler handler, int slot, int hotbar) {
         return PlayerInventory.isValidHotbarIndex(hotbar) && click(handler, slot, hotbar, SlotActionType.SWAP);
