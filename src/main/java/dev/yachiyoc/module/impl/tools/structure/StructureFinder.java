@@ -33,8 +33,8 @@ public final class StructureFinder extends Module {
     final EnumSetting<Mode> mode = add(new EnumSetting<>(ID, "mode", Mode.class, Mode.RANGE));
     final BoolSetting loot = add(new BoolSetting(ID, "loot", false, this::lootChanged));
     final DoubleSetting radius = add(new DoubleSetting(ID, "radius", 512, MIN_RADIUS, MAX_RADIUS, 1));
-    private final StringSetting serverSeeds = add(new StringSetting(ID, "seeds", "{}"));
-    private final StringSetting fixedEndServers = add(new StringSetting(ID, "fixed_end_servers", ""));
+    private final StringSetting serverSeeds = add(new StringSetting(ID, "seeds", "{}").localOnly());
+    private final StringSetting fixedEndServers = add(new StringSetting(ID, "fixed_end_servers", "").localOnly());
     private final StringSetting selection = add(new StringSetting(ID, "structures", ""));
     private final ScheduledThreadPoolExecutor worker = new ScheduledThreadPoolExecutor(1, r -> {
         var thread = new Thread(r, "Yachiyo structure finder");

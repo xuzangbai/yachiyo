@@ -9,6 +9,7 @@ public final class StringSetting extends Setting<String> {
     private static StringSetting editing;
 
     private final Consumer<String> listener;
+    private boolean local;
 
     public StringSetting(String owner, String id, String defaultValue) {
         this(owner, id, defaultValue, null);
@@ -17,6 +18,16 @@ public final class StringSetting extends Setting<String> {
     public StringSetting(String owner, String id, String defaultValue, Consumer<String> listener) {
         super(owner, id, defaultValue);
         this.listener = listener;
+    }
+
+    /** Server data and machine-specific paths stay in the main client config. */
+    public StringSetting localOnly() {
+        local = true;
+        return this;
+    }
+
+    public boolean isLocalOnly() {
+        return local;
     }
 
     @Override

@@ -2,6 +2,7 @@ package dev.yachiyoc;
 
 import dev.yachiyoc.command.CommandManager;
 import dev.yachiyoc.config.ConfigManager;
+import dev.yachiyoc.config.ModuleProfiles;
 import dev.yachiyoc.hud.HudManager;
 import dev.yachiyoc.item.ItemSwitchController;
 import dev.yachiyoc.item.HotbarSwitchController;
@@ -51,11 +52,24 @@ public final class YachiyoC implements ClientModInitializer {
     private static final Map<String, Boolean> HOLD_BASELINE = new HashMap<>();
 
     private static ConfigManager config;
+    private static ModuleProfiles profiles;
     private static ModuleRegistry modules;
     private static CommandManager commands;
 
     public static ConfigManager config() {
         return config;
+    }
+
+    public static ModuleProfiles profiles() {
+        return profiles;
+    }
+
+    /** A held key from the previous profile must not switch the restored module back on release. */
+    public static void resetKeyState(Module module) {
+        HOLD_BASELINE.remove(module.id());
+        KEY_STATE.remove(module.id());
+        String prefix = module.id() + "#";
+        KEY_STATE.keySet().removeIf(id -> id.startsWith(prefix));
     }
 
     public static ModuleRegistry modules() {
@@ -92,6 +106,7 @@ public final class YachiyoC implements ClientModInitializer {
         modules = new ModuleRegistry();
         modules.bootstrap();
         modules.load(config.data());
+        profiles = new ModuleProfiles(config, modules);
         RotationManager.configure(config.data().rotationPriority);
 
         HudManager.bootstrap();

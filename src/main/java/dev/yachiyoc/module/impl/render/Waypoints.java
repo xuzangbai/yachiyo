@@ -13,7 +13,7 @@ import java.util.List;
 
 public final class Waypoints extends WorldOverlay {
     private final ColorSetting color = color("color", 0xFFD8FF9C);
-    private final StringSetting saved = add(new StringSetting(id(), "positions", ""));
+    private final StringSetting saved = add(new StringSetting(id(), "positions", "").localOnly());
 
     public Waypoints() {
         super("waypoints");

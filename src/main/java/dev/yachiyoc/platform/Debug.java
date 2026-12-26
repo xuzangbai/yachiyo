@@ -77,7 +77,7 @@ public final class Debug {
         }
     }
 
-    /** 从配置恢复（{@code --config reload} 也会重新走一遍）。 */
+    /** 只从客户端主配置恢复，模块配置文件不包含调试开关。 */
     public static void setAll(Collection<String> features) {
         ENABLED.clear();
         LAST.clear();

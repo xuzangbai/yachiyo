@@ -121,7 +121,7 @@ public final class CommandCompleter {
 
         int argIndex = trailingSpace ? parts.length - 1 : parts.length - 2;
         String current = trailingSpace ? "" : parts[parts.length - 1];
-        List<String> candidates = YachiyoC.commands().suggestionsFor(command.name(), argIndex);
+        List<String> candidates = YachiyoC.commands().suggestionsFor(command.name(), argIndex, parts, current);
         List<Replacement> result = new ArrayList<>();
         for (String candidate : candidates) {
             if (!candidate.toLowerCase(Locale.ROOT).startsWith(current.toLowerCase(Locale.ROOT))) {

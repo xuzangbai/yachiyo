@@ -130,21 +130,8 @@ public final class CommandManager {
             }
         }));
 
-        register(new SimpleCommand("config", List.of(), "config <save|reload>",
-                "command.yachiyoc.config.desc", ctx -> {
-            switch (ctx.arg(0).toLowerCase(Locale.ROOT)) {
-                case "save" -> {
-                    YachiyoC.saveAll();
-                    ctx.reply(Text.translatable("command.yachiyoc.config.saved"));
-                }
-                case "reload" -> {
-                    YachiyoC.reloadAll();
-                    Debug.setAll(YachiyoC.config().data().debugFeatures);
-                    ctx.reply(Text.translatable("command.yachiyoc.config.reloaded"));
-                }
-                default -> ctx.error(Text.translatable("command.yachiyoc.config.usage", YachiyoC.prefix()));
-            }
-        }));
+        register(new SimpleCommand("config", List.of(), "config [save|load|list] [name] [add:|exclude: modules...] [--no-keys]",
+                "command.yachiyoc.config.desc", ProfileCommand::execute));
 
         register(new SimpleCommand("debug", List.of(), "debug [feature] [on|off]",
                 "command.yachiyoc.debug.desc", ctx -> {
@@ -205,7 +192,12 @@ public final class CommandManager {
      * method can be extended with their argument suggestions.
      */
     public List<String> suggestionsFor(String commandName, int argIndex) {
+        return suggestionsFor(commandName, argIndex, new String[0], "");
+    }
+
+    List<String> suggestionsFor(String commandName, int argIndex, String[] parts, String current) {
         String name = commandName.toLowerCase(Locale.ROOT);
+        if (name.equals("config")) return ProfileCommand.suggestions(argIndex, parts, current);
         if (argIndex == 1) {
             return name.equals("debug") ? List.of("on", "off") : List.of();
         }
@@ -218,7 +210,6 @@ public final class CommandManager {
                     "rshift", "lshift", "rctrl", "lctrl", "enter", "tab", "space",
                     "mouse3", "mouse4", "mouse5", "mouse6", "mouse7", "mouse8");
             case "language" -> List.of("auto", "en_us", "zh_cn");
-            case "config" -> List.of("save", "reload");
             case "debug" -> List.copyOf(Debug.knownFeatures());
             default -> List.of();
         };

@@ -149,6 +149,16 @@ tasks.register('moonLayoutTest', JavaExec) {
     enableAssertions = true
 }
 
+tasks.register('moduleProfilesTest', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'dev.yachiyoc.config.ModuleProfilesTest'
+    enableAssertions = true
+    def fixtureDir = layout.buildDirectory.dir('module-profiles-fixture').get().asFile
+    workingDir = fixtureDir
+    doFirst { fixtureDir.mkdirs() }
+}
+
 tasks.register('itemSwitchTest', JavaExec) {
     dependsOn testClasses
     classpath = sourceSets.test.runtimeClasspath
@@ -211,6 +221,8 @@ tasks.named('test', Test) {
     exclude 'dev/yachiyoc/module/impl/tools/structure/StructureFixtures.class'
     exclude 'dev/yachiyoc/module/impl/tools/elytra/ShipRouteTest.class'
     exclude 'dev/yachiyoc/ui/moon/MoonLayoutTest.class'
+    exclude 'dev/yachiyoc/config/ModuleProfilesTest*.class'
+    exclude 'dev/yachiyoc/command/ProfileFilters.class' // Called by moduleProfilesTest
     exclude 'dev/yachiyoc/module/impl/tools/AutoSwitchTest.class'
     exclude 'dev/yachiyoc/module/impl/tools/AutoFillTest.class'
     exclude 'dev/yachiyoc/module/impl/tools/printer/*.class'
@@ -272,6 +284,7 @@ tasks.named('check') {
     dependsOn tasks.named('structureFinderTest')
     dependsOn tasks.named('shipRouteTest')
     dependsOn tasks.named('moonLayoutTest')
+    dependsOn tasks.named('moduleProfilesTest')
     dependsOn tasks.named('autoSwitchTest')
     dependsOn tasks.named('autoFillTest')
     dependsOn tasks.named('schematicPrinterTest')

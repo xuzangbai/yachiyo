@@ -72,11 +72,12 @@ public abstract class ChatScreenMixin {
 
         int selected = CommandCompleter.selectedIndex(text);
         int shown = Math.min(labels.size(), 8);
+        int first = Math.clamp(selected - shown / 2, 0, labels.size() - shown);
         float width = 120.0F;
         for (int i = 0; i < shown; i++) {
-            width = Math.max(width, Text2D.width(Text.literal(labels.get(i))) + 24.0F);
+            width = Math.max(width, Text2D.width(Text.literal(labels.get(first + i))) + 24.0F);
         }
-        width = Math.min(width, 300.0F);
+        width = Math.min(width, Math.min(300.0F, context.getScaledWindowWidth() - chatField.getX() - 4));
         float height = shown * 16.0F + 8.0F;
         float x = chatField.getX();
         float y = Math.max(4.0F, chatField.getY() - height - 4.0F);
@@ -84,12 +85,12 @@ public abstract class ChatScreenMixin {
         Render2D.roundedBox(context, x, y, width, height, 6.0F,
                 Theme.WINDOW_BORDER, Theme.WINDOW);
         for (int i = 0; i < shown; i++) {
-            if (i == selected) {
+            if (first + i == selected) {
                 Render2D.roundedRect(context, x + 3.0F, y + 2.0F + i * 16.0F,
                         width - 6.0F, 16.0F, 3.0F, Render2D.withAlpha(Theme.ACCENT, 0.18F));
             }
-            Text2D.draw(context, Text.literal(labels.get(i)), x + 8.0F, y + 4.0F + i * 16.0F,
-                    i == selected ? Theme.ACCENT : Theme.TEXT_DIM, false);
+            Text2D.draw(context, Text2D.trim(Text.literal(labels.get(first + i)), (int) width - 16),
+                    x + 8.0F, y + 4.0F + i * 16.0F, first + i == selected ? Theme.ACCENT : Theme.TEXT_DIM, false);
         }
     }
 }

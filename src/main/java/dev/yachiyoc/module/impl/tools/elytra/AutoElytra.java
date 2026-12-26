@@ -54,7 +54,7 @@ public final class AutoElytra extends Module {
     private final DoubleSetting searchRadius = number("search_radius",2048,StructureFinder.MIN_RADIUS,StructureFinder.MAX_RADIUS);
     private final DoubleSetting calculationLimit = number("calculation_limit",0,0,10000);
     private final BoolSetting replanOnEnable = add(new BoolSetting(ID,"replan_on_enable",false));
-    private final StringSetting xaeroPath = add(new StringSetting(ID,"source",""));
+    private final StringSetting xaeroPath = add(new StringSetting(ID,"source","").localOnly());
     private final EnumSetting<ShipRoute.Algorithm> algorithm = add(new EnumSetting<>(ID,"algorithm",ShipRoute.Algorithm.class,ShipRoute.Algorithm.BALANCED));
     private final BoolSetting revisit = add(new BoolSetting(ID,"revisit",false));
     private final BoolSetting showRoute = add(new BoolSetting(ID,"show_route",true));

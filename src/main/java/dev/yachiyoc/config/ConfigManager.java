@@ -8,9 +8,10 @@ import net.fabricmc.loader.api.FabricLoader;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.io.IOException;
 import java.io.Reader;
-import java.io.Writer;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -33,7 +34,11 @@ public final class ConfigManager {
     private ConfigData data = new ConfigData();
 
     public ConfigManager() {
-        this.path = FabricLoader.getInstance().getConfigDir().resolve("yachiyoc.json");
+        this(FabricLoader.getInstance().getConfigDir().resolve("yachiyoc.json"));
+    }
+
+    ConfigManager(Path path) {
+        this.path = path;
     }
 
     public ConfigData data() {
@@ -46,6 +51,9 @@ public final class ConfigManager {
 
     public void load() {
         if (!Files.exists(path)) {
+            // Stamp the empty config before a first-run profile can supply values that
+            // happen to match legacy defaults (for example, a 2 px tracer width).
+            normalize();
             return;
         }
         try (Reader reader = Files.newBufferedReader(path, StandardCharsets.UTF_8)) {
@@ -62,18 +70,28 @@ public final class ConfigManager {
 
     public void save() {
         try {
-            Files.createDirectories(path.getParent());
-            Path tmp = path.resolveSibling(path.getFileName() + ".tmp");
-            try (Writer writer = Files.newBufferedWriter(tmp, StandardCharsets.UTF_8)) {
-                GSON.toJson(data, writer);
-            }
-            try {
-                Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-            } catch (Exception atomicFailed) {
-                Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING);
-            }
+            saveChecked();
         } catch (Exception e) {
             LOGGER.error("Failed to save {}", path, e);
+        }
+    }
+
+    void saveChecked() throws IOException {
+        write(path, GSON.toJson(data).getBytes(StandardCharsets.UTF_8));
+    }
+
+    static void write(Path path, byte[] json) throws IOException {
+        Files.createDirectories(path.getParent());
+        Path tmp = Files.createTempFile(path.getParent(), "yachiyoc-", ".tmp");
+        try {
+            Files.write(tmp, json);
+            try {
+                Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            } catch (AtomicMoveNotSupportedException atomicFailed) {
+                Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } finally {
+            Files.deleteIfExists(tmp);
         }
     }
 

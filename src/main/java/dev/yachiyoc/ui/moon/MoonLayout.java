@@ -2,6 +2,18 @@ package dev.yachiyoc.ui.moon;
 
 /** Each ring consumes a contiguous part of the source list. Settings settle after opening. */
 final class MoonLayout {
+    static final float PROFILE_X = 974, PROFILE_WIDTH = 128;
+    static final float MIN_WIDTH = 1450, MIN_HEIGHT = 1040;
+
+    static float searchWidth(float width) {
+        // Leave a gap on both sides of search, even at the narrowest supported aspect ratio.
+        return Math.min(194, width - 253 - (PROFILE_X + PROFILE_WIDTH / 2 + 12));
+    }
+
+    static float centerY(float height, boolean dense) {
+        return height * (dense ? .515F : .48F);
+    }
+
     record Ring(int count, int radius, int speed, double phase) {
         double angle(int index, double turn) {
             return phase + Math.TAU*index/count + speed*turn + (count == 2 ? Math.PI/2 : 0);

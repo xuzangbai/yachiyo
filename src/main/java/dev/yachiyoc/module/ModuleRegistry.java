@@ -121,16 +121,18 @@ public final class ModuleRegistry {
     }
 
     public void save(ConfigData data) {
-        for (Module module : modules) {
-            data.moduleStates.put(module.id(), module.enabled());
-            Map<String, JsonElement> values = new LinkedHashMap<>();
-            for (Setting<?> setting : module.settings()) {
-                values.put(setting.id(), setting.toJson());
-            }
-            for (Map.Entry<String, Integer> entry : module.settingBinds().entrySet()) {
-                values.put(BIND_PREFIX + entry.getKey(), new JsonPrimitive(entry.getValue()));
-            }
-            data.moduleSettings.put(module.id(), values);
+        for (Module module : modules) saveModule(data, module);
+    }
+
+    public static void saveModule(ConfigData data, Module module) {
+        data.moduleStates.put(module.id(), module.enabled());
+        Map<String, JsonElement> values = new LinkedHashMap<>();
+        for (Setting<?> setting : module.settings()) {
+            values.put(setting.id(), setting.toJson());
         }
+        for (Map.Entry<String, Integer> entry : module.settingBinds().entrySet()) {
+            values.put(BIND_PREFIX + entry.getKey(), new JsonPrimitive(entry.getValue()));
+        }
+        data.moduleSettings.put(module.id(), values);
     }
 }

@@ -23,6 +23,7 @@ public final class Text2D {
     private static FontChoice currentFont = FontChoice.VANILLA;
     private static TextRenderer customRenderer;
     private static ExternalFontRenderer externalRenderer;
+    private static int fontRevision;
 
     private Text2D() {
     }
@@ -31,12 +32,18 @@ public final class Text2D {
         currentFont = choice == null ? FontChoice.VANILLA : choice;
         customRenderer = null;
         externalRenderer = null;
+        fontRevision++;
     }
 
     public static void setExternalFont(java.nio.file.Path path) {
         currentFont = FontChoice.EXTERNAL;
         customRenderer = null;
         externalRenderer = ExternalFontRenderer.load(path, 9.5F);
+        fontRevision++;
+    }
+
+    public static int fontRevision() {
+        return fontRevision;
     }
 
     private static TextRenderer renderer() {

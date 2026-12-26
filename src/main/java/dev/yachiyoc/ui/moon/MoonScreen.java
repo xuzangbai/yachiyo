@@ -69,7 +69,7 @@ public final class MoonScreen extends Screen {
     }
 
     @Override protected void init() {
-        scale = Math.min(width/1450F,height/960F);
+        scale = Math.min(width/MoonLayout.MIN_WIDTH,height/MoonLayout.MIN_HEIGHT);
         sw=width/scale; sh=height/scale;
         if (first) { play("open"); first=false; }
         closing=false;
@@ -197,7 +197,7 @@ public final class MoonScreen extends Screen {
         try {
             background(ctx);
             cx=detail==null?sw*.515F:Math.max(982,sw*.59F);
-            cy=sh*(detail==null&&displayed.size()>13?.465F:.48F);
+            cy=MoonLayout.centerY(sh, detail!=null || displayed.size()>13);
             navigation(ctx);
             if (detail==null) modules(ctx); else settings(ctx);
             toolbar(ctx);
@@ -281,6 +281,9 @@ public final class MoonScreen extends Screen {
         pill(ctx,611,66,174,44,null,priorities,priorities,false,()->client.setScreen(new RotationPriorityScreen(this)));
         String items = Text.translatable("ui.yachiyoc.item_switch.title").getString();
         pill(ctx,804,66,190,44,null,items,items,false,ItemSwitchScreen::open);
+        String profiles = dev.yachiyoc.config.ModuleProfiles.message("title").getString();
+        pill(ctx,MoonLayout.PROFILE_X,66,MoonLayout.PROFILE_WIDTH,44,null,profiles,profiles,false,
+                ()->client.setScreen(new ProfileScreen(this, false)));
         float x=sw-56;
         pill(ctx,x,62,44,44,"X",null,tr("close"),false,this::close);
         pill(ctx,x-54,62,44,44,prefs.moonPaused?"Play":"Pause",null,tr("pause"),prefs.moonPaused,()->{
@@ -294,7 +297,8 @@ public final class MoonScreen extends Screen {
         });
         if(detail==null){
             String q=search.query();
-            pill(ctx,x-294,62,194,44,null,q.isEmpty()&&!search.focused()?tr("search"):q+(search.focused()?"|":""),
+            float searchWidth = MoonLayout.searchWidth(sw);
+            pill(ctx,x-197-searchWidth/2,62,searchWidth,44,null,q.isEmpty()&&!search.focused()?tr("search"):q+(search.focused()?"|":""),
                     tr("search"),search.focused(),search::focus);
         }
     }

@@ -6,6 +6,18 @@ import com.google.gson.Gson;
 
 public final class MoonLayoutTest {
     public static void main(String[] args) {
+        for (float width : new float[]{320, 854, 1024, 1280, 1920, 3440}) {
+            for (float height : new float[]{240, 480, 720, 1080, 1440}) {
+                float scale = Math.min(width / MoonLayout.MIN_WIDTH, height / MoonLayout.MIN_HEIGHT);
+                float w = width / scale, h = height / scale;
+                assert MoonLayout.PROFILE_X - MoonLayout.PROFILE_WIDTH / 2 > 899;
+                assert MoonLayout.searchWidth(w) >= 145;
+                assert w - 253 - MoonLayout.searchWidth(w) > MoonLayout.PROFILE_X + MoonLayout.PROFILE_WIDTH / 2;
+                float cy = MoonLayout.centerY(h, true);
+                assert cy - 385 - 49 > 88 : "Top settings overlap the toolbar";
+                assert cy + 385 + 49 < h - 54 : "Bottom settings overlap the footer";
+            }
+        }
         for (int n = 0; n <= 55; n++) {
             check(MoonLayout.modules(n), n, false);
             check(MoonLayout.settings(n), n, true);
