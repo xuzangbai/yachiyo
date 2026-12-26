@@ -2,6 +2,7 @@ package dev.yachiyoc.mixin;
 
 import com.llamalad7.mixinextras.injector.v2.WrapWithCondition;
 import dev.yachiyoc.YachiyoC;
+import dev.yachiyoc.hud.HudManager;
 import dev.yachiyoc.item.AirPlacement;
 import dev.yachiyoc.item.HotbarSwitchController;
 import net.minecraft.network.packet.s2c.play.UpdateSelectedSlotS2CPacket;
@@ -75,6 +76,7 @@ public abstract class ClientPlayNetworkHandlerMixin {
         if (e != null) e.acknowledged(packet.sequence());
         SchematicPrinter.acknowledge(packet.sequence());
         AirPlacement.acknowledge(packet.sequence());
+        HudManager.onActionResponse(packet.sequence());
     }
 
     @Inject(method = "onBlockUpdate", at = @At("TAIL"))

@@ -5,9 +5,12 @@ import dev.yachiyoc.config.ConfigData;
 import dev.yachiyoc.hud.element.DropDisplayHud;
 import dev.yachiyoc.hud.element.ItemDisplayHud;
 import dev.yachiyoc.hud.element.LogoHud;
+import dev.yachiyoc.hud.element.PlacementRateHud;
 import dev.yachiyoc.module.setting.Setting;
 import dev.yachiyoc.ui.render.Render2D;
 import net.minecraft.client.gui.DrawContext;
+import net.minecraft.client.world.ClientWorld;
+import net.minecraft.util.math.BlockPos;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -26,6 +29,7 @@ public final class HudManager {
         register(new HudType("logo", "hud.yachiyoc.logo.description", LogoHud::new));
         register(new HudType("item_display", "hud.yachiyoc.item_display.description", ItemDisplayHud::new));
         register(new HudType("drop_display", "hud.yachiyoc.drop_display.description", DropDisplayHud::new));
+        register(new HudType("placement_rate", "hud.yachiyoc.placement_rate.description", PlacementRateHud::new));
     }
 
     private static void register(HudType type) {
@@ -83,6 +87,18 @@ public final class HudManager {
         for (HudElement element : ELEMENTS) {
             element.layout();
             element.render(context);
+        }
+    }
+
+    public static void onBlockPlaced(ClientWorld world, BlockPos pos) {
+        for (HudElement element : ELEMENTS) {
+            if (element instanceof PlacementRateHud hud) hud.placed(world, pos);
+        }
+    }
+
+    public static void onActionResponse(int sequence) {
+        for (HudElement element : ELEMENTS) {
+            if (element instanceof PlacementRateHud hud) hud.acknowledge(sequence);
         }
     }
 

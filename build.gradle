@@ -189,6 +189,7 @@ tasks.register('schematicPrinterTest', JavaExec) {
 ['autoEatTest': 'dev.yachiyoc.module.impl.player.AutoEatTest',
  'silentItemTest': 'dev.yachiyoc.item.SilentItemTest',
  'airPlacementTest': 'dev.yachiyoc.item.AirPlacementTest',
+ 'placementRateTest': 'dev.yachiyoc.hud.element.PlacementRateTest',
  'baritonePauseTest': 'dev.yachiyoc.platform.BaritonePauseTest'].each { taskName, testClass ->
     tasks.register(taskName, JavaExec) {
         dependsOn testClasses
@@ -209,6 +210,7 @@ tasks.named('test', Test) {
     exclude 'dev/yachiyoc/item/ItemSwitchTest.class'
     exclude 'dev/yachiyoc/item/SilentItemTest.class'
     exclude 'dev/yachiyoc/item/AirPlacementTest.class'
+    exclude 'dev/yachiyoc/hud/element/PlacementRateTest.class'
     exclude 'dev/yachiyoc/platform/BaritonePauseTest.class'
     exclude 'dev/yachiyoc/combat/AuraTargetTest.class'
     exclude 'dev/yachiyoc/rotation/ClientSilentRotationTest.class'
@@ -276,6 +278,7 @@ tasks.named('check') {
     dependsOn tasks.named('itemSwitchTest')
     dependsOn tasks.named('silentItemTest')
     dependsOn tasks.named('airPlacementTest')
+    dependsOn tasks.named('placementRateTest')
     dependsOn tasks.named('autoEatTest'), tasks.named('baritonePauseTest')
     dependsOn tasks.named('breakConfirmationTest')
     dependsOn tasks.named('auraTargetTest')

@@ -17,6 +17,7 @@
     "ClientPlayerInteractionManagerAccessor",
     "ClientPlayerInteractionManagerMixin",
     "BlockItemAccessor",
+    "BlockPlacementMixin",
     "PrinterInputMixin",
     "InputAccessor",
     "ItemSwitchInputMixin",
