@@ -15,8 +15,10 @@ import net.minecraft.util.math.Vec3d;
 /** Independent camera and movement correction for the winning client-silent turn. */
 public final class ClientSilentRotation {
     private static ClientSilentRotation current;
+    private static final PreciseMovement course = new PreciseMovement();
 
     private final ClientPlayerEntity player;
+    private PreciseMovement.Sample sample;
     private float viewYaw;
     private float viewPitch;
 
@@ -56,10 +58,36 @@ public final class ClientSilentRotation {
 
     public static PlayerInput movement(Input input, PlayerInput keys) {
         ClientSilentRotation active = current;
-        if (active == null || active.player.input != input || active.player.hasVehicle()) return keys;
+        if (active == null || active.player.input != input || active.player.hasVehicle()) {
+            course.observe(input, keys);
+            return active == null ? RotationManager.returnInput(input, keys) : keys;
+        }
         RotationManager.beforeInput(active.player, keys, active.viewYaw);
         if (current != active) return keys;
-        return compensate(keys, active.player.getYaw() - active.viewYaw);
+        return corrected(input, keys, active.player.getYaw() - active.viewYaw);
+    }
+
+    static void sampleMovement(ClientPlayerEntity player, PlayerInput raw, float viewYaw) {
+        if (controls(player) && current.sample == null) current.sample = course.sample(player, raw, viewYaw);
+    }
+
+    static void resetMovement() {
+        course.reset();
+    }
+
+    static PlayerInput finishMovement(ClientPlayerEntity player, PlayerInput raw) {
+        var measured = course.returnSample(player, raw);
+        if (measured == null || measured.settled()) return raw;
+        var adjustment = measured.adjust(raw);
+        begin(player, player.getYaw() + adjustment.yaw(), player.getPitch());
+        return adjustment.keys();
+    }
+
+    private static PlayerInput corrected(Input input, PlayerInput raw, float difference) {
+        if (current != null && current.player.input == input && current.sample != null) {
+            return current.sample.choose(raw, difference);
+        }
+        return compensate(raw, difference);
     }
 
     /** When several points on a target are suitable, prefer the one closest to a keyboard direction. */
@@ -69,7 +97,7 @@ public final class ClientSilentRotation {
         return aimYaw - MathHelper.clamp(error, -allowance, allowance);
     }
 
-    private static float keyboardYaw(float difference) {
+    static float keyboardYaw(float difference) {
         return Math.round(MathHelper.wrapDegrees(difference) / 45.0F) * 45.0F;
     }
 
@@ -78,27 +106,30 @@ public final class ClientSilentRotation {
         if ((keys.forward() == keys.backward() && keys.left() == keys.right())
                 || player.hasVehicle() || player.isGliding() || player.isTouchingWater()
                 || player.isInLava() || player.isClimbing() || player.getAbilities().flying) return 0;
-        float friction = player.isOnGround()
+        return ((LivingEntityMovementAccessor) player).yachiyoc$movementSpeed(slipperiness(player));
+    }
+
+    static float slipperiness(ClientPlayerEntity player) {
+        return player.isOnGround()
                 ? player.getEntityWorld().getBlockState(player.getVelocityAffectingPos()).getBlock().getSlipperiness()
                 : 1.0F;
-        return ((LivingEntityMovementAccessor) player).yachiyoc$movementSpeed(friction);
     }
 
     /** Preview a candidate using fresh raw keys each time. Vanilla alone moves the player. */
     public static Vec3d inputAcceleration(ClientPlayerEntity player, PlayerInput raw, float viewYaw,
                                           float aimYaw, float speed) {
-        Vec2f input = movementInput(raw, viewYaw, aimYaw);
+        Vec2f input = movementInput(player.input, raw, viewYaw, aimYaw);
         Vec2f scaled = ((ClientPlayerEntityAccessor) player).yachiyoc$movementFactors(input);
         return new Vec3d(scaled.x, 0, scaled.y).multiply(speed).rotateY(-aimYaw * MathHelper.RADIANS_PER_DEGREE);
     }
 
-    static Vec2f movementInput(PlayerInput raw, float viewYaw, float aimYaw) {
-        return movementVector(compensate(raw, aimYaw - viewYaw));
+    static Vec2f movementInput(Input input, PlayerInput raw, float viewYaw, float aimYaw) {
+        return movementVector(corrected(input, raw, aimYaw - viewYaw));
     }
 
     // KeyboardInput derives this vector itself. A pathing input has already computed both fields.
     static void applyPathInput(Input input, PlayerInput raw, float courseYaw, float aimYaw) {
-        setPathKeys(input, compensate(raw, aimYaw - courseYaw));
+        setPathKeys(input, corrected(input, raw, aimYaw - courseYaw));
     }
 
     static void setPathKeys(Input input, PlayerInput keys) {

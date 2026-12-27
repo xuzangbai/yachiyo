@@ -103,12 +103,12 @@ public final class SchematicPrinterTest {
         for (RotationMode mode : RotationMode.values()) {
             RotationManager.setDefaultMode(mode);
             assert SchematicPrinter.rotationMode() == mode;
-            assert rotationDelay.isVisible() == (mode == RotationMode.CLIENT_SILENT);
+            assert rotationDelay.isVisible() == (mode == RotationMode.CLIENT_SILENT || mode == RotationMode.PRECISE_CLIENT_SILENT);
         }
         for (RotationMode mode : RotationMode.values()) {
             rotation.fromJson(new JsonPrimitive(mode.name()));
             assert SchematicPrinter.rotationMode() == mode;
-            assert rotationDelay.isVisible() == (mode == RotationMode.CLIENT_SILENT);
+            assert rotationDelay.isVisible() == (mode == RotationMode.CLIENT_SILENT || mode == RotationMode.PRECISE_CLIENT_SILENT);
         }
         rotation.reset();
         RotationManager.setDefaultMode(saved);

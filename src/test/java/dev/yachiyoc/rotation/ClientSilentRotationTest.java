@@ -36,6 +36,10 @@ public final class ClientSilentRotationTest {
             previousYaw = next;
         }
         checkEditor();
+        checkPreciseMovement();
+        checkMeasuredOffset();
+        checkReturnToCourse();
+        checkLiftOff();
         for (int i = 0; i < DIRECTIONS.length; i++) {
             PlayerInput keys = keys(DIRECTIONS[i]);
             for (int steps = -16; steps <= 16; steps++) {
@@ -61,18 +65,189 @@ public final class ClientSilentRotationTest {
                 .equals(new PlayerInput(false, false, true, false, false, false, false));
     }
 
+    private static void checkPreciseMovement() {
+        var choice = new PreciseMovement.Sample(0, 0, .098, .1);
+        for (String direction : DIRECTIONS) {
+            PlayerInput raw = keys(direction);
+            for (int i = -12; i <= 12; i++) {
+                assert choice.choose(raw, i * 45).equals(ClientSilentRotation.compensate(raw, i * 45));
+            }
+            for (float yaw : new float[]{75, 80, 105, -75, 22.5F, -179, 359.5F, 0}) {
+                walk(raw, yaw, 1, .546, .098, .1);
+            }
+        }
+        for (String idle : new String[]{"", "AD", "WS", "WASD"}) {
+            assert choice.choose(keys(idle), 75).equals(keys(idle));
+        }
+        walk(keys("W"), 75, 12, .546, .098, .1); // sparse turns between attacks
+        walk(keys("W"), 75, 1, .546, .0294, .0294 * Math.sqrt(2)); // sneaking
+        walk(keys("WD"), -70, 1, .91, .0196, .02); // falling
+
+        var track = new PreciseMovement();
+        var w = keys("W");
+        assert track.sample(w, 0, Vec3d.ZERO, Vec3d.ZERO, .098, .1).choose(w, 75).equals(keys("A"));
+        var next = track.sample(w, 0, new Vec3d(.025, 0, .095), new Vec3d(.014, 0, .052), .098, .1);
+        assert Math.abs(next.offset() + .025) < 1e-8;
+        assert Math.abs(next.sideways() + .014) < 1e-8;
+        for (int i = 0; i < 4; i++) {
+            next.choose(w, -135 + i * 40);
+            assert next.choose(w, 75).equals(keys("WA")) : "Preview consumed the correction";
+            assert next.choose(w, 90).equals(keys("A")) : "Exact alignment must stay exact";
+        }
+        var reverse = track.sample(keys("S"), 0, new Vec3d(.052, 0, 1.5), Vec3d.ZERO, .098, .1);
+        assert reverse.choose(keys("S"), 105).equals(keys("WD")) : "Reversing must retain the line";
+        assert reverse.choose(keys("S"), 90).equals(keys("D"));
+        assert track.sample(keys("D"), 0, Vec3d.ZERO, Vec3d.ZERO, .098, .1).offset() == 0;
+        assert track.sample(keys("D"), 90, new Vec3d(0, 0, .2), Vec3d.ZERO, .098, .1).offset() == 0;
+        track.reset();
+        assert track.sample(keys("D"), 90, new Vec3d(.2, 0, .2), Vec3d.ZERO, .098, .1).offset() == 0;
+        System.out.println("Precise movement: eight directions, changing aim, sparse turns, sneak and fall passed");
+    }
+
+    private static void checkMeasuredOffset() {
+        var track = new PreciseMovement();
+        var raw = keys("W");
+        Vec3d start = new Vec3d(800, 70, -400);
+        track.sample(raw, 0, start, Vec3d.ZERO, .098, .1);
+        var displaced = track.sample(raw, 360, start.add(.03, 8, 13), new Vec3d(.01, .1, .2), .0196, .02);
+        assert Math.abs(displaced.offset() + .03) < 1e-9;
+        assert Math.abs(displaced.sideways() + .01) < 1e-9;
+        // Neither a change of target nor an earlier sideways velocity moves the origin.
+        displaced.choose(raw, 75);
+        displaced.choose(raw, -120);
+        var actual = track.sample(raw, -360, start.add(-.02, 0, 14), Vec3d.ZERO, .098, .1);
+        assert Math.abs(actual.offset() - .02) < 1e-9 && actual.adjust(raw).yaw() < 0;
+        assert track.sample(raw, 10, start.add(-.02, 0, 15), Vec3d.ZERO, .098, .1).settled();
+    }
+
+    private static void checkReturnToCourse() {
+        double drag = .546;
+        for (int i = 0; i < DIRECTIONS.length; i++) {
+            PlayerInput raw = keys(DIRECTIONS[i]);
+            double yaw = Math.toRadians(179 - i * 45);
+            Vec3d course = new Vec3d(-Math.sin(yaw), 0, Math.cos(yaw));
+            Vec3d side = new Vec3d(course.z, 0, -course.x);
+            for (double deviation : new double[]{-.025, .025}) {
+                var track = new PreciseMovement();
+                track.sample(raw, 179, Vec3d.ZERO, Vec3d.ZERO, .098, .1);
+                Vec3d position = course.multiply(.095).add(side.multiply(deviation));
+                Vec3d velocity = position.multiply(drag);
+                for (int tick = 0; tick < 6; tick++) {
+                    var sample = track.sample(raw, 179, position, velocity, .098, .1);
+                    var adjustment = sample.adjust(raw);
+                    assert Math.abs(adjustment.yaw()) < 22.5F;
+                    var input = adjustment.keys();
+                    int left = Boolean.compare(input.left(), input.right());
+                    int forward = Boolean.compare(input.forward(), input.backward());
+                    double speed = left * forward == 0 ? .098 : .1;
+                    double aim = Math.toRadians(179 + adjustment.yaw()) - Math.atan2(left, forward);
+                    velocity = velocity.add(new Vec3d(-Math.sin(aim), 0, Math.cos(aim)).multiply(speed));
+                    position = position.add(velocity);
+                    velocity = velocity.multiply(drag);
+                    assert Math.abs(position.dotProduct(side)) < .002 : "Return missed the line " + DIRECTIONS[i];
+                }
+                assert Math.abs(position.dotProduct(side)) < .0003 && Math.abs(velocity.dotProduct(side)) < .0002;
+            }
+        }
+        var w = keys("W");
+        assert new PreciseMovement.Sample(.0001, 0, .098, .1).adjust(w).keys() == w;
+        var bounded = new PreciseMovement.Sample(.1, 0, .098, .1).adjust(w);
+        assert bounded.yaw() == 0 && bounded.keys().equals(keys("WA"));
+        assert new PreciseMovement.Sample(-.1, 0, .098, .1).adjust(w).keys().equals(keys("WD"));
+        // Same position, opposite motion. If we are already moving back too fast, brake.
+        assert new PreciseMovement.Sample(.01, .02, .098, .1).adjust(w).yaw() < 0;
+        assert new PreciseMovement.Sample(.01, -.02, .098, .1).adjust(w).yaw() > 0;
+        assert new PreciseMovement.Sample(.35, -.05, .0196, .02).choose(w, 0).equals(keys("WD"));
+        assert !new PreciseMovement.Sample(.01, -.01, .098, .1).settled();
+        assert !new PreciseMovement.Sample(0, .01, .098, .1).settled();
+    }
+
+    private static void checkLiftOff() {
+        var raw = new PlayerInput(true, false, false, false, false, false, false);
+        for (int sign : new int[]{-1, 1}) {
+            var track = new PreciseMovement();
+            Vec3d position = Vec3d.ZERO, velocity = Vec3d.ZERO;
+            track.sample(raw, 0, position, velocity, .098, .1);
+            // A sideways hit arrives before the last grounded movement. Keep the same
+            // line when the player lifts off and air control becomes much weaker.
+            velocity = new Vec3d(sign * .2184, 0, 0);
+            boolean returning = true;
+            for (int tick = 0; tick < 80; tick++) {
+                double drag = tick == 0 ? .546 : .91;
+                double speed = tick == 0 ? .1 : .02;
+                PlayerInput input = raw;
+                float yaw = 0;
+                if (tick < 10) {
+                    input = track.sample(raw, 0, position, velocity, .98 * speed, speed).choose(raw, 0);
+                    assert input.forward();
+                    if (tick == 0) assert sign > 0 ? input.right() : input.left();
+                } else if (returning) {
+                    var sample = track.sample(raw, 0, position, velocity, .98 * speed, speed);
+                    var adjustment = sample.adjust(raw);
+                    yaw = adjustment.yaw();
+                    input = adjustment.keys();
+                    returning = !sample.settled();
+                    assert Math.abs(yaw) < 22.5F;
+                }
+                int side = Boolean.compare(input.left(), input.right());
+                var acceleration = new Vec3d(side, 0, 1).normalize().multiply(side == 0 ? .98 * speed : speed)
+                        .rotateY(-yaw * MathHelper.RADIANS_PER_DEGREE);
+                velocity = velocity.add(acceleration);
+                position = position.add(velocity);
+                velocity = velocity.multiply(drag);
+                assert Math.abs(position.x) < .32 : "Lost the line at lift-off " + position;
+            }
+            assert !returning && Math.abs(position.x) < .01 : "Did not settle after lift-off " + position;
+        }
+    }
+
+    // Reconstruct travel from the discrete output keys, independently of the steering calculation.
+    private static void walk(PlayerInput raw, float delta, int interval, double drag, double straight, double diagonal) {
+        var track = new PreciseMovement();
+        Vec3d position = Vec3d.ZERO, velocity = Vec3d.ZERO;
+        float view = 179;
+        Vec3d course = new Vec3d(Boolean.compare(raw.left(), raw.right()), 0,
+                Boolean.compare(raw.forward(), raw.backward())).normalize().rotateY(-view * MathHelper.RADIANS_PER_DEGREE);
+        int supplements = 0;
+        for (int tick = 0; tick < 240; tick++) {
+            // Zero means the target changes every tick, including across the yaw wrap.
+            float aim = MathHelper.wrapDegrees(view + (delta == 0 ? tick * 137.25F : delta));
+            PlayerInput result = raw;
+            if (tick % interval == 0) {
+                var step = track.sample(raw, view, position, velocity, straight, diagonal);
+                result = step.choose(raw, aim - view);
+                if (!result.equals(ClientSilentRotation.compensate(raw, aim - view))) supplements++;
+            } else aim = view;
+            assert result.jump() && result.sneak() && result.sprint();
+            int side = Boolean.compare(result.left(), result.right());
+            int forward = Boolean.compare(result.forward(), result.backward());
+            var acceleration = new Vec3d(side, 0, forward).normalize()
+                    .multiply(side * forward == 0 ? straight : diagonal).rotateY(-aim * MathHelper.RADIANS_PER_DEGREE);
+            assert acceleration.dotProduct(course) >= .7 * straight;
+            velocity = velocity.add(acceleration);
+            position = position.add(velocity);
+            velocity = velocity.multiply(drag);
+            double lateral = Math.abs(position.x * course.z - position.z * course.x);
+            assert lateral < .1 : raw + " offset " + lateral + " at " + delta + " tick " + tick;
+        }
+        if (delta == 75 && interval == 1 && raw.equals(keys("W")) && straight == .098) {
+            assert supplements >= 79 && supplements <= 82 : "Expected about one W every three ticks, got " + supplements;
+        }
+    }
+
     private static void checkRetargeting() {
         PlayerInput raw = keys("W");
+        Input keyboard = new Input();
         float viewYaw = 179;
         Vec3d intended = Vec3d.fromPolar(0, viewYaw);
         for (int delta : new int[]{0, 180, 90, -135, 45, -90, 180, 0}) {
             float aimYaw = MathHelper.wrapDegrees(viewYaw + delta);
-            var input = ClientSilentRotation.movementInput(raw, viewYaw, aimYaw);
+            var input = ClientSilentRotation.movementInput(keyboard, raw, viewYaw, aimYaw);
             var world = new Vec3d(input.x, 0, input.y).rotateY(-aimYaw * MathHelper.RADIANS_PER_DEGREE);
             assert world.squaredDistanceTo(intended) < 1.0e-6 : "Held W drifted after retargeting by " + delta;
             if (delta == 180) assert input.x == 0 && input.y == -1 : "W must become S when facing back";
         }
-        assert ClientSilentRotation.movementInput(keys("AD"), viewYaw, 45).lengthSquared() == 0;
+        assert ClientSilentRotation.movementInput(keyboard, keys("AD"), viewYaw, 45).lengthSquared() == 0;
     }
 
     private static final class PathInput extends Input implements InputAccessor {
@@ -127,14 +302,15 @@ public final class ClientSilentRotationTest {
         }
         p.configure(null);
         p.beginTick();
-        assert p.claim(AURA);
+        assert p.idle() && p.claim(AURA) && !p.idle();
         p.steer(AUTO_ELYTRA);
         assert p.steering() && p.owns(AURA) : "reserve the course for the next turn without overriding the attack";
         p.release(AURA);
         assert p.owns(AUTO_ELYTRA) && p.conflicts(AUTO_FILL) : "cancelled attacks return control to flight";
         p.beginTick();
-        assert !p.steering() && p.available(AUTO_FILL);
+        assert !p.steering() && p.available(AUTO_FILL) && p.idle();
         p.steer(AUTO_ELYTRA);
+        assert !p.idle();
         assert p.claim(AURA) && p.steering();
         p.configure(List.of(AUTO_ELYTRA.id, AURA.id));
         p.beginTick();
@@ -218,6 +394,10 @@ public final class ClientSilentRotationTest {
         assert RotationManager.resolve(RotationChoice.SILENT_MOVEMENT) == RotationMode.SILENT_MOVEMENT;
         RotationManager.setDefaultMode(RotationMode.LEGACY_SILENT);
         assert RotationManager.resolve(RotationChoice.FOLLOW) == RotationMode.LEGACY_SILENT;
+        assert RotationManager.resolve(RotationChoice.PRECISE_CLIENT_SILENT) == RotationMode.PRECISE_CLIENT_SILENT;
+        RotationManager.setDefaultMode(RotationMode.PRECISE_CLIENT_SILENT);
+        assert RotationManager.resolve(RotationChoice.FOLLOW) == RotationMode.PRECISE_CLIENT_SILENT;
+        assert RotationManager.resolve(RotationChoice.CLIENT_SILENT) == RotationMode.CLIENT_SILENT;
         RotationManager.setDefaultMode(null);
         assert RotationManager.resolve(null) == RotationMode.CLIENT_SILENT;
     }
@@ -228,7 +408,7 @@ public final class ClientSilentRotationTest {
             RotationManager.setDefaultMode(RotationMode.LEGACY_SILENT);
             for (boolean sync : new boolean[]{false, true, false}) {
                 RotationManager.setLegacySilentMovementSync(sync);
-                var synced = EnumSet.of(RotationMode.CLIENT_SILENT, RotationMode.DELAY_MOVEMENT,
+                var synced = EnumSet.of(RotationMode.CLIENT_SILENT, RotationMode.PRECISE_CLIENT_SILENT, RotationMode.DELAY_MOVEMENT,
                         RotationMode.MOVEMENT_POST, RotationMode.SILENT_MOVEMENT);
                 if (sync) synced.add(RotationMode.LEGACY_SILENT);
                 for (RotationMode mode : RotationMode.values()) {

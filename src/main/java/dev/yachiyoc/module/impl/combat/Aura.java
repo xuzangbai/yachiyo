@@ -314,7 +314,7 @@ public final class Aura extends Module {
 
     private Entity priorityTarget(ClientPlayerEntity player, List<Entity> nearby, ProjectileEntity retry) {
         if (priorityTargets.count() == 0) return null;
-        boolean clientSilent = priorityRotation() == RotationMode.CLIENT_SILENT;
+        boolean clientSilent = priorityRotation().isClientSilent();
         var filter = TargetSelector.Filter.priority(clientSilent ? clientReach(player) : range.get(),
                 Set.copyOf(priorityTargets.selected()), !clientSilent && grimEyeHeight.get());
         return TargetSelector.findBest(player, nearby, filter, retry);
@@ -398,7 +398,7 @@ public final class Aura extends Module {
             logGate("paused (eating)");
             return;
         }
-        boolean clientSilent = rotationMode == RotationMode.CLIENT_SILENT
+        boolean clientSilent = rotationMode.isClientSilent()
                 || RotationManager.usesAirborneSync(rotationMode, player);
         boolean multipleEyes = !clientSilent && grimEyeHeight.get();
         // 避免普通目标在射程余量内一直抢占更近、可以实际命中的目标。

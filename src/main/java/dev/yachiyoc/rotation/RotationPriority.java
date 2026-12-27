@@ -63,4 +63,6 @@ final class RotationPriority {
     }
 
     boolean steering() { return steering != null; }
+
+    boolean idle() { return owner == null && steering == null && !committed; }
 }

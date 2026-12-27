@@ -29,10 +29,6 @@ public final class MoonArt {
         for (String id : ids.strip().split("\\s+")) ICONS.put(id, ICONS.size());
         ICONS.put("auto_fence_gate", ICONS.get("borders"));
         ICONS.put("auto_fill", ICONS.get("storage_esp"));
-        ICONS.put("air_place", ICONS.get("place_echo"));
-        ICONS.put("auto_eat", ICONS.get("blur"));
-        ICONS.put("auto_elytra", ICONS.get("trajectories"));
-        ICONS.put("schematic_printer", ICONS.get("phase_esp"));
         ICONS.put("silent_firework", ICONS.get("Sparkle"));
         ICONS.put("structure_finder", ICONS.get("Globe"));
     }

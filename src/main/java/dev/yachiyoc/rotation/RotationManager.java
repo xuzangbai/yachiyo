@@ -5,6 +5,8 @@ import dev.yachiyoc.net.ServerMovementState;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.input.Input;
+import net.minecraft.client.input.KeyboardInput;
 import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.network.packet.c2s.play.PlayerMoveC2SPacket;
 import net.minecraft.util.PlayerInput;
@@ -27,6 +29,7 @@ public final class RotationManager {
     private static final EnumMap<RotationSource, Consumer<MinecraftClient>> ticks =
             new EnumMap<>(RotationSource.class);
     private static Turn turn;
+    private static boolean returningToView;
     private static boolean collecting;
     private static boolean moved;
     private static boolean legacyAirAction;
@@ -95,7 +98,7 @@ public final class RotationManager {
                 oldBody = player.getBodyYaw();
                 applied = true;
                 appliedAtSend = sending;
-                if (!sending && (mode == RotationMode.CLIENT_SILENT || airborne)) {
+                if (!sending && (mode.isClientSilent() || airborne)) {
                     ClientSilentRotation.begin(player, yaw, pitch);
                     return;
                 }
@@ -168,8 +171,12 @@ public final class RotationManager {
 
     private static void startTick(MinecraftClient client) {
         Turn previous = turn;
-        turn = null;
-        if (previous != null) previous.restore();
+        // Keep measuring on free ticks until both lateral drift and sideways speed settle.
+        boolean keepReturning = returningToView && ClientSilentRotation.controls(client.player);
+        discardTurn();
+        returningToView = keepReturning || (previous != null && previous.sent
+                && previous.mode == RotationMode.PRECISE_CLIENT_SILENT && !previous.pathInput
+                && previous.player == client.player && previous.world == client.world);
         priority.beginTick();
         legacyAirAction = false;
         moved = false;
@@ -230,6 +237,7 @@ public final class RotationManager {
             case LEGACY_SILENT -> RotationMode.LEGACY_SILENT;
             case SILENT_MOVEMENT -> RotationMode.SILENT_MOVEMENT;
             case CLIENT_SILENT -> RotationMode.CLIENT_SILENT;
+            case PRECISE_CLIENT_SILENT -> RotationMode.PRECISE_CLIENT_SILENT;
         };
     }
 
@@ -251,7 +259,12 @@ public final class RotationManager {
 
     /** Opt in to a single client-silent action immediately after vanilla synchronizes this turn. */
     public static boolean runOnMovement(RotationSource owner, float yaw, float pitch, InputAim inputAim, Runnable action) {
-        if (!run(owner, RotationMode.CLIENT_SILENT, yaw, pitch, inputAim, action)) return false;
+        return runOnMovement(owner, RotationMode.CLIENT_SILENT, yaw, pitch, inputAim, action);
+    }
+
+    public static boolean runOnMovement(RotationSource owner, RotationMode mode, float yaw, float pitch,
+                                        InputAim inputAim, Runnable action) {
+        if (!mode.isClientSilent() || !run(owner, mode, yaw, pitch, inputAim, action)) return false;
         turn.finishOnSend = true;
         return true;
     }
@@ -271,6 +284,7 @@ public final class RotationManager {
         if (player == null || moved || !priority.claim(owner)) return false;
         ServerMovementState.ensure(player);
         discardTurn();
+        if (mode != RotationMode.PRECISE_CLIENT_SILENT) ClientSilentRotation.resetMovement();
         if (isImmediateLegacy(mode, player)) {
             priority.commit();
             legacyAirAction = isAirborne(player);
@@ -352,6 +366,9 @@ public final class RotationManager {
         Turn pending = turn;
         if (pending == null || pending.player != player || !pending.applied || pending.sent
                 || pending.world != player.getEntityWorld()) return false;
+        if (pending.mode == RotationMode.PRECISE_CLIENT_SILENT) {
+            ClientSilentRotation.sampleMovement(player, keys, viewYaw);
+        }
         if (pending.inputAim != null) {
             if (!pending.updateAim(pending.inputAim.resolve(keys, viewYaw))) return false;
             priority.commit();
@@ -382,6 +399,16 @@ public final class RotationManager {
         }
     }
 
+    // Take a free tick only before vanilla derives its movement vector and synced keys.
+    static PlayerInput returnInput(Input input, PlayerInput raw) {
+        if (!returningToView || turn != null || moved || !priority.idle() || !(input instanceof KeyboardInput)) return raw;
+        var mc = MinecraftClient.getInstance();
+        var player = mc.player;
+        if (player == null || player.input != input || mc.currentScreen != null || player.isUsingItem()
+                || ManualBlockUse.requested() || mc.options.useKey.isPressed() || mc.options.attackKey.isPressed()) return raw;
+        return ClientSilentRotation.finishMovement(player, raw);
+    }
+
     /** A jump, glide or landing can start mid-tick. Keep the turn used by vanilla until the next tick. */
     public static void beforeTravel(ClientPlayerEntity player) {
         if (turn == null || turn.player != player || turn.sent || turn.world != player.getEntityWorld()) return;
@@ -409,6 +436,7 @@ public final class RotationManager {
 
     public static void reset() {
         discardTurn();
+        ClientSilentRotation.resetMovement();
         ManualBlockUse.reset();
         flightCourse = null;
         priority.beginTick();
@@ -418,6 +446,8 @@ public final class RotationManager {
 
     private static void discardTurn() {
         if (turn != null) turn.restore();
+        else if (returningToView) ClientSilentRotation.cancel();
+        returningToView = false;
         turn = null;
     }
 

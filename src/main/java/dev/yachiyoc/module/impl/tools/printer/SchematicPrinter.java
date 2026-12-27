@@ -114,7 +114,7 @@ public final class SchematicPrinter extends Module {
         group("printer_place", rotation, rotationDelay, correctFacing, sneak, airPlace, preferAirSupport,
                 throughWalls, adjust, liquids, swing);
         preferAirSupport.visibleWhen(airPlace::get);
-        rotationDelay.visibleWhen(() -> rotationMode() == RotationMode.CLIENT_SILENT);
+        rotationDelay.visibleWhen(() -> rotationMode().isClientSilent());
         correctFacing.visibleWhen(() -> rotationMode() != RotationMode.NONE);
         group("printer_items", switchMode, hotbarSilent, swapInventory, autoRefill, refillToHand, refillFreeSlot, legacySwitch, refillSlot, restore,
                 similar, custom, edit, autoFill);
@@ -377,8 +377,8 @@ public final class SchematicPrinter extends Module {
         if (!ready(mc) || mode == RotationMode.NONE || mode == RotationMode.LEGACY_SILENT
                 || inventory.overridden(player.getInventory()) || !state.isOf(t.wanted().getBlock())) return;
         boolean sameBlock = adjust.get() && PrintStates.canAdjust(t.wanted(), state) || PrintStates.canBuildOn(t.wanted(), state);
-        if (!sameBlock && !(mode == RotationMode.CLIENT_SILENT && extendingPlatform(previous, view))) return;
-        boolean held = mode == RotationMode.CLIENT_SILENT
+        if (!sameBlock && !(mode.isClientSilent() && extendingPlatform(previous, view))) return;
+        boolean held = mode.isClientSilent()
                 ? RotationManager.run(RotationSource.PRINTER, mode, previous.yaw(), previous.pitch(), () -> {})
                 : RotationManager.runAfterMovementAim(RotationSource.PRINTER, previous.yaw(), previous.pitch(), () -> {});
         if (held) continuation = previous;
@@ -584,7 +584,7 @@ public final class SchematicPrinter extends Module {
         boolean moved = inventory.refill(mc, source, destination, refill);
         release();
         if (!moved) retry.put(t.pos(), ticks + 20);
-        if (moved && refill.automatic() && rotationMode() == RotationMode.CLIENT_SILENT && rotationDelay.get() > 0
+        if (moved && refill.automatic() && rotationMode().isClientSilent() && rotationDelay.get() > 0
                 && !mc.options.sneakKey.isPressed() && !player.isInSneakingPose()) return true;
         next = ticks + (refill.automatic() && moved ? 1 : 3);
         return false;
@@ -651,7 +651,7 @@ public final class SchematicPrinter extends Module {
                 fail(error);
             }
         };
-        if (turn == RotationMode.CLIENT_SILENT) {
+        if (turn.isClientSilent()) {
             RotationManager.InputAim aim = null;
             if (player.isOnGround() && request.face().getAxis().isHorizontal()
                     && t.pos().getY() < player.getY() && simplePlacement(t) && !request.sneak() && request.correction() == null) {
@@ -663,7 +663,7 @@ public final class SchematicPrinter extends Module {
             }
             // Direction correction needs its own turn before movement, so keep the original callback for it.
             if (rotationDelay.get() == 0 && request.correction() == null)
-                RotationManager.runOnMovement(RotationSource.PRINTER, request.yaw(), request.pitch(), aim, place);
+                RotationManager.runOnMovement(RotationSource.PRINTER, turn, request.yaw(), request.pitch(), aim, place);
             else RotationManager.run(RotationSource.PRINTER, turn, request.yaw(), request.pitch(), aim, place);
         } else if (aimsOnMovement(turn)) {
             // Reserve only a real placement, so an idle printer never blocks a lower priority turn.

@@ -8,5 +8,6 @@ public enum RotationChoice {
     MOVEMENT_POST,
     LEGACY_SILENT,
     SILENT_MOVEMENT,
-    CLIENT_SILENT
+    CLIENT_SILENT,
+    PRECISE_CLIENT_SILENT
 }
