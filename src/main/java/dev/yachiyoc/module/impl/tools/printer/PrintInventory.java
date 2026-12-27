@@ -1,10 +1,12 @@
 package dev.yachiyoc.module.impl.tools.printer;
 
+import dev.yachiyoc.item.HotbarSwitchController;
 import dev.yachiyoc.mixin.ClientPlayerInteractionManagerAccessor;
 import dev.yachiyoc.net.PostManager;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.screen.ingame.CreativeInventoryScreen;
 import net.minecraft.client.network.ClientPlayerEntity;
+import net.minecraft.client.network.ClientPlayerInteractionManager;
 import net.minecraft.component.DataComponentTypes;
 import net.minecraft.entity.player.PlayerInventory;
 import net.minecraft.item.BlockItem;
@@ -29,7 +31,8 @@ final class PrintInventory {
 
     static final int LOW_STACK = 3;
     private int original = -1, selected = -1;
-    private Object restoreTicket;
+    private record Restore(ClientPlayerEntity player, ClientPlayerInteractionManager manager, int hand, int slot) {}
+    private Restore restoreTicket;
 
     static boolean usable(ItemStack stack, Item item) {
         if (stack.isEmpty() || !stack.isOf(item) || !(item instanceof BlockItem || placeableBucket(item))) return false;
@@ -164,6 +167,14 @@ final class PrintInventory {
         if (selected < 0) original = selected = inv.getSelectedSlot();
     }
 
+    boolean canRepeat(MinecraftClient mc, int slot) {
+        var ticket = restoreTicket;
+        return ticket != null && ticket.player == mc.player && ticket.manager == mc.interactionManager
+                && ticket.slot == slot && ticket.hand == mc.player.getInventory().getSelectedSlot()
+                && ((ClientPlayerInteractionManagerAccessor) ticket.manager).yachiyoc$lastSelectedSlot() == ticket.hand
+                && HotbarSwitchController.stillSelected(mc, slot);
+    }
+
     boolean withHand(MinecraftClient mc, int slot, boolean silentHotbar, Runnable click) {
         if (!ready(mc) || slot < 0 || slot >= PlayerInventory.MAIN_SIZE) return false;
         var player = mc.player;
@@ -172,6 +183,18 @@ final class PrintInventory {
         var stack = inv.getStack(slot);
         if (overridden(inv) || !usable(stack, stack.getItem())) return false;
         int hand = inv.getSelectedSlot();
+        if (restoring()) {
+            if (!silentHotbar || !canRepeat(mc, slot)) return false;
+            // The same stack is still selected remotely. Mirror it locally only for this use.
+            // Keep the original return transaction, even on a rejected interaction.
+            var sync = (ClientPlayerInteractionManagerAccessor) manager;
+            withHotbar(inv, slot, () -> {
+                int current = inv.getSelectedSlot();
+                if (current == hand || current == slot) sync.yachiyoc$setLastSelectedSlot(current);
+                else sync.yachiyoc$syncSelectedSlot();
+            }, click);
+            return true;
+        }
         if (slot == hand) {
             click.run();
             return true;
@@ -190,7 +213,7 @@ final class PrintInventory {
                     sync.yachiyoc$syncSelectedSlot();
                     return;
                 }
-                Object ticket = restoreTicket = new Object();
+                var ticket = restoreTicket = new Restore(player, manager, hand, slot);
                 sync.yachiyoc$setLastSelectedSlot(hand);
                 PostManager.queueNextTransaction(() -> {
                     if (restoreTicket != ticket) return;

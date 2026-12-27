@@ -105,6 +105,12 @@ public final class AirPlacement {
     }
 
     public static BlockHitResult previewHit(PlayerEntity player, BlockPos pos, boolean throughWalls, Vec3d end, Direction face) {
+        return previewHitFrom(player, pos, throughWalls, player.getEyePos(), end, face);
+    }
+
+    /** Forecast a ray without moving the player. Actual use always checks the current eye again. */
+    public static BlockHitResult previewHitFrom(PlayerEntity player, BlockPos pos, boolean throughWalls,
+                                                Vec3d eye, Vec3d end, Direction face) {
         var world = player.getEntityWorld();
         if (pos == null || pending.containsKey(pos) || !player.isAlive() || player.isSpectator()
                 || player.isUsingItem() || player.isSleeping() || !player.getAbilities().allowModifyWorld
@@ -113,7 +119,6 @@ public final class AirPlacement {
                 || !world.getChunkManager().isChunkLoaded(pos.getX() >> 4, pos.getZ() >> 4)
                 || !world.isAir(pos)) return null;
 
-        var eye = player.getEyePos();
         // Box.raycast excludes its endpoint. A saved click can lie exactly on the face.
         var through = end == null ? pos.toCenterPos() : end.add(end.subtract(eye).multiply(1.0e-6));
         var hit = Box.raycast(UNIT, eye, through, pos.toImmutable());

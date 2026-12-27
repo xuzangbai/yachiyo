@@ -38,10 +38,13 @@ final class PrintBatchChecks {
         batch.sent(a, 1, 2, false, batch.independentPlacement(a, world));
         assert batch.canStart(0, 4) && batch.reserved(a.pos()) && batch.sameStack(b);
         assert !batch.sameStack(b.inSlot(4)) && !batch.sameStack(target(Blocks.STONE, 1, 3));
+        assert !batch.needsStackAck(b) && batch.needsStackAck(b.inSlot(4));
+        assert batch.needsStackAck(target(Blocks.STONE, 1, 3));
         var carpet = target(Blocks.WHITE_CARPET.getDefaultState(), air, a.pos().up(), 3);
         assert !batch.independentPlacement(carpet, world);
         assert batch.independentPlacement(target(Blocks.WHITE_CARPET, 1, 3), world);
         batch.acknowledge(1);
+        assert !batch.needsStackAck(b.inSlot(4)) && batch.reserved(a.pos());
         assert batch.poll(3).target() == a && batch.independentPlacement(carpet, world);
         assert !batch.sameStack(b);
         batch.sent(carpet, 2, 3, false, true);

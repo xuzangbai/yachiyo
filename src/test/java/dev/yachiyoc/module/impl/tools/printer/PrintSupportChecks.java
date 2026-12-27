@@ -2,6 +2,9 @@ package dev.yachiyoc.module.impl.tools.printer;
 
 import dev.yachiyoc.module.impl.tools.printer.PrintPlanner.Facing;
 import dev.yachiyoc.module.impl.tools.printer.PrintPlanner.Plan;
+import net.minecraft.block.Blocks;
+import net.minecraft.block.enums.SlabType;
+import net.minecraft.state.property.Properties;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Box;
 import net.minecraft.util.math.Direction;
@@ -15,6 +18,7 @@ final class PrintSupportChecks {
     private static final Plan PLAIN = new Plan(null, BlockPos.ORIGIN, Direction.NORTH, 0, 0, false, null);
 
     static void verify() {
+        movingSlab();
         // Looking down on the lower step while below the upper step's top.
         var stairs = VoxelShapes.union(VoxelShapes.cuboid(0, 0, 0, 1, .5, 1),
                 VoxelShapes.cuboid(0, .5, 0, .5, 1, 1));
@@ -65,6 +69,24 @@ final class PrintSupportChecks {
             return correction;
         }) == correction;
         assert attempts[0] > 1 && attempts[0] <= 32;
+    }
+
+    // A side hit must stay on the intended half even when the eye moves across the seam.
+    private static void movingSlab() {
+        var pos = new BlockPos(4, 82, 12);
+        var shape = VoxelShapes.fullCube();
+        for (var type : new SlabType[]{SlabType.BOTTOM, SlabType.TOP}) {
+            var state = Blocks.BIRCH_SLAB.getDefaultState().with(Properties.SLAB_TYPE, type);
+            for (var eye : new Vec3d[]{new Vec3d(4.5, 82.5, 10), new Vec3d(7, 82.5, 12.5)}) {
+                var ray = PrintPlanner.airPoint(pos, state, eye).subtract(eye).normalize().multiply(4);
+                for (double error : new double[]{-.15, 0, .15}) {
+                    var actual = eye.add(0, error, 0);
+                    var hit = shape.raycast(actual, actual.add(ray), pos);
+                    assert hit != null && hit.getSide().getAxis().isHorizontal();
+                    assert (hit.getPos().y - pos.getY() > .5) == (type == SlabType.TOP);
+                }
+            }
+        }
     }
 
     private static boolean visible(VoxelShape shape, Vec3d eye, Direction required, double reach,

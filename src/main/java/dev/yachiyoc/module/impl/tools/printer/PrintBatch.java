@@ -50,6 +50,11 @@ final class PrintBatch {
         return previous.slot() == next.slot() && previous.step().item() == next.step().item();
     }
 
+    // Clicks run just before the printer drains the previous tick's acknowledgements.
+    boolean needsStackAck(Target next) {
+        return !pending.isEmpty() && !sameStack(next) && pending.lastEntry().getValue().sequence > acknowledged;
+    }
+
     // A split batch can also use consecutive ticks. Keep the outstanding limit
     // even if the server stops acknowledging clicks.
     boolean canStart(int delay, int limit) {

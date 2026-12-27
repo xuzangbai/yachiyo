@@ -72,6 +72,12 @@ public final class HotbarSwitchController {
         return (ClientPlayerInteractionManagerAccessor) manager;
     }
 
+    /** Read the last observed selection, including a server correction, without claiming the hand. */
+    public static boolean stillSelected(MinecraftClient mc, int slot) {
+        return player != null && sameSession(mc) && !occupied && pending == null
+                && PlayerInventory.isValidHotbarIndex(slot) && lastSlot == slot;
+    }
+
     public static boolean deferTickSync(ClientPlayerInteractionManager current) {
         if (pending == null || current != manager) return false;
         if (sameSession(MinecraftClient.getInstance()) && pending.valid(player.getInventory().getSelectedSlot(), lastSlot)
