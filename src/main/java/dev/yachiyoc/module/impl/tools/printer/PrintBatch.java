@@ -1,7 +1,13 @@
 package dev.yachiyoc.module.impl.tools.printer;
 
 import dev.yachiyoc.module.impl.tools.printer.PrintPlanner.Target;
+import net.minecraft.block.CarpetBlock;
+import net.minecraft.block.SlabBlock;
+import net.minecraft.block.StairsBlock;
+import net.minecraft.block.enums.SlabType;
+import net.minecraft.state.property.Properties;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.world.BlockView;
 
 import java.util.LinkedHashMap;
 
@@ -24,6 +30,25 @@ final class PrintBatch {
     }
     int placed() { return placed; }
     int acknowledged() { return acknowledged; }
+
+    // A carpet needs a confirmed floor even when the placement ray clicks air.
+    private boolean waitingForFloor(Target target) {
+        return target.wanted().getBlock() instanceof CarpetBlock && reserved(target.pos().down());
+    }
+
+    boolean independentPlacement(Target target, BlockView world) {
+        var state = target.wanted();
+        if (!target.airCandidate() || state.hasBlockEntity() || waitingForFloor(target)) return false;
+        if (state.getBlock() instanceof SlabBlock) return state.get(Properties.SLAB_TYPE) != SlabType.DOUBLE;
+        return state.getBlock() instanceof CarpetBlock || state.getBlock() instanceof StairsBlock
+                || state.isFullCube(world, target.pos());
+    }
+
+    boolean sameStack(Target next) {
+        if (pending.isEmpty()) return false;
+        var previous = pending.lastEntry().getValue().target;
+        return previous.slot() == next.slot() && previous.step().item() == next.step().item();
+    }
 
     // A split batch can also use consecutive ticks. Keep the outstanding limit
     // even if the server stops acknowledging clicks.
@@ -74,10 +99,9 @@ final class PrintBatch {
     // Auto Fill takes one confirmed container at a time. Keep state changes, buckets and
     // linked containers separate, and never advance a stacked block twice before its ack.
     boolean canAppend(Target next, int limit) {
-        if (placed == 0 || placed >= limit || pending.isEmpty() || reserved(next.pos())) return false;
+        if (placed == 0 || placed >= limit || !sameStack(next) || reserved(next.pos()) || waitingForFloor(next)) return false;
         var last = pending.lastEntry().getValue();
-        return last.target.slot() == next.slot() && last.target.step().item() == next.step().item()
-                && last.target.step().kind() == PrintStep.Kind.PLACE && next.step().kind() == PrintStep.Kind.PLACE
+        return last.target.step().kind() == PrintStep.Kind.PLACE && next.step().kind() == PrintStep.Kind.PLACE
                 && !(last.fill && (last.target.wanted().hasBlockEntity() || next.wanted().hasBlockEntity()));
     }
 }

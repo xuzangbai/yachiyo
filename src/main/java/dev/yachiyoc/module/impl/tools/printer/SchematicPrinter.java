@@ -280,7 +280,8 @@ public final class SchematicPrinter extends Module {
             idleUntil = 0;
             Plan previous = continuation;
             continuation = null;
-            if (ticks < next || inventory.restoring() || !batch.canStart(delay.get().intValue(), batchSize.get().intValue())) {
+            if (ticks < next || !batch.canStart(delay.get().intValue(), batchSize.get().intValue())
+                    || inventory.restoring() && !canAimDuringRestore()) {
                 if (previous != null) holdAim(mc, previous, null);
                 return;
             }
@@ -417,12 +418,19 @@ public final class SchematicPrinter extends Module {
         return mc.getServer() == null && splitBatch.get() && batchSize.get() > 1;
     }
 
+    // A delayed aim can share the slot restoration tick. The click still requires the restore to finish.
+    private boolean canAimDuringRestore() {
+        return !batch.isEmpty() && switchMode.get() == SwitchMode.SILENT && hotbarSilent.get()
+                && rotationMode().isClientSilent() && rotationDelay.get() > 0;
+    }
+
     private Plan search(SchematicView view, PrintPlanner planner, boolean collectBatch, RefillWindow window) {
         var eye = player.getEyePos();
         var handler = PrintInventory.inventoryHandler(player);
         double r = reach(), reachSq = r * r;
         retry.values().removeIf(time -> time <= ticks);
         List<Target> options = new ArrayList<>();
+        boolean repeatHotbar = canAimDuringRestore();
         neededHotbarSlots = 0;
         for (var at : BlockPos.iterate(BlockPos.ofFloored(eye.subtract(r, r, r)), BlockPos.ofFloored(eye.add(r, r, r)))) {
             if (!view.includes(at) || retry.containsKey(at) || batch.reserved(at)) continue;
@@ -446,7 +454,11 @@ public final class SchematicPrinter extends Module {
                 continue;
             }
             var target = new Target(at.toImmutable(), projected, step, before, slot, eye.squaredDistanceTo(at.toCenterPos()));
-            if (!batch.isEmpty() && (slot != player.getInventory().getSelectedSlot() || !simplePlacement(target))) continue;
+            if (!batch.isEmpty()) {
+                if (slot != player.getInventory().getSelectedSlot()
+                        && !(repeatHotbar && PlayerInventory.isValidHotbarIndex(slot) && batch.sameStack(target))) continue;
+                if (!batch.independentPlacement(target, world)) continue;
+            }
             if (PlayerInventory.isValidHotbarIndex(slot)) neededHotbarSlots |= 1 << slot;
             options.add(target);
         }
@@ -686,7 +698,8 @@ public final class SchematicPrinter extends Module {
         Target t = plan.target();
         float yaw = turn == RotationMode.NONE ? player.getYaw() : plan.yaw();
         float pitch = turn == RotationMode.NONE ? player.getPitch() : plan.pitch();
-        if (!valid(view, t) || (t.slot() >= PlayerInventory.HOTBAR_SIZE && refillMode() != RefillMode.NONE && !switchOnPlace())
+        if (inventory.restoring() || !valid(view, t)
+                || (t.slot() >= PlayerInventory.HOTBAR_SIZE && refillMode() != RefillMode.NONE && !switchOnPlace())
                 || !ServerMovementState.hasSnapshot(player)
                 || ServerMovementState.rotationDiffers(yaw, pitch)) {
             release();
@@ -789,7 +802,7 @@ public final class SchematicPrinter extends Module {
             return false;
         }
         boolean independent = result.isAccepted() && !request.sneak() && correction == null
-                && simplePlacement(t) && PrintStates.matches(t.wanted(), world.getBlockState(t.pos()))
+                && batch.independentPlacement(t, world) && PrintStates.matches(t.wanted(), world.getBlockState(t.pos()))
                 && (switchMode.get() != SwitchMode.NORMAL || !restore.get());
         batch.sent(t, sequence, ticks, linking(), independent);
         return result.isAccepted();

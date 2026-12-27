@@ -7,7 +7,7 @@
   "setting.yachiyoc.schematic_printer.range": "交互距离",
   "setting.yachiyoc.schematic_printer.range.description": "从眼睛量到实际点击面，最大不超过当前游戏模式允许的距离。",
   "setting.yachiyoc.schematic_printer.delay": "放置延迟（tick）",
-  "setting.yachiyoc.schematic_printer.delay.description": "两批之间的最小间隔。设为 0 时，有独立支撑的普通整块可连续打印，复杂操作仍会等待确认。",
+  "setting.yachiyoc.schematic_printer.delay.description": "两批之间的最小间隔。设为 0 时，互不依赖的整块、单层半砖、楼梯和地毯可连续打印。叠放等操作仍需等待确认。",
   "setting.yachiyoc.schematic_printer.multiply": "每次放置数量",
   "setting.yachiyoc.schematic_printer.multiply.description": "一批最多放置的方块数。放完一批后再计算放置延迟，复杂操作仍需等待确认。",
   "setting.yachiyoc.schematic_printer.split_batch": "多人分刻连放",

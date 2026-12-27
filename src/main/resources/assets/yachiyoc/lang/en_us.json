@@ -7,7 +7,7 @@
   "setting.yachiyoc.schematic_printer.range": "Reach",
   "setting.yachiyoc.schematic_printer.range.description": "Measured from the eyes to the hit point, capped by your current reach.",
   "setting.yachiyoc.schematic_printer.delay": "Placement delay (ticks)",
-  "setting.yachiyoc.schematic_printer.delay.description": "Minimum interval between batches. At 0, independently supported full blocks can print on consecutive ticks. Complex actions still wait for confirmation.",
+  "setting.yachiyoc.schematic_printer.delay.description": "Minimum interval between batches. At 0, independent full blocks, single slabs, stairs and carpets can print on consecutive ticks. Stacking still waits for confirmation.",
   "setting.yachiyoc.schematic_printer.multiply": "Blocks per batch",
   "setting.yachiyoc.schematic_printer.multiply.description": "Maximum blocks before the placement delay applies. Complex actions still wait for confirmation.",
   "setting.yachiyoc.schematic_printer.split_batch": "Spread multiplayer batches over ticks",

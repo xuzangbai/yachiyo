@@ -2,18 +2,55 @@ package dev.yachiyoc.module.impl.tools.printer;
 
 import dev.yachiyoc.module.impl.tools.printer.PrintPlanner.Target;
 import net.minecraft.block.Block;
+import net.minecraft.block.BlockState;
 import net.minecraft.block.Blocks;
+import net.minecraft.block.enums.SlabType;
+import net.minecraft.state.property.Properties;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.world.EmptyBlockView;
 
 final class PrintBatchChecks {
     private static Target target(Block block, int x, int slot) {
-        var before = Blocks.AIR.getDefaultState();
-        var wanted = block.getDefaultState();
-        return new Target(new BlockPos(x, 70, 0), wanted, PrintStep.choose(wanted, before, true, true),
-                before, slot, x * x);
+        return target(block.getDefaultState(), Blocks.AIR.getDefaultState(), new BlockPos(x, 70, 0), slot);
+    }
+
+    private static Target target(BlockState wanted, BlockState before, BlockPos pos, int slot) {
+        return new Target(pos, wanted, PrintStep.choose(wanted, before, true, true),
+                before, slot, pos.getSquaredDistance(BlockPos.ORIGIN));
+    }
+
+    private static void independentPlacements() {
+        var batch = new PrintBatch();
+        var world = EmptyBlockView.INSTANCE;
+        var air = Blocks.AIR.getDefaultState();
+        var bottom = Blocks.BIRCH_SLAB.getDefaultState();
+        var top = bottom.with(Properties.SLAB_TYPE, SlabType.TOP);
+        var both = bottom.with(Properties.SLAB_TYPE, SlabType.DOUBLE);
+        var a = target(bottom, air, BlockPos.ORIGIN, 3);
+        var b = target(top, air, BlockPos.ORIGIN.east(), 3);
+        assert batch.independentPlacement(a, world) && batch.independentPlacement(b, world);
+        assert batch.independentPlacement(target(Blocks.OAK_STAIRS, 1, 3), world);
+        assert !batch.independentPlacement(target(both, air, a.pos(), 3), world);
+        assert !batch.independentPlacement(target(both, top, b.pos(), 3), world);
+        assert !batch.independentPlacement(target(Blocks.CHEST, 1, 3), world);
+        assert !batch.independentPlacement(target(Blocks.REPEATER, 1, 3), world);
+        assert !batch.independentPlacement(target(Blocks.WATER, 1, 3), world);
+        batch.sent(a, 1, 2, false, batch.independentPlacement(a, world));
+        assert batch.canStart(0, 4) && batch.reserved(a.pos()) && batch.sameStack(b);
+        assert !batch.sameStack(b.inSlot(4)) && !batch.sameStack(target(Blocks.STONE, 1, 3));
+        var carpet = target(Blocks.WHITE_CARPET.getDefaultState(), air, a.pos().up(), 3);
+        assert !batch.independentPlacement(carpet, world);
+        assert batch.independentPlacement(target(Blocks.WHITE_CARPET, 1, 3), world);
+        batch.acknowledge(1);
+        assert batch.poll(3).target() == a && batch.independentPlacement(carpet, world);
+        assert !batch.sameStack(b);
+        batch.sent(carpet, 2, 3, false, true);
+        var above = target(carpet.wanted(), air, carpet.pos().up(), 3);
+        assert !batch.canAppend(above, 4);
     }
 
     static void verify() {
+        independentPlacements();
         var batch = new PrintBatch();
         var a = target(Blocks.STONE, 1, 4);
         var b = target(Blocks.STONE, 2, 4);
