@@ -30,6 +30,7 @@ public final class MoonArt {
         ICONS.put("auto_fence_gate", ICONS.get("borders"));
         ICONS.put("auto_fill", ICONS.get("storage_esp"));
         ICONS.put("silent_firework", ICONS.get("Sparkle"));
+        ICONS.put("laser_eyes", ICONS.get("true_sight"));
         ICONS.put("structure_finder", ICONS.get("Globe"));
     }
 

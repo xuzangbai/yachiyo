@@ -6,14 +6,17 @@ import dev.yachiyoc.module.Module;
 import dev.yachiyoc.module.ModuleCategory;
 import dev.yachiyoc.module.ModuleRegistry;
 import dev.yachiyoc.module.TriggerMode;
+import dev.yachiyoc.module.impl.render.LaserEyes;
 import dev.yachiyoc.module.setting.*;
 import dev.yachiyoc.platform.RegistryKind;
+import dev.yachiyoc.render.LaserBeam;
 import net.minecraft.text.Text;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 public final class ModuleProfilesTest {
@@ -38,6 +41,7 @@ public final class ModuleProfilesTest {
         if (!ModuleProfilesTest.class.desiredAssertionStatus()) throw new IllegalStateException("Assertions disabled");
         Path dir = Files.createTempDirectory(Path.of("."), "profiles-");
         firstLaunch(dir.resolve("fresh/yachiyoc.json"));
+        laserProfiles(dir.resolve("laser/yachiyoc.json"));
         var config = new ConfigManager(dir.resolve("yachiyoc.json"));
         var registry = new ModuleRegistry();
         var first = new Sample("aura");
@@ -148,6 +152,59 @@ public final class ModuleProfilesTest {
         nextLaunch.load();
         assert nextLaunch.data().moduleSettings.get("tracers").get("width").getAsDouble() == 2.0
                 : "First-run import was mistaken for a legacy default";
+    }
+
+    private static void laserProfiles(Path path) throws IOException {
+        var config = new ConfigManager(path);
+        config.load();
+        var registry = new ModuleRegistry();
+        var eyes = new LaserEyes();
+        registry.register(eyes);
+        var profiles = new ModuleProfiles(config, registry);
+        var selected = Set.of(eyes.id());
+        var targets = Set.of(LaserEyes.PLAYERS, "minecraft:minecart");
+        var layouts = Map.of(LaserEyes.SELF, List.of(new LaserBeam(.1, -.04, .33, .05, 0xFF112233)),
+                "minecraft:minecart", LaserBeam.defaults("minecraft:minecart", .98));
+        eyes.apply(targets, layouts);
+        eyes.setEnabled(true);
+        assert profiles.save("lasers", selected) == 1;
+        var file = profiles.folder().resolve("lasers.json");
+        var root = JsonParser.parseString(Files.readString(file)).getAsJsonObject();
+        var settings = root.getAsJsonObject("modules").getAsJsonObject(eyes.id()).getAsJsonObject("settings");
+        assert settings.has("entities") && settings.has("layouts") && !settings.has("editor");
+        eyes.apply(Set.of(LaserEyes.SELF), Map.of());
+        eyes.setEnabled(false);
+        assert profiles.load("lasers", selected, false) == 1;
+        assert eyes.enabled() && eyes.targets().equals(targets) && eyes.layouts().equals(layouts);
+        var disk = new ConfigManager(path);
+        disk.load();
+        eyes.apply(Set.of(), Map.of());
+        registry.load(disk.data());
+        assert eyes.targets().equals(targets) && eyes.layouts().equals(layouts);
+
+        // One invalid emitter must reject the entire profile, including earlier target switches.
+        eyes.apply(Set.of(LaserEyes.SELF), Map.of(LaserEyes.PLAYERS, layouts.get(LaserEyes.SELF)));
+        eyes.setEnabled(false);
+        var before = ProfileValues.capture(eyes);
+        String saved = Files.readString(path);
+        settings.getAsJsonObject("layouts").getAsJsonArray("minecraft:minecart").get(1)
+                .getAsJsonObject().addProperty("width", 0);
+        Files.writeString(profiles.folder().resolve("bad-lasers.json"), root.toString());
+        reject(() -> profiles.load("bad-lasers", selected, true));
+        assert ProfileValues.capture(eyes).equals(before) && Files.readString(path).equals(saved);
+
+        // Reuse the valid profile with an unwritable config destination to exercise undo.
+        var blocked = new ConfigManager(Files.createDirectory(path.resolveSibling("blocked")));
+        registry.save(blocked.data());
+        try {
+            new ModuleProfiles(blocked, registry).load("lasers", selected, true);
+            throw new AssertionError("Failed laser profile save was ignored");
+        } catch (IOException expected) {
+            assert ProfileValues.capture(eyes).equals(before);
+            var fields = blocked.data().moduleSettings.get(eyes.id());
+            assert fields.get("self").getAsBoolean() && !fields.get("players").getAsBoolean();
+            assert fields.get("layouts").equals(before.getAsJsonObject("settings").get("layouts"));
+        }
     }
 
     private interface Operation { void run() throws IOException; }

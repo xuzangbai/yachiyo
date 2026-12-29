@@ -6,3 +6,6 @@ accessible field net/minecraft/entity/LivingEntity POTION_SWIRLS Lnet/minecraft/
 # 熊猫的 isAttacking() 返回基因类型，读取原版同步的近战攻击标志。
 accessible field net/minecraft/entity/mob/MobEntity MOB_FLAGS Lnet/minecraft/entity/data/TrackedData;
 accessible field net/minecraft/entity/mob/MobEntity ATTACKING_FLAG I
+
+# 复用原版玩家的游泳、滑翔等姿态变换，将激光定位在渲染模型的头部。
+accessible method net/minecraft/client/render/entity/PlayerEntityRenderer setupTransforms (Lnet/minecraft/client/render/entity/state/PlayerEntityRenderState;Lnet/minecraft/client/util/math/MatrixStack;FF)V

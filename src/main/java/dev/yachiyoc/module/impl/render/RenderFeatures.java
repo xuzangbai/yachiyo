@@ -19,7 +19,7 @@ public final class RenderFeatures {
             new EntityOverlay(EntityOverlay.Kind.SKELETON), new EntityOverlay(EntityOverlay.Kind.SHADER),
             new TerrainOverlay(TerrainOverlay.Kind.HOLE), new TerrainOverlay(TerrainOverlay.Kind.TUNNEL),
             new TerrainOverlay(TerrainOverlay.Kind.VOID), new PhaseEsp(), new StorageEsp(),
-            new Trails(), new Trajectories(), new Waypoints(), new LogoutSpots(),
+            new Trails(), new Trajectories(), new Waypoints(), new LogoutSpots(), new LaserEyes(),
             new PlaceEcho(), new PlayerEffects(PlayerEffects.Kind.POP),
             new PlayerEffects(PlayerEffects.Kind.KILL), new XRay(), new NoRender(), new ParticleEffects(),
             new CameraOptions.Zoom(), new CameraOptions.ViewClip(), new CameraOptions.FreeLook(),

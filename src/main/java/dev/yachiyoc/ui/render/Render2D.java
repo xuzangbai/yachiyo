@@ -8,9 +8,15 @@ import net.minecraft.client.gl.RenderPipelines;
 import net.minecraft.client.render.VertexFormats;
 import net.minecraft.client.gl.UniformType;
 import net.minecraft.client.gui.DrawContext;
+import net.minecraft.client.render.entity.state.EntityRenderState;
 import net.minecraft.item.ItemStack;
 import net.minecraft.util.Identifier;
+import org.joml.Quaternionf;
+import org.joml.Quaternionfc;
+import org.joml.Vector3f;
 import dev.yachiyoc.ui.Theme;
+import dev.yachiyoc.render.LaserPreset;
+import dev.yachiyoc.render.v1_21_11.LaserLayer;
 import dev.yachiyoc.ui.UiStyle;
 
 public final class Render2D {
@@ -240,6 +246,13 @@ public final class Render2D {
         ctx.drawItem(stack,x,y);
     }
 
+    /** 原版实体预览使用独立的深度缓冲，矩形为未做矩阵变换的 GUI 坐标。 */
+    public static void entity(DrawContext ctx, EntityRenderState state, float scale, Vector3f translation,
+                              Quaternionfc rotation, Quaternionfc camera, int x, int y, int width, int height) {
+        ctx.addEntity(state, scale, translation, new Quaternionf(rotation), new Quaternionf(camera),
+                x, y, x + width, y + height);
+    }
+
     public static void fill(DrawContext ctx, float x, float y, float width, float height, int color) {
         if (width <= 0.0F || height <= 0.0F) {
             return;
@@ -405,6 +418,28 @@ public final class Render2D {
 
     public static void verticalLine(DrawContext ctx, float x, float y, float height, int color) {
         fill(ctx, x, y, 1.0F, height, color);
+    }
+
+    /** 以两端点为中心线，用一个四边形保留亚像素位置和宽度。 */
+    public static void laser(DrawContext ctx, float x1, float y1, float x2, float y2, float width,
+                             float length, int color, LaserPreset.Frame frame, int seed) {
+        if ((color >>> 24) == 0 || width <= 0) return;
+        ctx.state.addSimpleElement(new LaserLayer.Preview(x1, y1, x2, y2, width, length,
+                applyOpacity(color), frame, seed, ctx.scissorStack.peekLast()));
+    }
+
+    public static void line(DrawContext ctx, float x1, float y1, float x2, float y2, float width, int color) {
+        float dx = x2 - x1, dy = y2 - y1;
+        float length = (float) Math.hypot(dx, dy);
+        if (length < 0.001F || width <= 0) return;
+        var matrices = ctx.getMatrices();
+        matrices.pushMatrix();
+        try {
+            matrices.translate(x1, y1).rotate((float) Math.atan2(dy, dx)).scale(length, width * 0.5F);
+            ctx.fill(0, -1, 1, 1, applyOpacity(color));
+        } finally {
+            matrices.popMatrix();
+        }
     }
 
     /** Horizontal tangents at both sockets. One padded quad, including for a level connection. */

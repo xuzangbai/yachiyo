@@ -4,6 +4,7 @@ import com.mojang.blaze3d.pipeline.RenderPipeline;
 import com.mojang.blaze3d.pipeline.BlendFunction;
 import com.mojang.blaze3d.platform.DepthTestFunction;
 import dev.yachiyoc.render.RenderApi;
+import dev.yachiyoc.render.LaserPreset;
 import dev.yachiyoc.render.ShapeMode;
 import dev.yachiyoc.render.NameTagLayout;
 import dev.yachiyoc.render.balloon.BalloonPhysics;
@@ -81,6 +82,7 @@ public final class RenderApiImpl implements RenderApi {
                     .build())).build());
 
     private static final RenderLayer SONAR_SURFACE = sonarLayer(false);
+    private static final RenderLayer LASER = LaserLayer.WORLD;
     private static final RenderLayer SONAR_THROUGH_SURFACE = sonarLayer(true);
     private static final RenderPipeline PANEL_PIPELINE = labelPipeline("nametag_panel", false, false);
     private static final RenderPipeline PANEL_THROUGH_PIPELINE = labelPipeline("nametag_panel", true, false);
@@ -230,6 +232,14 @@ public final class RenderApiImpl implements RenderApi {
         float nz = dz / length;
         buffer.vertex(matrix, x1, y1, z1).color(color).normal(nx, ny, nz).lineWidth(width);
         buffer.vertex(matrix, x2, y2, z2).color(color).normal(nx, ny, nz).lineWidth(width);
+    }
+
+    @Override
+    public void laser(Vec3d start, Vec3d end, float nearWidth, float farWidth, int color,
+                      LaserPreset.Frame frame, int seed, boolean firstPerson, boolean impact) {
+        if (!inWorld || (color >>> 24) == 0 || nearWidth <= 0 || farWidth <= 0) return;
+        LaserLayer.draw(consumers.getBuffer(LASER), matrices.peek().getPositionMatrix(), camera,
+                start, end, nearWidth, farWidth, color, frame, seed, firstPerson, impact);
     }
 
     @Override

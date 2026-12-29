@@ -57,6 +57,7 @@ public final class Aura extends Module {
             "minecraft:creeper",
             "minecraft:spider",
             "minecraft:enderman",
+            "minecraft:shulker",
             "minecraft:witch",
             "minecraft:slime",
             "minecraft:blaze",

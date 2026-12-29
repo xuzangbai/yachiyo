@@ -61,6 +61,10 @@ public interface RenderApi {
      */
     void ribbon(Vec3d from, Vec3d to, float fromWidth, float toWidth, int color);
 
+    /** Depth-tested laser with an animated core and optional surface impact. */
+    void laser(Vec3d start, Vec3d end, float nearWidth, float farWidth, int color,
+               LaserPreset.Frame frame, int seed, boolean firstPerson, boolean impact);
+
     /**
      * 画一条<b>躺在指定平面内</b>的有宽度线段（贴面扫描线、方块面上的波带）。
      *

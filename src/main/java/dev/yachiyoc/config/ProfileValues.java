@@ -82,6 +82,7 @@ final class ProfileValues {
 
     private static boolean valid(Setting<?> setting, JsonElement value, JsonElement old) {
         if (setting instanceof RegistryListSetting) return identifiers(value);
+        if (setting instanceof LaserLayoutSetting) return LaserLayoutSetting.valid(value);
         // The printer stores a map of block ids to replacement lists.
         if (old.isJsonObject()) return value.isJsonObject() && value.getAsJsonObject().entrySet().stream()
                 .allMatch(row -> Identifier.tryParse(row.getKey()) != null && identifiers(row.getValue()));

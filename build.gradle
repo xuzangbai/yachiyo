@@ -187,6 +187,7 @@ tasks.register('schematicPrinterTest', JavaExec) {
 }
 
 ['autoEatTest': 'dev.yachiyoc.module.impl.player.AutoEatTest',
+ 'laserEyesTest': 'dev.yachiyoc.ui.LaserEyesTest',
  'silentItemTest': 'dev.yachiyoc.item.SilentItemTest',
  'airPlacementTest': 'dev.yachiyoc.item.AirPlacementTest',
  'placementRateTest': 'dev.yachiyoc.hud.element.PlacementRateTest',
@@ -205,6 +206,9 @@ tasks.register('schematicPrinterTest', JavaExec) {
 }
 
 tasks.named('test', Test) {
+    exclude 'dev/yachiyoc/ui/LaserEyesTest.class'
+    exclude 'dev/yachiyoc/render/LaserGeometryChecks.class' // Called by laserEyesTest
+    exclude 'dev/yachiyoc/render/EntityPreviewChecks.class'
     exclude 'dev/yachiyoc/module/impl/player/AutoEatTest.class'
     exclude 'dev/yachiyoc/item/FoodChecks.class'
     exclude 'dev/yachiyoc/item/ItemSwitchTest.class'
@@ -275,6 +279,7 @@ tasks.register('shipPathfinderTest', JavaExec) {
 }
 
 tasks.named('check') {
+    dependsOn tasks.named('laserEyesTest')
     dependsOn tasks.named('itemSwitchTest')
     dependsOn tasks.named('silentItemTest')
     dependsOn tasks.named('airPlacementTest')
