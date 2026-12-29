@@ -1,5 +1,6 @@
 package dev.yachiyoc.module.impl.render;
 
+import dev.yachiyoc.easteregg.HimPlayer;
 import dev.yachiyoc.module.setting.ColorSetting;
 import dev.yachiyoc.module.setting.DoubleSetting;
 import net.minecraft.client.MinecraftClient;
@@ -32,7 +33,7 @@ public final class LogoutSpots extends WorldOverlay {
         if (handler == null) return;
         long now = System.nanoTime();
         for (var player : client.world.getPlayers()) {
-            if (player == client.player || !player.isAlive()) continue;
+            if (player == client.player || player instanceof HimPlayer || !player.isAlive()) continue;
             seen.put(player.getUuid(), new Spot(player.getName().getString(), player.getBoundingBox(), now));
         }
         var entries = seen.entrySet().iterator();

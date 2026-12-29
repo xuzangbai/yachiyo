@@ -41,6 +41,9 @@ public final class ConfigData {
     public float menuBackgroundVolume = 0.1F;
     /** --debug 开着的功能名，默认空（全关）。 */
     public Set<String> debugFeatures = new LinkedHashSet<>();
+    /** Local to this client, shared across worlds and excluded from module profiles. */
+    public boolean himEnabled = true;
+    public long himNextAllowedAtMs;
 
     public Map<String, Boolean> moduleStates = new LinkedHashMap<>();
     public Map<String, Map<String, JsonElement>> moduleSettings = new LinkedHashMap<>();

@@ -1,6 +1,7 @@
 package dev.yachiyoc.mixin;
 
 import dev.yachiyoc.YachiyoC;
+import dev.yachiyoc.easteregg.Him;
 import dev.yachiyoc.module.impl.render.AntiAliasing;
 import dev.yachiyoc.module.impl.render.CameraOptions;
 import dev.yachiyoc.module.impl.render.HandView;
@@ -51,9 +52,11 @@ abstract class VisualGameRendererMixin {
             return;
         }
         var registry = YachiyoC.modules();
+        float fov = cir.getReturnValueF();
         if (registry != null && registry.byId("zoom") instanceof CameraOptions.Zoom zoom) {
-            cir.setReturnValue(zoom.fov(cir.getReturnValueF()));
+            fov = zoom.fov(fov);
         }
+        cir.setReturnValue(Him.worldFov(fov));
     }
 
     @ModifyArg(method = "getBasicProjectionMatrix", at = @At(value = "INVOKE",

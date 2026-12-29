@@ -43,6 +43,7 @@ public final class ModuleProfilesTest {
         firstLaunch(dir.resolve("fresh/yachiyoc.json"));
         laserProfiles(dir.resolve("laser/yachiyoc.json"));
         var config = new ConfigManager(dir.resolve("yachiyoc.json"));
+        assert config.data().himEnabled && config.data().himNextAllowedAtMs == 0;
         var registry = new ModuleRegistry();
         var first = new Sample("aura");
         var second = new Sample("auto_eat");
@@ -65,7 +66,8 @@ public final class ModuleProfilesTest {
         assert !Files.exists(config.path());
         Path file = profiles.folder().resolve("副本.json");
         String json = Files.readString(file);
-        for (String key : List.of("local", "private", "button", "hudElements", "openKey", "prefix", "moduleStates"))
+        for (String key : List.of("local", "private", "button", "hudElements", "openKey", "prefix", "moduleStates",
+                "himEnabled", "himNextAllowedAtMs"))
             assert !json.contains("\"" + key + "\"") : key;
 
         first.setEnabled(false);
@@ -78,6 +80,8 @@ public final class ModuleProfilesTest {
         first.local.set("keep");
         second.radius.set(3.0);
         config.data().prefix = "!!";
+        config.data().himEnabled = false;
+        config.data().himNextAllowedAtMs = 1_800_000_000_000L;
         config.data().guiWidth = 421;
         registry.save(config.data());
         assert profiles.load("副本", Set.of("aura"), false) == 1;
@@ -89,6 +93,7 @@ public final class ModuleProfilesTest {
         reloaded.load();
         var data = reloaded.data();
         assert data.prefix.equals("!!") && data.guiWidth == 421 && data.moduleStates.get("aura");
+        assert !data.himEnabled && data.himNextAllowedAtMs == 1_800_000_000_000L;
         assert data.moduleSettings.get("aura").get("key:visible").getAsInt() == 82;
         assert data.moduleSettings.get("auto_eat").get("radius").getAsDouble() == 3.0;
         assert profiles.load("单个", all, true) == 1;

@@ -3,6 +3,7 @@ package dev.yachiyoc;
 import dev.yachiyoc.command.CommandManager;
 import dev.yachiyoc.config.ConfigManager;
 import dev.yachiyoc.config.ModuleProfiles;
+import dev.yachiyoc.easteregg.Him;
 import dev.yachiyoc.hud.HudManager;
 import dev.yachiyoc.item.ItemSwitchController;
 import dev.yachiyoc.item.HotbarSwitchController;
@@ -125,6 +126,7 @@ public final class YachiyoC implements ClientModInitializer {
 
         ClientLifecycleEvents.CLIENT_STARTED.register(YachiyoC::onClientStarted);
         ClientTickEvents.END_CLIENT_TICK.register(YachiyoC::onEndTick);
+        ClientTickEvents.END_CLIENT_TICK.register(Him::tick);
         ClientSendMessageEvents.ALLOW_CHAT.register(commands::handle);
         Runtime.getRuntime().addShutdownHook(new Thread(YachiyoC::saveAll, "YachiyoC-save"));
 

@@ -1,5 +1,6 @@
 package dev.yachiyoc.render.v1_21_11;
 
+import dev.yachiyoc.mixin.PlayerEntityRendererAccessor;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.model.Dilation;
 import net.minecraft.client.model.TexturedModelData;
@@ -58,7 +59,7 @@ public record PlayerHeadPose(Vec3d base, Matrix4f transform) {
         matrices.scale(scale, scale, scale);
         if (renderer != null) {
             // 原版处理身体转向、滑翔倾角、游泳过渡和激流旋转。
-            renderer.setupTransforms(state, matrices, state.bodyYaw, scale);
+            ((PlayerEntityRendererAccessor) renderer).yachiyoc$setupTransforms(state, matrices, state.bodyYaw, scale);
         } else {
             matrices.multiply(RotationAxis.POSITIVE_Y.rotationDegrees(180 - state.bodyYaw));
         }

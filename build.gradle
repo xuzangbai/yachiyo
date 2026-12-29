@@ -69,6 +69,10 @@ processResources {
         soundNames.each { name ->
             json[name] = [sounds: [[name: "yachiyoc:${name}".toString(), stream: !name.startsWith('moon_')]]]
         }
+        // Positional world cues stay outside the selectable UI sound list.
+        ['appear', 'vanish'].each { cue ->
+            json["him.${cue}".toString()] = [sounds: [[name: "yachiyoc:him/${cue}".toString(), attenuation_distance: 40]]]
+        }
         def target = new File(destinationDir, 'assets/yachiyoc/sounds.json')
         target.parentFile.mkdirs()
         target.text = groovy.json.JsonOutput.toJson(json)
@@ -102,6 +106,13 @@ tasks.register('sonarGeometryTest', JavaExec) {
     dependsOn testClasses
     classpath = sourceSets.test.runtimeClasspath
     mainClass = 'dev.yachiyoc.render.esp.SonarGeometryTest'
+}
+
+tasks.register('himTest', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'dev.yachiyoc.easteregg.HimTest'
+    enableAssertions = true
 }
 
 tasks.register('nameTagLayoutTest', JavaExec) {
@@ -233,6 +244,7 @@ tasks.named('test', Test) {
     exclude 'dev/yachiyoc/module/impl/tools/AutoFillTest.class'
     exclude 'dev/yachiyoc/module/impl/tools/printer/*.class'
     // These standalone mains have dedicated JavaExec tasks instead of framework test runners.
+    exclude 'dev/yachiyoc/easteregg/HimTest.class'
     exclude 'dev/yachiyoc/render/esp/SonarGeometryTest.class'
     exclude 'dev/yachiyoc/render/NameTagLayoutTest.class'
     exclude 'dev/yachiyoc/ui/loading/LoadingAnimationTest.class'
@@ -279,6 +291,7 @@ tasks.register('shipPathfinderTest', JavaExec) {
 }
 
 tasks.named('check') {
+    dependsOn tasks.named('himTest')
     dependsOn tasks.named('laserEyesTest')
     dependsOn tasks.named('itemSwitchTest')
     dependsOn tasks.named('silentItemTest')

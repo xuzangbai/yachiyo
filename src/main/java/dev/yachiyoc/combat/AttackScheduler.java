@@ -1,5 +1,6 @@
 package dev.yachiyoc.combat;
 
+import dev.yachiyoc.easteregg.HimPlayer;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.component.DataComponentTypes;
@@ -159,7 +160,7 @@ public final class AttackScheduler {
     }
 
     private static boolean canHit(MinecraftClient client, Entity target) {
-        return client.interactionManager != null && target != null && !target.isRemoved()
+        return client.interactionManager != null && target != null && !(target instanceof HimPlayer) && !target.isRemoved()
                 && !(target instanceof LivingEntity living
                 && (living.isDead() || living.getHealth() <= 0.0F));
     }

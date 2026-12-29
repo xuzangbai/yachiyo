@@ -1,5 +1,6 @@
 package dev.yachiyoc.combat;
 
+import dev.yachiyoc.easteregg.HimPlayer;
 import dev.yachiyoc.rotation.GlideMotion;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.LivingEntity;
@@ -69,7 +70,7 @@ public final class TargetSelector {
         double bestAngle = Double.MAX_VALUE;
         double bestDistance = Double.MAX_VALUE;
         for (Entity entity : candidates) {
-            if (entity == player || !entity.isAlive()
+            if (entity == player || entity instanceof HimPlayer || !entity.isAlive()
                     || !filter.entityIds().contains(Registries.ENTITY_TYPE.getId(entity.getType()).toString())) {
                 continue;
             }

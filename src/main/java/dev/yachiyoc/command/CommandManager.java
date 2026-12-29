@@ -1,6 +1,7 @@
 package dev.yachiyoc.command;
 
 import dev.yachiyoc.YachiyoC;
+import dev.yachiyoc.easteregg.Him;
 import dev.yachiyoc.module.Module;
 import dev.yachiyoc.module.ModuleCategory;
 import dev.yachiyoc.module.ModuleRegistry;
@@ -17,12 +18,35 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * Client-side command dispatcher. Any chat message starting with the configured
  * prefix is cancelled before it reaches the server and routed here.
  */
 public final class CommandManager {
+    // Always consume the default spelling locally, even after the user changes the prefix.
+    private static final Pattern DEFAULT_HIM = Pattern.compile("(?i)--\\s*him(?:\\s+.*)?");
+
+    // Keep it available for chat and Tab without putting it in the help index.
+    static final ClientCommand HIM = new SimpleCommand("him", List.of(), "him [status|on|off|spawn]",
+            "command.yachiyoc.him.desc", ctx -> {
+        if (ctx.args().length > 1) {
+            ctx.error(Text.translatable("command.yachiyoc.him.usage", YachiyoC.prefix()));
+            return;
+        }
+        String action = ctx.arg(0).toLowerCase(Locale.ROOT);
+        switch (action) {
+            case "", "status" -> ctx.reply(Him.status(ctx.client()));
+            case "spawn" -> ctx.reply(Him.spawn(ctx.client()));
+            case "on", "off" -> {
+                Him.setEnabled(action.equals("on"));
+                ctx.reply(Text.translatable("command.yachiyoc.him." + action));
+            }
+            default -> ctx.error(Text.translatable("command.yachiyoc.him.usage", YachiyoC.prefix()));
+        }
+    });
+
     private final Map<String, ClientCommand> index = new LinkedHashMap<>();
     private final List<ClientCommand> commands = new ArrayList<>();
 
@@ -206,7 +230,9 @@ public final class CommandManager {
         }
         return switch (name) {
             case "help" -> commandNames();
-            case "openkey" -> List.of("up", "down", "left", "right",
+            case "him" -> List.of("status", "on", "off", "spawn");
+            case "waypoints" -> List.of("add", "remove", "list");
+            case "openkey" -> List.of("up", "down", "left", "right", "middle",
                     "rshift", "lshift", "rctrl", "lctrl", "enter", "tab", "space",
                     "mouse3", "mouse4", "mouse5", "mouse6", "mouse7", "mouse8");
             case "language" -> List.of("auto", "en_us", "zh_cn");
@@ -219,13 +245,27 @@ public final class CommandManager {
         return index.get(name.toLowerCase(Locale.ROOT));
     }
 
+    ClientCommand forInput(String name) {
+        return HIM.name().equalsIgnoreCase(name) ? HIM : find(name);
+    }
+
+    static boolean useDefaultHimPrefix(String message, String prefix, boolean completing) {
+        if (prefix.equals("--") || !message.startsWith("--")) return false;
+        if (completing && HIM.name().startsWith(message.substring(2).stripLeading().toLowerCase(Locale.ROOT))) {
+            return true;
+        }
+        return DEFAULT_HIM.matcher(message).matches();
+    }
+
     /**
      * @return true when the message should be sent to the server, false when the
      * client consumed it.
      */
     public boolean handle(String message) {
+        if (message == null) return true;
         String prefix = YachiyoC.config().data().prefix;
-        if (message == null || !message.startsWith(prefix)) {
+        if (useDefaultHimPrefix(message, prefix, false)) prefix = "--";
+        if (!message.startsWith(prefix)) {
             return true;
         }
         String raw = message.substring(prefix.length()).trim();
@@ -238,7 +278,7 @@ public final class CommandManager {
             return false;
         }
         String[] parts = raw.split("\\s+");
-        ClientCommand command = find(parts[0]);
+        ClientCommand command = forInput(parts[0]);
         if (command == null) {
             dev.yachiyoc.platform.Chat.error(
                     Text.translatable("command.yachiyoc.unknown", parts[0], prefix));
