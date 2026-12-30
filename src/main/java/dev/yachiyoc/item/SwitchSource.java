@@ -12,7 +12,8 @@ public enum SwitchSource {
     FOOD("auto_eat", INVENTORY),
     ELYTRA("auto_elytra", INVENTORY),
     FILL("auto_fill", INVENTORY),
-    FIREWORK("silent_firework", INVENTORY, HOTBAR);
+    FIREWORK("silent_firework", INVENTORY, HOTBAR),
+    ELYTRA_CONTROL("elytra_control", INVENTORY, HOTBAR);
 
     public enum Channel { INVENTORY, HOTBAR }
 

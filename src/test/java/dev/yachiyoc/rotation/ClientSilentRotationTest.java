@@ -322,7 +322,8 @@ public final class ClientSilentRotationTest {
         assert RotationSource.normalize(List.of()).equals(DEFAULTS);
         var old = List.of(PRINTER, AUTO_FILL, AURA, AUTO_ELYTRA, PACKET_MINE, AUTO_FENCE_GATE);
         var migrated = RotationSource.normalize(RotationSource.ids(old));
-        assert migrated.stream().filter(s -> !s.isAction()).toList().equals(old);
+        assert migrated.getLast() == ELYTRA_CONTROL;
+        assert migrated.stream().filter(s -> !s.isAction() && s != ELYTRA_CONTROL).toList().equals(old);
         assert migrated.subList(2, 5).equals(List.of(ELYTRA_TAKEOFF, ELYTRA_AVOIDANCE, AURA));
         p.configure(null);
         for (var source : List.of(ELYTRA_TAKEOFF, ELYTRA_AVOIDANCE)) {

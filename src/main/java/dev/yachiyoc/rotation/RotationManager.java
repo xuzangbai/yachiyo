@@ -128,7 +128,7 @@ public final class RotationManager {
         }
 
         void finish(MinecraftClient client) {
-            if (!sent || client.player != player || client.world != world || player.getEntityWorld() != world
+            if (action == null || !sent || client.player != player || client.world != world || player.getEntityWorld() != world
                     || !player.isAlive() || player.isRemoved() || client.interactionManager == null
                     || !ServerMovementState.hasSnapshot(player) || ServerMovementState.rotationDiffers(yaw, pitch)) return;
             // The local actor may already be back on its flight course. Replay only for the action.
@@ -305,6 +305,16 @@ public final class RotationManager {
         priority.commit();
         player.setYaw(continuousYaw(player, yaw));
         player.setPitch(pitch);
+        return true;
+    }
+
+    /** Manual flight keeps the camera independent. Launch with the winning look before vanilla travels. */
+    public static boolean steerSilent(RotationSource source, float yaw, float pitch, Runnable boost) {
+        if (!request(source, RotationMode.CLIENT_SILENT, yaw, pitch, false, null, null, null)) return false;
+        if (boost != null) {
+            priority.commit();
+            withLocalLook(turn.player, turn.yaw, turn.pitch, boost);
+        }
         return true;
     }
 

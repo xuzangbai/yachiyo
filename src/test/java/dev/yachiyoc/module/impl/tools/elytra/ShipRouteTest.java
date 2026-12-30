@@ -1,5 +1,6 @@
 package dev.yachiyoc.module.impl.tools.elytra;
 
+import dev.yachiyoc.item.RocketBoostTimer;
 import dev.yachiyoc.module.impl.tools.elytra.RealtimeRoute.Status;
 import dev.yachiyoc.module.impl.tools.elytra.ShipRoute.Algorithm;
 import dev.yachiyoc.module.impl.tools.elytra.ShipRoute.Point;
@@ -535,6 +536,10 @@ public final class ShipRouteTest {
         timer.observeActive(61);
         if (timer.ready(66,0) || timer.ready(91,0) || !timer.ready(92,0))
             throw new AssertionError("Zero interval must not allow an early retry after a tracking gap");
+        timer.launched(100,1,0);
+        timer.observeActive(119);
+        if (timer.ready(120,0) || !timer.ready(121,0))
+            throw new AssertionError("A one-tick observation gap must respect the minimum burn without waiting 11 extra ticks");
         timer.launched(100,1,0);
         for (int tick = 101; tick <= 120; tick++) timer.observeActive(tick);
         if (!timer.ready(121,0) || timer.ready(130,0.5) || !timer.ready(131,0.5))

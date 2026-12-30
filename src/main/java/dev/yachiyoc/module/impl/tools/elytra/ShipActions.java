@@ -9,13 +9,12 @@ import baritone.api.pathing.goals.GoalComposite;
 import baritone.api.pathing.goals.GoalNear;
 import dev.yachiyoc.combat.GhostHand;
 import dev.yachiyoc.item.ItemSwitchController;
+import dev.yachiyoc.item.RocketBoostTimer;
 import dev.yachiyoc.mixin.ClientPlayerInteractionManagerAccessor;
 import dev.yachiyoc.mixin.ClientWorldAccessor;
-import dev.yachiyoc.mixin.LocalFireworkAccess;
 import dev.yachiyoc.module.impl.combat.PacketMine;
 import dev.yachiyoc.module.impl.tools.FakeAdmin;
 import dev.yachiyoc.net.ServerMovementState;
-import dev.yachiyoc.platform.Debug;
 import net.minecraft.block.*;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.screen.ingame.CreativeInventoryScreen;
@@ -26,7 +25,6 @@ import net.minecraft.entity.Entity;
 import net.minecraft.entity.ItemEntity;
 import net.minecraft.entity.LivingEntity;
 import net.minecraft.entity.player.PlayerInventory;
-import net.minecraft.entity.projectile.FireworkRocketEntity;
 import net.minecraft.item.*;
 import net.minecraft.network.packet.c2s.play.ClientCommandC2SPacket;
 import net.minecraft.screen.PlayerScreenHandler;
@@ -60,7 +58,6 @@ final class ShipActions {
     private ShipWindow closing;
     private int swapDelay;
     private double cursorX, cursorY;
-    private FireworkRocketEntity activeRocket;
     private Goal ownGoal;
     private Predicate<Entity> pickupFilter;
     private ItemEntity pickupEntity;
@@ -283,16 +280,7 @@ final class ShipActions {
     }
 
     void updateRocketBoost() {
-        if (activeRocket == null || activeRocket.isRemoved()) {
-            activeRocket = null;
-            if (!mc.player.isGliding()) return;
-            var nearby = mc.world.getEntitiesByClass(FireworkRocketEntity.class, mc.player.getBoundingBox().expand(8),
-                    rocket -> !rocket.isRemoved() && rocket.getDataTracker().get(LocalFireworkAccess.yachiyoc$shooterEntityId())
-                            .orElse(-1) == mc.player.getId());
-            if (nearby.isEmpty()) return;
-            activeRocket = nearby.getFirst();
-        }
-        rocketTimer.observeActive(mc.player.age);
+        rocketTimer.observe(mc.player);
     }
 
     boolean rocketActive() { return !rocketTimer.ready(mc.player.age, 0); }
@@ -328,14 +316,7 @@ final class ShipActions {
         if (hand == null) return;
         var stack = mc.player.getStackInHand(hand);
         if (mc.player.getItemCooldownManager().isCoolingDown(stack)) return;
-        var fireworks = stack.get(DataComponentTypes.FIREWORKS);
-        if (!mc.interactionManager.interactItem(mc.player, hand).isAccepted()) return;
-        var entry = mc.player.networkHandler.getPlayerListEntry(mc.player.getUuid());
-        int duration = fireworks == null ? 0 : fireworks.flightDuration();
-        int latency = entry == null ? 0 : entry.getLatency();
-        rocketTimer.launched(mc.player.age,duration,latency);
-        Debug.log("auto_elytra","Rocket use tick=%s hand=%s slot=%s flight=%s latency=%sms",
-                mc.player.age,hand,mc.player.getInventory().getSelectedSlot(),duration,latency);
+        rocketTimer.launch(mc, hand, "auto_elytra");
     }
 
     private ScreenHandler equipmentHandler() {

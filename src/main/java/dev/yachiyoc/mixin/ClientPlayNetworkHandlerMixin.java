@@ -7,6 +7,7 @@ import dev.yachiyoc.item.AirPlacement;
 import dev.yachiyoc.item.HotbarSwitchController;
 import net.minecraft.network.packet.s2c.play.UpdateSelectedSlotS2CPacket;
 import dev.yachiyoc.module.impl.combat.PacketMine;
+import dev.yachiyoc.module.impl.movement.ElytraControl;
 import dev.yachiyoc.module.impl.tools.AutoFill;
 import dev.yachiyoc.module.impl.tools.elytra.AutoElytra;
 import dev.yachiyoc.module.impl.tools.printer.SchematicPrinter;
@@ -52,6 +53,11 @@ public abstract class ClientPlayNetworkHandlerMixin {
             shift = At.Shift.AFTER))
     private void yachiyoc$releaseCamera(CallbackInfo ci) {
         RotationManager.reset();
+    }
+
+    @Inject(method = "onPlayerPositionLook", at = @At("RETURN"))
+    private void yachiyoc$acceptGliderPosition(CallbackInfo ci) {
+        ElytraControl.acceptServerPosition(MinecraftClient.getInstance());
     }
 
     private static AutoElytra yachiyoc$expedition() {

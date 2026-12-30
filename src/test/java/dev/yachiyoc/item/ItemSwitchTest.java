@@ -208,7 +208,8 @@ public final class ItemSwitchTest {
         var board = data.itemSwitch.board();
         var hotbar = data.hotbarSwitch.board();
         var firework = SwitchSource.FIREWORK;
-        assert board.sources().size() == 5 && hotbar.sources().equals(java.util.List.of(firework));
+        assert board.sources().equals(java.util.List.of(SwitchSource.values()));
+        assert hotbar.sources().equals(java.util.List.of(firework, SwitchSource.ELYTRA_CONTROL));
         for (var source : board.sources()) {
             assert board.mode(source) == PLAYER_FIRST && board.ticks(source) == 6;
             assert !board.separate(source);
@@ -243,6 +244,11 @@ public final class ItemSwitchTest {
         assert board.ticks(firework) == 8 && hotbar.ticks(firework) == 10;
         assert hotbar.mode(firework).returnTicks(hotbar.ticks(firework)) == 10;
         hotbar.connect(firework, HotbarSwitchSettings.Mode.TRANSACTION);
+        hotbar = new HotbarSwitchSettings(hotbar).board();
+        assert hotbar.mode(firework).returnTicks(hotbar.ticks(firework)) == 3;
+        assert hotbar.mode(SwitchSource.ELYTRA_CONTROL) == HotbarSwitchSettings.Mode.DELAYED;
+        assert hotbar.ticks(SwitchSource.ELYTRA_CONTROL) == 4;
+        hotbar.connect(SwitchSource.ELYTRA_CONTROL, HotbarSwitchSettings.Mode.TRANSACTION);
         assert !hotbar.separate(firework) && new HotbarSwitchSettings(hotbar).returnTicks() == 3;
         board.toggle();
         assert !new ItemSwitchSettings(board).enabled() && hotbar.enabled();

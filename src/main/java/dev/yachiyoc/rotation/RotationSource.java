@@ -12,7 +12,8 @@ public enum RotationSource {
     PACKET_MINE("packet_mine_plus"),
     AUTO_FENCE_GATE("auto_fence_gate"),
     AUTO_FILL("auto_fill"),
-    PRINTER("schematic_printer");
+    PRINTER("schematic_printer"),
+    ELYTRA_CONTROL("elytra_control");
 
     public static final List<RotationSource> DEFAULTS = List.of(values());
     public final String id;

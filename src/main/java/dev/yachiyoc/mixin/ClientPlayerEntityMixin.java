@@ -3,6 +3,7 @@ package dev.yachiyoc.mixin;
 import com.llamalad7.mixinextras.injector.ModifyExpressionValue;
 import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import dev.yachiyoc.module.impl.movement.ElytraControl;
 import dev.yachiyoc.rotation.BaritoneMovement;
 import dev.yachiyoc.rotation.ClientSilentRotation;
 import dev.yachiyoc.rotation.RotationManager;
@@ -12,6 +13,7 @@ import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.entity.Entity;
 import net.minecraft.util.hit.HitResult;
 import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
@@ -19,6 +21,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(ClientPlayerEntity.class)
 public abstract class ClientPlayerEntityMixin {
+    @Shadow private int ticksSinceLastPositionPacketSent;
     @Unique private Boolean yachiyoc$previousForward;
 
     // Pathing replaces KeyboardInput. Sample its completed input before vanilla checks sprint or jump.
@@ -99,6 +102,8 @@ public abstract class ClientPlayerEntityMixin {
     @Inject(method = "sendMovementPackets", at = @At("HEAD"))
     private void yachiyoc$beforeMovementPacket(CallbackInfo ci) {
         var player = (ClientPlayerEntity) (Object) this;
+        // A paused glide has no new physics step. Still sync real movement, turns and sprint changes.
+        if (ElytraControl.hovering(player)) ticksSinceLastPositionPacketSent = 0;
         RotationManager.beforeMovementPacket(player);
     }
 
