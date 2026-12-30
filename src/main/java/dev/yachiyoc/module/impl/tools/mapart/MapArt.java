@@ -1,0 +1,557 @@
+package dev.yachiyoc.module.impl.tools.mapart;
+
+import dev.yachiyoc.YachiyoC;
+import dev.yachiyoc.combat.GhostHand;
+import dev.yachiyoc.hud.HudManager;
+import dev.yachiyoc.module.Module;
+import dev.yachiyoc.module.ModuleCategory;
+import dev.yachiyoc.module.impl.tools.FakeAdmin;
+import dev.yachiyoc.module.impl.tools.PrintProjection;
+import dev.yachiyoc.module.impl.tools.printer.SchematicPrinter;
+import dev.yachiyoc.module.setting.*;
+import dev.yachiyoc.platform.Chat;
+import dev.yachiyoc.platform.Debug;
+import dev.yachiyoc.render.Render3DCallbacks;
+import dev.yachiyoc.rotation.RotationManager;
+import dev.yachiyoc.rotation.RotationSource;
+import dev.yachiyoc.ui.RotationPriorityScreen;
+import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
+import net.minecraft.block.BlockState;
+import net.minecraft.block.Blocks;
+import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.input.KeyboardInput;
+import net.minecraft.client.option.KeyBinding;
+import net.minecraft.client.world.ClientWorld;
+import net.minecraft.entity.EntityPose;
+import net.minecraft.item.Item;
+import net.minecraft.text.Text;
+import net.minecraft.util.WorldSavePath;
+import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Box;
+import net.minecraft.util.math.Vec3d;
+
+import java.io.IOException;
+import java.nio.file.Path;
+import java.util.*;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+
+import static dev.yachiyoc.module.impl.tools.mapart.MapProgress.*;
+import static dev.yachiyoc.module.impl.tools.mapart.MapSheet.*;
+
+public final class MapArt extends Module implements PrintProjection {
+    static final String ID = "map_art";
+    enum Output { AUTO, LOCK, PRINT }
+    private static MapArt instance;
+
+    private final ButtonSetting show = add(new ButtonSetting(ID, "show", this::show,
+            () -> text("view")));
+    private final BoolSetting display = add(new BoolSetting(ID, "display", true));
+    private final ButtonSetting pin = add(new ButtonSetting(ID, "pin", this::togglePin,
+            () -> text(pinned() ? "unpin" : "pin")));
+    private final BoolSetting overlay = add(new BoolSetting(ID, "overlay", true));
+    private final StringSetting folder = add(new StringSetting(ID, "folder", MapLibrary.DEFAULT, this::normalizeFolder).localOnly());
+    private final StringSetting files = add(new StringSetting(ID, "files", "").localOnly());
+    private final ButtonSetting open = add(new ButtonSetting(ID, "open", this::openFolder, () -> text("browse")));
+    private final DoubleSetting offset = add(new DoubleSetting(ID, "offset", 0, -8, 8, 1));
+    private final BoolSetting next = add(new BoolSetting(ID, "next", true));
+    private final BoolSetting clear = add(new BoolSetting(ID, "clear", true));
+    private final DoubleSetting pause = add(new DoubleSetting(ID, "pause", 200, 0, 2400, 20));
+    private final BoolSetting cooperate = add(new BoolSetting(ID, "cooperate", true));
+    private final BoolSetting walk = add(new BoolSetting(ID, "walk", true));
+    private final DoubleSetting width = add(new DoubleSetting(ID, "width", 0, 0, 10, 1));
+    private final BoolSetting routeOnly = add(new BoolSetting(ID, "route_only", true));
+    private final DoubleSetting interval = add(new DoubleSetting(ID, "interval", 0, 0, 20, 1));
+    private final ButtonSetting priority = add(new ButtonSetting(ID, "priority", () -> {
+        var mc = MinecraftClient.getInstance();
+        mc.setScreen(new RotationPriorityScreen(mc.currentScreen));
+    }, () -> text(printFirst() ? "print_first" : "path_first")));
+    private final BoolSetting repair = add(new BoolSetting(ID, "repair", true));
+    private final BoolSetting refill = add(new BoolSetting(ID, "refill", true));
+    private final DoubleSetting extra = add(new DoubleSetting(ID, "extra", 32, 0, 256, 16));
+    private final EnumSetting<Output> output = add(new EnumSetting<>(ID, "output", Output.class, Output.AUTO));
+    private final BoolSetting rename = add(new BoolSetting(ID, "rename", false));
+
+    private ClientWorld world;
+    private CompletableFuture<List<MapSheet>> reading;
+    private List<MapSheet> queue = List.of();
+    private MapProgress progress;
+    private MapTeam team;
+    private MapTeam.Assignment assignment;
+    private MapActions actions;
+    private MapFinisher finisher;
+    private BlockPos anchor;
+    private int index, ticks, syncAt, stockAt, yieldUntil;
+    private MapRoute route;
+    private MapStations stations;
+    private boolean printing, submitted;
+    private Text message = text("idle");
+
+    public MapArt() {
+        super(ID, ModuleCategory.TOOLS);
+        instance = this;
+        group("map_view", show, display, pin, overlay);
+        group("map_queue", folder, files, open, offset, next, clear, pause);
+        group("map_build", cooperate, walk, width, routeOnly, interval, priority, repair, refill, extra);
+        group("map_output", output, rename);
+        folder.visibleWhen(() -> false);
+        files.visibleWhen(() -> false);
+        extra.visibleWhen(refill::get);
+        clear.visibleWhen(next::get);
+        pause.visibleWhen(next::get);
+        rename.visibleWhen(() -> output.get() != Output.PRINT);
+        for (var setting : settings()) if (setting.owner().equals(ID))
+            setting.description(() -> Text.translatable(setting.translationKey() + ".description"));
+        RotationManager.register(RotationSource.MAP_PRINT, mc -> {
+            tick(mc);
+            SchematicPrinter.tickMap(mc, this);
+        });
+        RotationManager.registerMapPath(mc -> enabled() && actions != null && mc.world == world
+                && walk.get() && actions.driving());
+        ClientPlayConnectionEvents.DISCONNECT.register((handler, mc) -> disconnect());
+        Render3DCallbacks.register(() -> {
+            if (enabled() && overlay.get() && actions != null && MinecraftClient.getInstance().world == world)
+                MapView.world(this, actions);
+        });
+    }
+
+    static MapArt instance() { return instance; }
+    public static boolean walkKey(KeyboardInput input, KeyBinding key) {
+        var job = instance;
+        if (job == null || !job.enabled() || job.actions == null || !job.walking()) return false;
+        var mc = job.actions.mc;
+        return mc.world == job.world && mc.player != null && mc.player.input == input
+                && job.actions.walk.pressed(key);
+    }
+    MapRoute route() { return route; }
+    Vec3d destination() {
+        if (actions != null && actions.target != null) return actions.target.toBottomCenterPos();
+        return route == null ? null : route.target;
+    }
+    public static boolean repairing() {
+        return instance != null && instance.enabled() && instance.actions != null && instance.actions.repairing();
+    }
+    MapProgress progress() { return progress; }
+    MapTeam.Assignment assignment() { return assignment; }
+    Text message() { return message; }
+    int number() { return index + 1; }
+    int size() { return queue.size(); }
+    int tile() { return assignment == null ? -1 : assignment.tile(); }
+    int stations() { return actions == null ? 0 : actions.stations.labels.size(); }
+    boolean walking() { return walk.get(); }
+    private static boolean printFirst() {
+        return RotationManager.ahead(RotationSource.MAP_PRINT, RotationSource.MAP_PATH);
+    }
+    public boolean printing() { return printing; }
+    public int interval() { return interval.get().intValue(); }
+    boolean rename() { return rename.get(); }
+    boolean flushNext() { return clear.get() && index + 1 < size(); }
+    Output output() { return output.get(); }
+    boolean temporaryHud() { return enabled() && display.get() && !pinned(); }
+    static Text text(String key, Object... args) { return Text.translatable("map.yachiyoc." + key, args); }
+    void status(String key, Object... args) { message = text(key, args); }
+    void full() { stockAt = ticks + 100; status("full"); }
+
+    private void normalizeFolder(String value) {
+        String normalized = MapLibrary.normalize(value);
+        if (!normalized.equals(value)) folder.set(normalized);
+    }
+
+    private static Path schematics(MinecraftClient mc) {
+        return mc.runDirectory.toPath().resolve("schematics").toAbsolutePath().normalize();
+    }
+
+    private void openFolder() {
+        var mc = MinecraftClient.getInstance();
+        mc.setScreen(new MapLibraryScreen(mc.currentScreen, this, schematics(mc), folder.get(), files.get()));
+    }
+
+    void saveLibrary(String directory, String selection) {
+        folder.set(directory);
+        files.set(selection);
+        if (!enabled()) {
+            reading = null;
+            progress = null;
+            queue = List.of();
+            index = 0;
+            status("idle");
+        }
+        YachiyoC.saveAll();
+    }
+
+    private void show() {
+        var mc = MinecraftClient.getInstance();
+        if (!enabled() && mc.world != null && mc.player != null && reading == null) load(mc);
+        mc.setScreen(new MapArtScreen(mc.currentScreen, this));
+    }
+
+    boolean pinned() {
+        return HudManager.elements().stream().anyMatch(e -> e.id().equals(ID));
+    }
+
+    void togglePin() {
+        if (pinned()) HudManager.elements().stream().filter(e -> e.id().equals(ID)).forEach(HudManager::remove);
+        else HudManager.add(ID, MapArtHud.defaultX(MinecraftClient.getInstance().getWindow().getScaledWidth()), 10);
+        YachiyoC.saveAll();
+    }
+
+    @Override public void onEnable() {
+        SchematicPrinter.mapJob(this);
+        reading = null;
+        progress = null;
+        queue = List.of();
+        status("loading");
+    }
+
+    @Override public void onDisable() {
+        printing = false;
+        reading = null;
+        if (actions != null) actions.reset();
+        actions = null;
+        route = null;
+        SchematicPrinter.mapJob(null);
+        if (team != null) {
+            try { team.leave(); }
+            catch (IOException e) { Debug.log("map_art", "Leave: %s", e); }
+        }
+        team = null;
+        assignment = null;
+        finisher = null;
+        status("paused");
+    }
+
+    private void disconnect() {
+        setEnabled(false);
+        world = null;
+        stations = null;
+        reading = null;
+        progress = null;
+        queue = List.of();
+        status("idle");
+    }
+
+    public void printerFailed() { fail("printer"); }
+
+    private void fail(String reason, Object... args) {
+        setEnabled(false);
+        reading = null;
+        status(reason, args);
+        Chat.error(message);
+    }
+
+    private void load(MinecraftClient mc) {
+        var start = origin(mc.player.getBlockPos(), offset.get().intValue());
+        if (world != mc.world || !start.equals(anchor)) stations = null;
+        world = mc.world;
+        anchor = start;
+        status("loading");
+        progress = null;
+        index = 0;
+        var names = files.get();
+        try {
+            var base = schematics(mc);
+            var path = MapLibrary.resolve(base, folder.get());
+            reading = CompletableFuture.supplyAsync(() -> {
+                try { return MapSheet.load(MapLibrary.prepare(base, path), names); }
+                catch (IOException e) { throw new CompletionException(e); }
+            });
+        } catch (RuntimeException e) { fail("invalid", folder.get()); }
+    }
+
+    private void start(MinecraftClient mc) {
+        queue = reading.join();
+        reading = null;
+        if (!world.isInBuildLimit(anchor) || !world.getWorldBorder().contains(anchor)
+                || !world.getWorldBorder().contains(anchor.add(127, 0, 127))) {
+            fail("bounds");
+            return;
+        }
+        select(0);
+        if (!enabled()) { status("preview"); return; }
+        var server = mc.getCurrentServerEntry();
+        String scope = server != null ? server.address.toLowerCase(Locale.ROOT)
+                : mc.getServer() != null ? mc.getServer().getSavePath(WorldSavePath.ROOT).toAbsolutePath().toString()
+                : mc.getNetworkHandler().getConnection().getAddress().toString();
+        scope += "/" + world.getRegistryKey().getValue() + "/" + anchor.asLong();
+        Path root = cooperate.get() ? Path.of(System.getProperty("user.home"), ".yachiyoc", "map-art") : null;
+        if (!next.get()) queue = List.of(queue.getFirst());
+        team = new MapTeam(root, scope, queue);
+        if (stations == null) stations = new MapStations(anchor);
+        actions = new MapActions(mc, this, anchor, stations);
+        SchematicPrinter.mapJob(this);
+        Chat.info(text("start", progress.sheet.name(), anchor.toShortString(), size()));
+    }
+
+    void select(int number) {
+        if (actions != null) actions.reset();
+        index = number;
+        progress = new MapProgress(queue.get(index), anchor, laneWidth(MinecraftClient.getInstance()));
+        assignment = null;
+        finisher = null;
+        printing = submitted = false;
+        ticks = stockAt = yieldUntil = 0;
+        route = null;
+        syncAt = 8;
+        status("scan");
+    }
+
+    private void tick(MinecraftClient mc) {
+        if (world != null && world != mc.world) { disconnect(); return; }
+        if (mc.world == null || mc.player == null || mc.interactionManager == null || mc.isPaused()) return;
+        if (!enabled() && reading == null) {
+            if (progress != null && (mc.currentScreen instanceof MapArtScreen || pinned())) progress.scan(world, -1);
+            return;
+        }
+        try {
+            if (reading == null && team == null) load(mc);
+            if (reading != null) {
+                if (!reading.isDone()) return;
+                start(mc);
+            }
+            if (actions != null) work(mc);
+        } catch (CompletionException e) {
+            Debug.log("map_art", "Read: %s", e.getCause());
+            fail("invalid", e.getCause().getMessage());
+        } catch (MapTeam.Conflict e) {
+            fail("conflict");
+        } catch (IOException | RuntimeException | LinkageError e) {
+            Debug.log("map_art", "Stopped: %s %s", e, Arrays.toString(e.getStackTrace()));
+            fail("error", e.getClass().getSimpleName());
+        }
+    }
+
+    private void work(MinecraftClient mc) throws IOException {
+        printing = false;
+        var player = mc.player;
+        long now = System.currentTimeMillis();
+        actions.stations.scan(world, player.getBlockPos(), ticks);
+        int width = laneWidth(mc);
+        if (Math.ceilDiv(SIDE, width) != progress.lanes() && !SchematicPrinter.busy()
+                && !actions.supplying() && finisher == null) {
+            actions.reset();
+            progress.resize(width);
+            assignment = null;
+            route = null;
+            syncAt = ticks;
+        }
+        progress.scan(world, tile());
+        ticks++;
+        if (ticks >= syncAt) {
+            var update = team.sync(index, progress, player.getBlockPos(), SchematicPrinter.busy(),
+                    player.isAlive() && !player.isSpectator() && ticks >= yieldUntil, now);
+            if (update != null) {
+                syncAt = ticks + 8;
+                if (update.index() >= size()) {
+                    setEnabled(false);
+                    status("complete", size());
+                    Chat.info(message);
+                    return;
+                }
+                if (update.index() != index) { select(update.index()); return; }
+                if (tile() != update.tile()) {
+                    actions.reset();
+                    route = null;
+                }
+                assignment = update;
+            }
+        }
+        if (assignment == null || !team.valid(now) || !canAct(actions)) {
+            actions.stop();
+            return;
+        }
+        if (assignment.nextAt() != 0 || submitted) {
+            actions.stop();
+            if (progress.wet()) status("drain");
+            else status("wait", Math.max(0, (assignment.nextAt() - now + 999) / 1000));
+            return;
+        }
+        if (!actions.ready()) return;
+        if (actions.supplying()) {
+            actions.restock();
+            printing = printOnSupplyTrip();
+            return;
+        }
+        if (assignment.leader()) {
+            if (finisher == null) finisher = new MapFinisher(actions, progress.sheet.name());
+            if (finisher.tick()) {
+                long after = index + 1 < size() ? 50L * pause.get().intValue() : 0;
+                if (finisher.triggered() && index + 1 < size()) after = Math.max(2000, after);
+                team.finish(now + after);
+                submitted = true;
+                syncAt = ticks + 1;
+                Chat.info(text("finished", progress.sheet.name()));
+            }
+            return;
+        }
+        int c = tile();
+        if (c < 0 || progress.finished(c)) {
+            actions.stop();
+            if (ticks >= yieldUntil) status("waiting");
+            return;
+        }
+        build(mc, c);
+    }
+
+    boolean canAct(MapActions caller) {
+        var mc = MinecraftClient.getInstance();
+        return enabled() && caller == actions && team != null && team.valid(System.currentTimeMillis())
+                && mc.world == world && mc.player != null && mc.interactionManager != null
+                && mc.player.isAlive() && !mc.player.isSpectator() && mc.player.getAbilities().allowModifyWorld
+                && !mc.player.hasVehicle() && !mc.player.isUsingItem() && !mc.player.isGliding()
+                && !FakeAdmin.isLocalManager(mc.interactionManager) && !GhostHand.silentBusy(mc.player);
+    }
+
+    private boolean printOnSupplyTrip() {
+        return !routeOnly.get() && route != null && finisher == null && actions.driving() && printFirst();
+    }
+
+    private double eyeHeight(MinecraftClient mc) {
+        // Crouching over dispensers and jumping must not reassign a shared lane.
+        return mc.player.getEyeHeight(EntityPose.STANDING) + .08;
+    }
+
+    private int laneWidth(MinecraftClient mc) {
+        return MapRoute.width(SchematicPrinter.mapReach(mc.player), eyeHeight(mc), width.get().intValue());
+    }
+
+    private void build(MinecraftClient mc, int lane) {
+        var player = mc.player;
+        var here = player.getEntityPos();
+        double reach = SchematicPrinter.mapReach(player);
+        if (route == null || route.reach != reach) {
+            route = new MapRoute(progress, lane, reach, eyeHeight(mc), here.x, repair.get());
+            Debug.log(ID, "Lane %d rows=%d..%d reach=%.2f", lane, progress.row(lane), progress.row(lane + 1) - 1, reach);
+        }
+        route.update(repair.get());
+        if (route.first < 0) {
+            actions.stop();
+            if (route.blocked >= 0) {
+                actions.target = pos(anchor, route.blocked);
+                status("blocked", actions.target.toShortString());
+            }
+            return;
+        }
+        if (!stock(player.getBlockPos())) {
+            printing = printOnSupplyTrip();
+            return;
+        }
+
+        var at = pos(anchor, route.first);
+        Vec3d point = route.target;
+        double distance = MapWalk.distanceSq(here, point);
+        boolean reachable = player.getEyePos().squaredDistanceTo(at.toBottomCenterPos()) <= reach * reach;
+        boolean underfoot = player.getBoundingBox().intersects(new Box(at).withMaxY(at.getY() + .0625));
+        if (reachable && progress.pixels[route.first] == WRONG && repair.get()) {
+            if (SchematicPrinter.busy()) {
+                actions.stop();
+                return;
+            }
+            if (actions.repair(at)) {
+                status("repair");
+                return;
+            }
+        }
+        if (distance < .36 || route.stalled > 24) route.stalled++;
+        if ((underfoot && distance < .64) || route.stalled > 24) {
+            // Free the final cell underfoot or change the angle on a real miss, without replaying a pass.
+            double shift = at.getX() - anchor.getX() < SIDE / 2 ? 1.35 : -1.35;
+            point = at.toBottomCenterPos().add(shift, 0, 0);
+            distance = MapWalk.distanceSq(here, point);
+        }
+        int length = progress.targets(lane);
+        status("pass", progress.row(lane + 1) - progress.row(lane), length - progress.remaining(lane), length);
+        if (!walk.get()) {
+            actions.stop();
+            actions.target = BlockPos.ofFloored(point);
+            status("manual", actions.target.toShortString());
+        } else if (distance < .18 * .18 || route.stalled > 120) {
+            actions.stop();
+            if (route.stalled > 120) status("stalled", at.toShortString());
+        } else {
+            actions.target = BlockPos.ofFloored(point);
+            actions.walk.follow(point);
+            if (!actions.driving()) status("manual", actions.target.toShortString());
+        }
+        printing = !actions.driving() || printFirst();
+    }
+
+    private boolean stock(BlockPos player) {
+        var need = route.demand(repair.get());
+        var sources = new ArrayList<BlockPos>();
+        Item missing = null, fetch = null;
+        BlockPos box = null;
+        for (var entry : need.entrySet()) {
+            Item item = entry.getKey();
+            int have = actions.count(item);
+            if (!MapRoute.needsStock(route.stocked, have, entry.getValue())) continue;
+            if (have == 0 || refill.get()) missing = item;
+            if (!refill.get()) continue;
+            var station = stations.find(item, player);
+            if (station == null) continue;
+            sources.add(station);
+            if (box == null || player.getSquaredDistance(station) < player.getSquaredDistance(box)) {
+                fetch = item;
+                box = station;
+            }
+        }
+        if (missing != null && SchematicPrinter.busy()) {
+            actions.stop();
+            return false;
+        }
+        if (box != null && ticks >= stockAt) {
+            var access = actions.inRange(box) ? null : stations.access(box, sources, actions.mc.player.getEyePos());
+            Debug.log(ID, "Restock lane=%d item=%s from=%s box=%s access=%s", route.lane, fetch, player, box, access);
+            actions.request(fetch, actions.stockTarget(need, fetch, extra.get().intValue()), box, access);
+            return false;
+        }
+        if (missing != null) {
+            if (refill.get() && ticks >= stockAt && walk.get()) {
+                BlockPos look = stations.unexplored(player, route.target);
+                if (look != null) {
+                    status("search", missing.getName());
+                    actions.approach(look, 4);
+                    return false;
+                }
+            }
+            actions.stop();
+            if (assignment.players() > 1) yieldUntil = ticks + 80;
+            if (ticks < stockAt) status("full");
+            else status("missing", missing.getName());
+            return false;
+        }
+        if (!route.stocked) {
+            route.orient(actions.mc.player.getX(), repair.get());
+            route.update(repair.get());
+        }
+        route.stocked = true;
+        return true;
+    }
+
+    boolean owns(BlockPos pos) {
+        if (progress == null || assignment == null || tile() < 0 || team == null
+                || !team.valid(System.currentTimeMillis())) return false;
+        int i = index(anchor, pos);
+        return i >= 0 && progress.lane(i) == tile() && progress.sheet.blocks()[i] != Blocks.AIR;
+    }
+
+    @Override public boolean includes(BlockPos pos) {
+        if (!printing || route == null || !team.valid(System.currentTimeMillis())) return false;
+        int i = index(anchor, pos);
+        if (i < 0 || progress.sheet.blocks()[i] == Blocks.AIR) return false;
+        if (progress.lane(i) == tile()) return true;
+        if (routeOnly.get() || assignment.players() > 1) return false;
+        // The inventory can change every tick, including while walking back from a supply chest.
+        Item item = progress.sheet.blocks()[i].asItem();
+        int reserved = route.demand(repair.get()).getOrDefault(item, 0);
+        return reserved == 0 || actions.count(item) > reserved;
+    }
+
+    public double placementOrder(BlockPos pos) {
+        return progress.lane(index(anchor, pos)) == tile() ? route.priority(pos) : Double.POSITIVE_INFINITY;
+    }
+
+    @Override public BlockState state(BlockPos pos) {
+        int i = index(anchor, pos);
+        return (i < 0 ? Blocks.AIR : progress.sheet.blocks()[i]).getDefaultState();
+    }
+}

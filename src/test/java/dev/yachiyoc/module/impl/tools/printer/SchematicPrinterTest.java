@@ -5,6 +5,7 @@ import dev.yachiyoc.module.ModuleCategory;
 import dev.yachiyoc.module.ModuleRegistry;
 import dev.yachiyoc.module.impl.tools.AutoFill;
 import dev.yachiyoc.module.impl.tools.SchematicView;
+import dev.yachiyoc.module.impl.tools.mapart.MapArtChecks;
 import dev.yachiyoc.module.setting.BoolSetting;
 import dev.yachiyoc.module.setting.DoubleSetting;
 import dev.yachiyoc.module.setting.Setting;
@@ -43,6 +44,7 @@ public final class SchematicPrinterTest {
         PrintMaterialChecks.verify();
         PrintSupportChecks.verify();
         PrintBatchChecks.verify();
+        MapArtChecks.verify();
         verifySteps();
         for (var face : Direction.values()) {
             var point = PrintPlanner.sample(new Box(0, 0, 0, 1, 1, 1), face, .5, .5);

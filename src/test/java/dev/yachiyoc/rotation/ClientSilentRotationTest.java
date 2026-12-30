@@ -322,9 +322,24 @@ public final class ClientSilentRotationTest {
         assert RotationSource.normalize(List.of()).equals(DEFAULTS);
         var old = List.of(PRINTER, AUTO_FILL, AURA, AUTO_ELYTRA, PACKET_MINE, AUTO_FENCE_GATE);
         var migrated = RotationSource.normalize(RotationSource.ids(old));
-        assert migrated.getLast() == ELYTRA_CONTROL;
         assert migrated.stream().filter(s -> !s.isAction() && s != ELYTRA_CONTROL).toList().equals(old);
-        assert migrated.subList(2, 5).equals(List.of(ELYTRA_TAKEOFF, ELYTRA_AVOIDANCE, AURA));
+        assert migrated.subList(0, 3).equals(List.of(MAP_PRINT, MAP_PATH, PRINTER));
+        assert migrated.subList(4, 7).equals(List.of(ELYTRA_TAKEOFF, ELYTRA_AVOIDANCE, AURA));
+        var previous = DEFAULTS.stream().filter(s -> s != MAP_PRINT && s != MAP_PATH).toList();
+        assert RotationSource.normalize(RotationSource.ids(previous)).equals(DEFAULTS);
+        var legacy = new java.util.ArrayList<>(RotationSource.ids(previous));
+        legacy.add("map_art");
+        var upgraded = RotationSource.normalize(legacy);
+        assert upgraded.subList(0, previous.size()).equals(previous);
+        assert upgraded.subList(previous.size(), upgraded.size()).equals(List.of(MAP_PRINT, MAP_PATH));
+        p.configure(null);
+        p.beginTick();
+        assert p.ahead(MAP_PRINT, MAP_PATH) && p.claim(MAP_PRINT) && !p.claim(MAP_PATH);
+        p.configure(List.of(MAP_PATH.id, PRINTER.id, MAP_PRINT.id));
+        p.beginTick();
+        assert p.claim(MAP_PATH) && p.conflicts(MAP_PRINT) && !p.claim(MAP_PRINT);
+        p.release(MAP_PATH);
+        assert p.claim(MAP_PRINT) && p.claim(PRINTER);
         p.configure(null);
         for (var source : List.of(ELYTRA_TAKEOFF, ELYTRA_AVOIDANCE)) {
             p.beginTick();

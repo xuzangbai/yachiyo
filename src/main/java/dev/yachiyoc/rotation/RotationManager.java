@@ -153,6 +153,14 @@ public final class RotationManager {
         ticks.put(source, tick);
     }
 
+    // Baritone supplies its own course at input time. Reserve its rank without queuing
+    // a second rotation packet or replacing a higher-ranked, movement-corrected aim.
+    public static void registerMapPath(Predicate<MinecraftClient> driving) {
+        register(RotationSource.MAP_PATH, client -> {
+            if (driving.test(client)) priority.claim(RotationSource.MAP_PATH);
+        });
+    }
+
     public static void registerFlight(Predicate<MinecraftClient> active, Consumer<MinecraftClient> tick) {
         flightActive = active;
         register(RotationSource.AUTO_ELYTRA, tick);

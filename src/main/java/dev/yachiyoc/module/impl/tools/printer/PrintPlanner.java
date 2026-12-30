@@ -2,7 +2,7 @@ package dev.yachiyoc.module.impl.tools.printer;
 
 import dev.yachiyoc.item.AirPlacement;
 import dev.yachiyoc.mixin.BlockItemAccessor;
-import dev.yachiyoc.module.impl.tools.SchematicView;
+import dev.yachiyoc.module.impl.tools.PrintProjection;
 import dev.yachiyoc.rotation.RotationManager;
 import net.minecraft.block.*;
 import net.minecraft.block.enums.BedPart;
@@ -103,7 +103,7 @@ final class PrintPlanner {
     }
 
     // Check both halves before placing a multi-cell block or joining a double chest.
-    static boolean complete(SchematicView view, World world, BlockPos pos, BlockState projected, BlockState wanted) {
+    static boolean complete(PrintProjection view, World world, BlockPos pos, BlockState projected, BlockState wanted) {
         BlockPos other;
         BlockState partner;
         if (wanted.contains(Properties.BED_PART)) {
@@ -120,7 +120,7 @@ final class PrintPlanner {
         } else return true;
         if (!view.includes(other) || !world.isInBuildLimit(other) || !world.getWorldBorder().contains(other)
                 || !world.getChunkManager().isChunkLoaded(other.getX() >> 4, other.getZ() >> 4)) return false;
-        var second = view.world().getBlockState(other);
+        var second = view.state(other);
         if (!second.isOf(projected.getBlock())) return false;
         if (wanted.getBlock() != projected.getBlock())
             second = SimilarBlockUtils.copyProperties(second, wanted.getBlock());

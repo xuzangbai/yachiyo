@@ -19,6 +19,7 @@ import dev.yachiyoc.module.impl.render.RenderFeatures;
 import dev.yachiyoc.module.impl.tools.AutoFenceGate;
 import dev.yachiyoc.module.impl.tools.AutoFill;
 import dev.yachiyoc.module.impl.tools.elytra.AutoElytra;
+import dev.yachiyoc.module.impl.tools.mapart.MapArt;
 import dev.yachiyoc.module.impl.tools.printer.SchematicPrinter;
 import dev.yachiyoc.module.impl.tools.structure.StructureFinder;
 import dev.yachiyoc.module.impl.tools.FakeAdmin;
@@ -58,6 +59,7 @@ public final class ModuleRegistry {
         register(new AutoFenceGate());
         register(new AutoFill());
         register(new SchematicPrinter());
+        register(new MapArt());
         register(new AutoElytra());
         register(new StructureFinder());
         register(new FakeAdmin());

@@ -6,6 +6,7 @@ import dev.yachiyoc.hud.element.DropDisplayHud;
 import dev.yachiyoc.hud.element.ItemDisplayHud;
 import dev.yachiyoc.hud.element.LogoHud;
 import dev.yachiyoc.hud.element.PlacementRateHud;
+import dev.yachiyoc.module.impl.tools.mapart.MapArtHud;
 import dev.yachiyoc.module.setting.Setting;
 import dev.yachiyoc.ui.render.Render2D;
 import net.minecraft.client.gui.DrawContext;
@@ -30,6 +31,7 @@ public final class HudManager {
         register(new HudType("item_display", "hud.yachiyoc.item_display.description", ItemDisplayHud::new));
         register(new HudType("drop_display", "hud.yachiyoc.drop_display.description", DropDisplayHud::new));
         register(new HudType("placement_rate", "hud.yachiyoc.placement_rate.description", PlacementRateHud::new));
+        register(new HudType("map_art", "hud.yachiyoc.map_art.description", MapArtHud::new));
     }
 
     private static void register(HudType type) {
@@ -84,6 +86,7 @@ public final class HudManager {
     }
 
     public static void render(DrawContext context) {
+        MapArtHud.temporary(context);
         for (HudElement element : ELEMENTS) {
             element.layout();
             element.render(context);

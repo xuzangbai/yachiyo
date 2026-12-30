@@ -20,6 +20,7 @@
     "BlockItemAccessor",
     "BlockPlacementMixin",
     "PrinterInputMixin",
+    "MapWalkInputMixin",
     "InputAccessor",
     "ItemSwitchInputMixin",
     "RotationInputMixin",

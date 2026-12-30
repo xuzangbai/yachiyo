@@ -12,6 +12,8 @@ public enum RotationSource {
     PACKET_MINE("packet_mine_plus"),
     AUTO_FENCE_GATE("auto_fence_gate"),
     AUTO_FILL("auto_fill"),
+    MAP_PRINT("map_art", "print"),
+    MAP_PATH("map_art", "path"),
     PRINTER("schematic_printer"),
     ELYTRA_CONTROL("elytra_control");
 
@@ -35,6 +37,7 @@ public enum RotationSource {
         var ordered = new ArrayList<RotationSource>();
         if (ids != null) {
             for (String id : ids) {
+                if (MAP_PRINT.moduleId.equals(id)) id = MAP_PRINT.id;
                 for (var item : DEFAULTS) if (item.id.equals(id) && !ordered.contains(item)) ordered.add(item);
             }
         }
@@ -42,7 +45,10 @@ public enum RotationSource {
         for (var item : DEFAULTS) {
             if (ordered.contains(item)) continue;
             int at = ordered.size();
-            if (item.isAction()) {
+            if (item == MAP_PATH) {
+                // Keep the old map rank even when it was moved below the ordinary printer.
+                at = ordered.indexOf(MAP_PRINT) + 1;
+            } else if (item.isAction()) {
                 for (int i = item.ordinal() + 1; i < DEFAULTS.size(); i++) {
                     int anchor = ordered.indexOf(DEFAULTS.get(i));
                     if (anchor >= 0) { at = anchor; break; }

@@ -1,6 +1,7 @@
 package dev.yachiyoc.module.impl.tools;
 
 import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.block.BlockState;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Direction;
 import net.minecraft.world.World;
@@ -8,7 +9,7 @@ import net.minecraft.world.World;
 import java.lang.reflect.Method;
 
 /** A single scan's Litematica world and layer bounds. No mod classes are linked at startup. */
-public final class SchematicView {
+public final class SchematicView implements PrintProjection {
     private static Method schematicWorld;
     private static PrinterAccess printer;
 
@@ -51,6 +52,9 @@ public final class SchematicView {
 
     public World world() { return world; }
 
+    @Override public BlockState state(BlockPos pos) { return world.getBlockState(pos); }
+
+    @Override
     public boolean includes(BlockPos pos) {
         int value = pos.getComponentAlongAxis(axis);
         return value >= min && value <= max;

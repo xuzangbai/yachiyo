@@ -245,6 +245,7 @@ tasks.named('test', Test) {
     exclude 'dev/yachiyoc/module/impl/tools/AutoSwitchTest.class'
     exclude 'dev/yachiyoc/module/impl/tools/AutoFillTest.class'
     exclude 'dev/yachiyoc/module/impl/tools/printer/*.class'
+    exclude 'dev/yachiyoc/module/impl/tools/mapart/MapArtChecks.class' // Called by schematicPrinterTest
     // These standalone mains have dedicated JavaExec tasks instead of framework test runners.
     exclude 'dev/yachiyoc/easteregg/HimTest.class'
     exclude 'dev/yachiyoc/render/esp/SonarGeometryTest.class'

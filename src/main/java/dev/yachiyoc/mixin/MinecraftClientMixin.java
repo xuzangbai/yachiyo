@@ -9,6 +9,7 @@ import dev.yachiyoc.module.impl.combat.PacketMine;
 import dev.yachiyoc.module.impl.player.AirPlace;
 import dev.yachiyoc.module.impl.render.HandView;
 import dev.yachiyoc.module.impl.tools.elytra.AutoElytra;
+import dev.yachiyoc.module.impl.tools.mapart.MapArt;
 import dev.yachiyoc.platform.MinecraftClientAccessor;
 import dev.yachiyoc.rotation.ManualBlockUse;
 import dev.yachiyoc.ui.home.HomeScreens;
@@ -109,9 +110,12 @@ public abstract class MinecraftClientMixin implements MinecraftClientAccessor {
     }
 
     @Inject(method = "handleBlockBreaking", at = @At("HEAD"), cancellable = true)
-    private void yachiyoc$preserveShipMining(boolean breaking, CallbackInfo ci) {
-        // The expedition already advanced mining this tick. Vanilla's unpressed
-        // attack key would abort it before the next tick on multi-hit hull blocks.
+    private void yachiyoc$preserveModuleMining(boolean breaking, CallbackInfo ci) {
+        // Vanilla releases an unpressed attack key even when a module just advanced a multi-hit block.
+        if (!breaking && MapArt.repairing()) {
+            ci.cancel();
+            return;
+        }
         var modules = YachiyoC.modules();
         if (modules != null && modules.byId("auto_elytra") instanceof AutoElytra ship && ship.minedThisTick()) ci.cancel();
     }

@@ -65,6 +65,7 @@ final class RotationPriorityGraph {
                 case "packet_mine_plus" -> Theme.ROTATION_BLUE;
                 case "auto_fence_gate" -> Theme.ROTATION_AMBER;
                 case "auto_fill" -> Theme.ROTATION_MINT;
+                case "map_art" -> Theme.ROTATION_BLUE;
                 case "schematic_printer" -> Theme.ROTATION_ORCHID;
                 default -> Theme.ACCENT;
             };
