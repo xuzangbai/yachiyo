@@ -6,6 +6,7 @@ import dev.yachiyoc.rotation.ClientSilentRotation;
 import dev.yachiyoc.render.Render;
 import dev.yachiyoc.render.ShapeMode;
 import dev.yachiyoc.ui.render.Render2D;
+import dev.yachiyoc.ui.render.Text2D;
 import net.minecraft.block.DyedCarpetBlock;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.DrawContext;
@@ -42,6 +43,17 @@ final class MapView {
         Render2D.roundedRect(ctx, x, y, width, 4, 2, Theme.HOME_BUTTON_BORDER);
         if (p != null && p.done > 0)
             Render2D.roundedRect(ctx, x, y, Math.max(2, width * p.done / p.sheet.total()), 4, 2, MINT);
+    }
+
+    static void times(DrawContext ctx, MapArt job, int x, int y, int width) {
+        var times = job.times();
+        long now = System.currentTimeMillis();
+        String sheet = times == null ? "--:--" : times.sheet(job.number() - 1, now);
+        String total = times == null ? "--:--" : times.total(now);
+        Text2D.draw(ctx, MapArt.text("sheet_time"), x, y, DIM, false);
+        Text2D.drawRight(ctx, Text.literal(sheet), x + width, y, INK, false);
+        Text2D.draw(ctx, MapArt.text("total_time"), x, y + 13, DIM, false);
+        Text2D.drawRight(ctx, Text.literal(total), x + width, y + 13, MINT, false);
     }
 
     static void outline(DrawContext ctx, int x, int y, int width, int color) {

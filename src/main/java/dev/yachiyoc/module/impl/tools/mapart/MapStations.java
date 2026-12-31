@@ -35,14 +35,22 @@ final class MapStations {
         return block instanceof ChestBlock || block instanceof BarrelBlock || block instanceof ShulkerBoxBlock;
     }
 
+    private static boolean carpet(Item item) {
+        return item instanceof BlockItem b && b.getBlock() instanceof DyedCarpetBlock;
+    }
+
+    void beginPass() {
+        long now = System.currentTimeMillis();
+        dry.values().removeIf(retry -> retry <= now);
+    }
+
     void scan(ClientWorld world, BlockPos player, int tick) {
         if (tick % 5 == 0) {
-            dry.values().removeIf(time -> time < System.currentTimeMillis());
             Set<BlockPos> visible = new HashSet<>();
             for (var frame : world.getEntitiesByClass(ItemFrameEntity.class, area, f -> !f.getHeldItemStack().isEmpty())) {
                 Item item = frame.getHeldItemStack().getItem();
                 if (item != Items.REDSTONE && item != Items.REDSTONE_BLOCK && item != Items.WATER_BUCKET
-                        && !(item instanceof BlockItem b && b.getBlock() instanceof DyedCarpetBlock)) continue;
+                        && !carpet(item)) continue;
                 var pos = frame.getAttachedBlockPos().offset(frame.getFacing().getOpposite());
                 var block = world.getBlockState(pos).getBlock();
                 if (storage(block)) {
@@ -61,6 +69,7 @@ final class MapStations {
                 return absent.merge(p, 1, Integer::sum) >= 5;
             });
             absent.keySet().retainAll(labels.keySet());
+            dry.keySet().retainAll(labels.keySet());
             // Entity tracking can be much shorter than chunk view distance.
             survey.removeIf(p -> p.isWithinDistance(player, 6));
         }
@@ -99,18 +108,35 @@ final class MapStations {
         }
     }
 
-    void empty(BlockPos pos) { dry.put(pos, System.currentTimeMillis() + 15000); }
+    void empty(BlockPos pos) { dry.put(pos, System.currentTimeMillis() + (carpet(labels.get(pos)) ? 60000 : 15000)); }
 
     BlockPos find(Item item, BlockPos from) {
-        return labels.entrySet().stream().filter(e -> e.getValue() == item && !dry.containsKey(e.getKey()))
-                .map(Map.Entry::getKey).min(Comparator.comparingDouble(from::getSquaredDistance)).orElse(null);
+        BlockPos fresh = null, tried = null;
+        for (var entry : labels.entrySet()) {
+            if (entry.getValue() != item) continue;
+            var pos = entry.getKey();
+            if (dry.containsKey(pos)) {
+                if (tried == null || from.getSquaredDistance(pos) < from.getSquaredDistance(tried)) tried = pos;
+            } else if (fresh == null || from.getSquaredDistance(pos) < from.getSquaredDistance(fresh)) fresh = pos;
+        }
+        // Walking to another group can take longer than the empty-chest cooldown.
+        // Try all unvisited sources first, then recheck only the closest empty one.
+        if (fresh != null || tried == null || dry.get(tried) > System.currentTimeMillis()) return fresh;
+        if (carpet(item) && survey.stream().anyMatch(p -> unexplored(p, item))) return null;
+        return tried;
     }
 
     BlockPos table(BlockPos from) { return nearest(tables, from); }
     BlockPos anvil(BlockPos from) { return nearest(anvils, from); }
-    BlockPos unexplored(BlockPos from, Vec3d entry) {
+    private boolean unexplored(BlockPos point, Item item) {
+        for (var pos : dry.keySet())
+            if (labels.get(pos) == item && pos.isWithinDistance(point, 42)) return false;
+        return true;
+    }
+
+    BlockPos unexplored(BlockPos from, Vec3d entry, Item item) {
         // If no marker has arrived yet, load the side on the way to the unfinished part of the lane.
-        return survey.stream().min(Comparator.comparingDouble(p ->
+        return survey.stream().filter(p -> unexplored(p, item)).min(Comparator.comparingDouble(p ->
                 Math.sqrt(from.getSquaredDistance(p)) + p.toBottomCenterPos().distanceTo(entry))).orElse(null);
     }
 

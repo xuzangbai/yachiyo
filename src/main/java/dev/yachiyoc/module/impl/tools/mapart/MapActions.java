@@ -21,7 +21,6 @@ import net.minecraft.util.hit.BlockHitResult;
 import net.minecraft.util.hit.HitResult;
 import net.minecraft.util.math.*;
 
-import java.util.Map;
 import java.util.function.Predicate;
 
 /** Own only screens opened by this job. The player's own containers and cursor are never inputs. */
@@ -260,24 +259,6 @@ final class MapActions {
 
     boolean supplying() { return supply != null; }
 
-    // A buffer for one colour must not consume the slots needed for the other colours.
-    int stockTarget(Map<Item, Integer> demand, Item item, int extra) {
-        var inv = mc.player.getInventory();
-        int slots = 0;
-        for (int i = 0; i < 36; i++) {
-            var stack = inv.getStack(i);
-            if (stack.isEmpty() || stack.isOf(item)) slots++;
-        }
-        for (var entry : demand.entrySet()) {
-            Item other = entry.getKey();
-            if (other == item) continue;
-            int size = other.getMaxCount();
-            slots -= Math.max(0, Math.ceilDiv(entry.getValue(), size) - Math.ceilDiv(count(other), size));
-        }
-        int minimum = demand.get(item);
-        return Math.max(minimum, Math.min(minimum + extra, slots * item.getMaxCount()));
-    }
-
     void request(Item item, int needed, BlockPos pos) {
         request(item, needed, pos, null);
     }
@@ -319,7 +300,19 @@ final class MapActions {
         for (var slot : h.slots) {
             if (slot.inventory == mc.player.getInventory() || !slot.getStack().isOf(supply)) continue;
             int free = find(ItemStack::isEmpty);
-            if (free < 0 && find(s -> s.isOf(supply) && s.getCount() < s.getMaxCount()) < 0) {
+            if (free < 0 && find(s -> ItemStack.areItemsAndComponentsEqual(s, slot.getStack())
+                    && s.getCount() < s.getMaxCount()) < 0) {
+                if (carpet) {
+                    // Revalidate after opening a stocked chest. Never discard for the optional buffer.
+                    int old = job.discardSlot(supply);
+                    int index = inventorySlot(h, old);
+                    if (index >= 0 && h.getSlot(index).canTakeItems(mc.player)) {
+                        click(h, index, 1, SlotActionType.THROW);
+                        return;
+                    }
+                    endRestock();
+                    return;
+                }
                 endRestock();
                 job.full();
                 delay = 40;

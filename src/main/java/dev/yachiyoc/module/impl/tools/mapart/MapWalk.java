@@ -105,9 +105,9 @@ final class MapWalk {
         double dz = waypoint.z - pos.z - velocity.z * 1.8;
         if (following && Math.abs(dz) < 1) {
             // Short lookahead holds the centre line even with eight-way camera-relative input.
-            dx = Math.clamp(dx, -.65, .65);
             double remaining = Math.hypot(dx, dz);
-            if (remaining < .6 && (p.age & 1) != 0) return false;
+            dx = Math.clamp(dx, -.65, .65);
+            if (remaining < .65 && (p.age & 1) != 0) return false;
             if (remaining < .32 && (p.age & 3) != 0) return false;
         }
         if (dx * dx + dz * dz < .012) return false;

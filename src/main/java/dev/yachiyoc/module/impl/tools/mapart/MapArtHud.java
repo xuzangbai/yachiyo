@@ -13,6 +13,7 @@ import net.minecraft.text.Text;
 import static dev.yachiyoc.module.impl.tools.mapart.MapView.*;
 
 public final class MapArtHud extends HudElement {
+    private static final int HEIGHT = 202;
     private static final MapArtHud TEMPORARY = new MapArtHud();
     private final DoubleSetting scale = add(new DoubleSetting("hud.map_art", "scale", 1, .5, 3, .1));
     private final BoolSetting grid = add(new BoolSetting("hud.map_art", "grid", true));
@@ -32,7 +33,7 @@ public final class MapArtHud extends HudElement {
 
     @Override public void layout() {
         width = 144 * scale.get().floatValue();
-        height = 176 * scale.get().floatValue();
+        height = HEIGHT * scale.get().floatValue();
     }
 
     @Override public void render(DrawContext ctx) {
@@ -40,7 +41,7 @@ public final class MapArtHud extends HudElement {
         if (job == null || MinecraftClient.getInstance().currentScreen instanceof MapArtScreen) return;
         var p = job.progress();
         Render2D.pushScaledOrigin(ctx, x, y, scale.get().floatValue());
-        Render2D.roundedBox(ctx, 0, 0, 144, 176, 8, EDGE, PANEL);
+        Render2D.roundedBox(ctx, 0, 0, 144, HEIGHT, 8, EDGE, PANEL);
         Text heading = p == null ? name() : Text.literal(p.sheet.name());
         Text2D.draw(ctx, Text2D.trim(heading, 86), 8, 7, INK, false);
         Text2D.drawRight(ctx, percent(p), 136, 7, MINT, false);
@@ -49,6 +50,7 @@ public final class MapArtHud extends HudElement {
         bar(ctx, p, 8, 154, 128);
         Text2D.draw(ctx, Text2D.trim(job.message(), 94), 8, 162, p != null && p.wrong > 0 ? GOLD : DIM, false);
         if (p != null) Text2D.drawRight(ctx, Text.literal(job.number() + "/" + job.size()), 136, 162, INK, false);
+        times(ctx, job, 8, 175, 128);
         Render2D.popScale(ctx);
     }
 }

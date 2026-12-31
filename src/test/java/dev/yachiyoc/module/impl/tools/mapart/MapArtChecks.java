@@ -1,9 +1,13 @@
 package dev.yachiyoc.module.impl.tools.mapart;
 
 import net.minecraft.block.Blocks;
+import net.minecraft.component.DataComponentTypes;
+import net.minecraft.item.ItemStack;
+import net.minecraft.item.Items;
 import net.minecraft.nbt.NbtCompound;
 import net.minecraft.nbt.NbtIo;
 import net.minecraft.nbt.NbtList;
+import net.minecraft.text.Text;
 import net.minecraft.util.math.BlockPos;
 
 import java.io.IOException;
@@ -54,7 +58,9 @@ public final class MapArtChecks {
                 throw new AssertionError("Truncated state array");
             } catch (IOException expected) {}
             passes(queue.getFirst(), anchor);
+            stock(queue.getFirst(), anchor);
             supplies(anchor);
+            timing();
             team(temp, queue, anchor);
             Files.delete(a);
             Files.delete(b);
@@ -137,6 +143,11 @@ public final class MapArtChecks {
             boolean east = lane % 2 == 0;
             var route = new MapRoute(progress, lane, 4.5, 1.70, anchor.getX() + (east ? 0 : SIDE), true);
             assert route.east == east;
+            var behind = anchor.add(east ? 62 : 65, 0, progress.row(lane));
+            var ahead = anchor.add(east ? 65 : 62, 0, progress.row(lane));
+            double player = anchor.getX() + 64;
+            assert route.priority(behind, player, true) < route.priority(ahead, player, false);
+            assert route.priority(behind, player, true) > route.priority(behind.add(east ? 1 : -1, 0, 0), player, false);
             int size = progress.first(lane + 1) - progress.first(lane);
             assert progress.targets(lane) == size;
             assert route.demand(true).values().stream().mapToInt(Integer::intValue).sum() == size;
@@ -176,17 +187,74 @@ public final class MapArtChecks {
         assert narrow.demand(true).values().stream().mapToInt(Integer::intValue).sum() == 1;
         narrow.update(false);
         assert narrow.first < 0 && narrow.blocked >= 0;
-        assert MapRoute.needsStock(false, 5, 40) && !MapRoute.needsStock(true, 5, 40);
-        assert MapRoute.needsStock(true, 0, 40) && !MapRoute.needsStock(false, 40, 40);
         assert MapWalk.directions(0, 1, 0) == 1 && MapWalk.directions(1, 0, 0) == 4;
         assert MapWalk.directions(0, 1, 90) == 4 && MapWalk.directions(1, 0, 90) == 2;
+    }
+
+    private static void stock(MapSheet sheet, BlockPos anchor) {
+        var p = new MapProgress(sheet, anchor, 9);
+        var route = new MapRoute(p, 0, 4.5, 1.7, anchor.getX() + SIDE, true);
+        assert route.demand(true).values().stream().allMatch(n -> n == 0) && route.exploring();
+        p.update(0, MapProgress.MISSING);
+        assert route.demand(true).get(Items.WHITE_CARPET) == 1 && !route.exploring();
+        assert route.demand(true).get(Items.BLUE_CARPET) == 0;
+        for (int i = 0; i < p.first(1); i++) p.update(i, MapProgress.MISSING);
+        var demand = route.demand(true);
+        var first = route.firstItem();
+        var second = first == Items.BLUE_CARPET ? Items.WHITE_CARPET : Items.BLUE_CARPET;
+        var items = new ItemStack[36];
+        Arrays.fill(items, new ItemStack(Items.STONE, 64));
+        items[1] = new ItemStack(Items.PINK_CARPET);
+        items[1].set(DataComponentTypes.CUSTOM_NAME, Text.literal("keep"));
+        items[6] = new ItemStack(Items.RED_CARPET, 13);
+        items[32] = new ItemStack(Items.ORANGE_CARPET, 3);
+        var full = new MapStock(demand, i -> items[i], false);
+        route.visitMaterials(full::reserve);
+        assert full.discardSlot() == -1 && full.limited() && full.target(first, 32) == 0;
+        var partial = new MapStock(demand, i -> items[i], true);
+        route.visitMaterials(partial::reserve);
+        assert partial.discardSlot() == 32 && partial.limited();
+        assert partial.target(first, 256) == 64 && partial.target(second, 0) == 64;
+        items[32] = new ItemStack(second, 64);
+        items[6] = ItemStack.EMPTY;
+        var available = new MapStock(demand, i -> items[i], true);
+        route.visitMaterials(available::reserve);
+        assert available.discardSlot() == -1 && available.target(first, 32) == 64;
+        assert available.target(second, 32) == 0;
+        assert route.selectAvailable(available::has) && route.firstItem() == second;
+        assert route.demand(true).equals(demand) && demand.size() == 2;
+        items[6] = new ItemStack(first, 62);
+        var small = new MapStock(Map.of(first, 63, second, 64), i -> items[i], true);
+        for (int i = 0; i < 63; i++) small.reserve(first);
+        assert !small.limited() && small.target(first, 32) == 64 && small.discardSlot() == -1;
+        var one = new MapStock(Map.of(first, 65, second, 64), i -> items[i], true);
+        for (int i = 0; i < 65; i++) one.reserve(first);
+        assert one.limited() && one.target(first, 32) == 64;
+        Arrays.fill(items, ItemStack.EMPTY);
+        var all = new MapStock(demand, i -> items[i], true);
+        route.visitMaterials(all::reserve);
+        assert !all.limited() && all.target(first, 32) == demand.get(first) + 32;
+        Arrays.fill(items, new ItemStack(Items.STONE));
+        items[2] = new ItemStack(first, 64);
+        items[3] = new ItemStack(first, 32);
+        items[9] = new ItemStack(Items.RED_CARPET);
+        items[23] = new ItemStack(second, 64);
+        var move = MapStock.prepare(demand, i -> items[i]);
+        assert move.source() == 23 && move.hotbar() == 3;
+        items[3] = items[23];
+        assert MapStock.prepare(demand, i -> items[i]) == null;
+        items[3] = new ItemStack(Items.PINK_CARPET);
+        items[3].set(DataComponentTypes.CUSTOM_NAME, Text.literal("keep"));
+        assert MapStock.prepare(demand, i -> items[i]) == null;
+        items[8] = ItemStack.EMPTY;
+        assert MapStock.prepare(demand, i -> items[i]).hotbar() == 8;
     }
 
     private static void supplies(BlockPos anchor) {
         var stations = new MapStations(anchor);
         var center = anchor.add(64, 0, 64);
-        assert stations.unexplored(center, anchor.toBottomCenterPos()).getX() < center.getX();
         var white = Blocks.WHITE_CARPET.asItem();
+        assert stations.unexplored(center, anchor.toBottomCenterPos(), white).getX() < center.getX();
         var west = anchor.add(-1, 1, 81);
         var east = anchor.add(128, 1, 81);
         for (var pos : List.of(west, east, west.north(65), east.north(65))) stations.labels.put(pos, white);
@@ -194,12 +262,43 @@ public final class MapArtChecks {
         assert stations.find(white, anchor.add(123, 0, 20)).equals(east.north(65));
         stations.empty(west);
         assert stations.find(white, west).equals(west.north(65));
+        stations.empty(west.north(65));
+        assert stations.find(white, west).equals(east);
+        assert stations.unexplored(west, west.toCenterPos(), white).getX() > center.getX();
+        stations.empty(east);
+        stations.empty(east.north(65));
+        assert stations.find(white, west) == null;
+        assert stations.unexplored(west, west.toCenterPos(), white) == null;
         var boxes = List.of(east, east.south(2), east.south(4), east.south(6));
         var eye = anchor.toBottomCenterPos().add(64, 1.7, 64);
         var point = stations.access(east, boxes, eye);
         assert point != null && point.x < anchor.getX() + SIDE;
         for (var box : boxes) assert point.add(0, 1.7, 0).distanceTo(box.toCenterPos()) < 4.25;
         assert stations.access(east, List.of(east, west), eye) == null;
+    }
+
+    private static void timing() {
+        long start = 1_000_000;
+        var times = new MapTimes(start);
+        assert times.sheet(0, start - 1).equals("00:00");
+        assert times.total(start + 3_599_999).equals("59:59");
+        times.finish(0, start + 3_600_000, false);
+        assert times.sheet(0, start + 3_620_000).equals("01:00:00");
+        assert times.total(start + 3_620_000).equals("01:00:20");
+        times.next(start + 3_620_000);
+        assert times.sheet(1, start + 3_620_000).equals("00:00");
+        times.finish(1, start + 3_685_000, true);
+        times.finish(1, start + 4_000_000, true);
+        assert times.sheet(0, start + 5_000_000).equals("01:00:00");
+        assert times.sheet(1, start + 5_000_000).equals("01:05");
+        assert times.sheet(2, start + 5_000_000).equals("--:--");
+        assert times.total(start + 5_000_000).equals("01:01:25");
+
+        var paused = new MapTimes(start);
+        paused.finish(0, start + 5000, false);
+        paused.finish(0, start + 9000, true);
+        assert paused.sheet(0, start + 10000).equals("00:05");
+        assert paused.total(start + 10000).equals("00:09");
     }
 
     private static void team(Path root, List<MapSheet> queue, BlockPos anchor) throws IOException {
@@ -241,10 +340,26 @@ public final class MapArtChecks {
         assert !c.sync(0, p, anchor, false, true, now + 1500).leader();
         assert c.sync(0, p, anchor, false, true, now + 2600).leader();
         assert !a.sync(0, p, anchor, false, true, now + 2700).leader();
-        c.finish(now + 3200);
-        assert c.sync(0, p, anchor, false, true, now + 3000).nextAt() == now + 3200;
-        assert a.sync(0, p, anchor, false, true, now + 3300).index() == 1;
-        assert c.sync(0, p, anchor, false, true, now + 3500).index() == 1;
+        c.finish(now + 2800, now + 3200);
+        var wait = c.sync(0, p, anchor, false, true, now + 3000);
+        assert wait.nextAt() == now + 3200;
+        assert wait.times().sheet(0, now + 3000).equals("00:08");
+        assert wait.times().total(now + 3000).equals("00:09");
+        var next = a.sync(0, p, anchor, false, true, now + 3300);
+        assert next.index() == 1;
+        assert next.times().sheet(0, now + 3300).equals("00:08");
+        assert next.times().sheet(1, now + 3300).equals("00:00");
+        assert next.times().total(now + 3300).equals("00:09");
+        var peer = c.sync(0, p, anchor, false, true, now + 3500);
+        assert peer.index() == 1 && peer.times().sheet(1, now + 4300).equals("00:01");
+        assert !c.sync(1, p, anchor, false, true, now + 3600).leader();
+        assert c.sync(1, p, anchor, false, true, now + 4700).leader();
+        c.finish(now + 4900, now + 4900);
+        var done = c.sync(1, p, anchor, false, true, now + 5100);
+        assert done.index() == queue.size();
+        var other = a.sync(1, p, anchor, false, true, now + 5500);
+        assert other.times().sheet(1, now + 9000).equals("00:01");
+        assert other.times().total(now + 9000).equals("00:10");
         c.leave();
         a.leave();
         try (var dirs = Files.list(root)) {

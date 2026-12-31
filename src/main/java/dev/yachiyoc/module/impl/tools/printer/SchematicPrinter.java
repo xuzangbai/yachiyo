@@ -222,6 +222,15 @@ public final class SchematicPrinter extends Module {
         if (instance != null && instance.map == job) instance.tick(mc);
     }
 
+    public static boolean prepareMapStack(MinecraftClient mc, int source, int slot) {
+        var printer = instance;
+        if (printer == null || printer.map == null || busy() || printer.inventory.restoring()
+                || printer.refillMode() != RefillMode.SELECT_FREE || printer.switchOnPlace()
+                || mc.currentScreen != null || mc.player.currentScreenHandler != mc.player.playerScreenHandler
+                || PrintInventory.refillWindow(mc.player) != RefillWindow.READY) return false;
+        return printer.inventory.refill(mc, source, slot, RefillMode.SILENT_CACHE);
+    }
+
     private RotationSource placementSource() {
         return map == null ? RotationSource.PRINTER : RotationSource.MAP_PRINT;
     }
@@ -514,6 +523,10 @@ public final class SchematicPrinter extends Module {
             var target = new Target(at.toImmutable(), projected, step, before, slot, eye.squaredDistanceTo(at.toCenterPos()));
             if (!collectBatch && !planner.canProbe(target)) continue;
             if (!batch.isEmpty()) {
+                // Let outstanding clicks settle before the next backpack swap. Continuously
+                // placing a different colour here could starve a trailing pixel indefinitely.
+                if (map != null && slot >= PlayerInventory.HOTBAR_SIZE && refillMode().automatic()
+                        && map.needsStackNow(at, eye.x)) return null;
                 if (slot != player.getInventory().getSelectedSlot()
                         && !(preAimHotbar && PlayerInventory.isValidHotbarIndex(slot))) continue;
                 if (!batch.independentPlacement(target, world)) continue;
@@ -529,17 +542,19 @@ public final class SchematicPrinter extends Module {
         Comparator<Target> byDistance = Comparator.comparingDouble(Target::distance);
         if (!misses.isEmpty())
             byDistance = Comparator.comparing((Target t) -> misses.containsKey(t.pos())).thenComparing(byDistance);
-        // A different hotbar stack can be aimed now, but needs the previous ack before switching.
-        if (preAimHotbar)
-            byDistance = Comparator.comparing(this::waitingForStack).thenComparing(byDistance);
         if (map != null) {
-            // Don't exhaust a whole colour while edge pixels are slipping out of reach.
+            boolean pauseForSlot = window == RefillWindow.PAUSE;
             byDistance = Comparator.comparingDouble((Target t) -> misses.containsKey(t.pos())
-                    ? Double.POSITIVE_INFINITY : map.placementOrder(t.pos())).thenComparing(byDistance);
+                    ? Double.POSITIVE_INFINITY : map.placementOrder(t.pos(), eye.x,
+                    preAimHotbar && waitingForStack(t) || pauseForSlot && t.slot() >= PlayerInventory.HOTBAR_SIZE
+                            && !map.needsStackNow(t.pos(), eye.x)))
+                    .thenComparing(byDistance);
+        } else if (preAimHotbar) {
+            byDistance = Comparator.comparing(this::waitingForStack).thenComparing(byDistance);
         }
         var priority = order.get() == Order.NEAREST ? byDistance :
                 Comparator.comparingInt((Target t) -> t.pos().getY()).thenComparing(byDistance);
-        if (window == RefillWindow.PAUSE)
+        if (map == null && window == RefillWindow.PAUSE)
             priority = Comparator.comparing((Target t) -> t.slot() >= PlayerInventory.HOTBAR_SIZE).thenComparing(priority);
         options.sort(priority);
         // Only count costly face probes. A whole floating layer can precede the first

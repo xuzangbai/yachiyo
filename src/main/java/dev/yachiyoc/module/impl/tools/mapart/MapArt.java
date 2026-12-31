@@ -23,6 +23,7 @@ import net.minecraft.client.input.KeyboardInput;
 import net.minecraft.client.option.KeyBinding;
 import net.minecraft.client.world.ClientWorld;
 import net.minecraft.entity.EntityPose;
+import net.minecraft.entity.player.PlayerInventory;
 import net.minecraft.item.Item;
 import net.minecraft.text.Text;
 import net.minecraft.util.WorldSavePath;
@@ -68,6 +69,7 @@ public final class MapArt extends Module implements PrintProjection {
     }, () -> text(printFirst() ? "print_first" : "path_first")));
     private final BoolSetting repair = add(new BoolSetting(ID, "repair", true));
     private final BoolSetting refill = add(new BoolSetting(ID, "refill", true));
+    private final BoolSetting drop = add(new BoolSetting(ID, "drop", true));
     private final DoubleSetting extra = add(new DoubleSetting(ID, "extra", 32, 0, 256, 16));
     private final EnumSetting<Output> output = add(new EnumSetting<>(ID, "output", Output.class, Output.AUTO));
     private final BoolSetting rename = add(new BoolSetting(ID, "rename", false));
@@ -78,6 +80,7 @@ public final class MapArt extends Module implements PrintProjection {
     private MapProgress progress;
     private MapTeam team;
     private MapTeam.Assignment assignment;
+    private MapTimes times;
     private MapActions actions;
     private MapFinisher finisher;
     private BlockPos anchor;
@@ -92,11 +95,12 @@ public final class MapArt extends Module implements PrintProjection {
         instance = this;
         group("map_view", show, display, pin, overlay);
         group("map_queue", folder, files, open, offset, next, clear, pause);
-        group("map_build", cooperate, walk, width, routeOnly, interval, priority, repair, refill, extra);
+        group("map_build", cooperate, walk, width, routeOnly, interval, priority, repair, refill, drop, extra);
         group("map_output", output, rename);
         folder.visibleWhen(() -> false);
         files.visibleWhen(() -> false);
         extra.visibleWhen(refill::get);
+        drop.visibleWhen(refill::get);
         clear.visibleWhen(next::get);
         pause.visibleWhen(next::get);
         rename.visibleWhen(() -> output.get() != Output.PRINT);
@@ -133,6 +137,7 @@ public final class MapArt extends Module implements PrintProjection {
     }
     MapProgress progress() { return progress; }
     MapTeam.Assignment assignment() { return assignment; }
+    MapTimes times() { return times; }
     Text message() { return message; }
     int number() { return index + 1; }
     int size() { return queue.size(); }
@@ -172,6 +177,7 @@ public final class MapArt extends Module implements PrintProjection {
         if (!enabled()) {
             reading = null;
             progress = null;
+            times = null;
             queue = List.of();
             index = 0;
             status("idle");
@@ -199,11 +205,13 @@ public final class MapArt extends Module implements PrintProjection {
         SchematicPrinter.mapJob(this);
         reading = null;
         progress = null;
+        times = null;
         queue = List.of();
         status("loading");
     }
 
     @Override public void onDisable() {
+        if (times != null) times.finish(index, System.currentTimeMillis(), true);
         printing = false;
         reading = null;
         if (actions != null) actions.reset();
@@ -224,6 +232,7 @@ public final class MapArt extends Module implements PrintProjection {
         setEnabled(false);
         world = null;
         stations = null;
+        times = null;
         reading = null;
         progress = null;
         queue = List.of();
@@ -259,7 +268,10 @@ public final class MapArt extends Module implements PrintProjection {
     }
 
     private void start(MinecraftClient mc) {
-        queue = reading.join();
+        var loaded = reading.join();
+        // Keep the last run available while browsing its sheets, never attach it to different files.
+        if (times != null && !sameSheets(loaded)) times = null;
+        queue = loaded;
         reading = null;
         if (!world.isInBuildLimit(anchor) || !world.getWorldBorder().contains(anchor)
                 || !world.getWorldBorder().contains(anchor.add(127, 0, 127))) {
@@ -280,6 +292,17 @@ public final class MapArt extends Module implements PrintProjection {
         actions = new MapActions(mc, this, anchor, stations);
         SchematicPrinter.mapJob(this);
         Chat.info(text("start", progress.sheet.name(), anchor.toShortString(), size()));
+    }
+
+    private boolean sameSheets(List<MapSheet> loaded) {
+        // With auto advance off the run contains only the first file, but preview lists all files.
+        if (queue.size() != loaded.size() && (next.get() || queue.size() != 1)) return false;
+        for (int i = 0; i < queue.size(); i++) {
+            var a = queue.get(i);
+            var b = loaded.get(i);
+            if (!a.name().equals(b.name()) || !a.fingerprint().equals(b.fingerprint())) return false;
+        }
+        return true;
     }
 
     void select(int number) {
@@ -341,10 +364,11 @@ public final class MapArt extends Module implements PrintProjection {
                     player.isAlive() && !player.isSpectator() && ticks >= yieldUntil, now);
             if (update != null) {
                 syncAt = ticks + 8;
+                times = update.times();
                 if (update.index() >= size()) {
                     setEnabled(false);
                     status("complete", size());
-                    Chat.info(message);
+                    Chat.info(text("summary", size(), times.total(now)));
                     return;
                 }
                 if (update.index() != index) { select(update.index()); return; }
@@ -376,10 +400,10 @@ public final class MapArt extends Module implements PrintProjection {
             if (finisher.tick()) {
                 long after = index + 1 < size() ? 50L * pause.get().intValue() : 0;
                 if (finisher.triggered() && index + 1 < size()) after = Math.max(2000, after);
-                team.finish(now + after);
+                team.finish(now, now + after);
                 submitted = true;
                 syncAt = ticks + 1;
-                Chat.info(text("finished", progress.sheet.name()));
+                Chat.info(text("finished", progress.sheet.name(), times.sheet(index, now)));
             }
             return;
         }
@@ -419,6 +443,7 @@ public final class MapArt extends Module implements PrintProjection {
         var here = player.getEntityPos();
         double reach = SchematicPrinter.mapReach(player);
         if (route == null || route.reach != reach) {
+            stations.beginPass();
             route = new MapRoute(progress, lane, reach, eyeHeight(mc), here.x, repair.get());
             Debug.log(ID, "Lane %d rows=%d..%d reach=%.2f", lane, progress.row(lane), progress.row(lane + 1) - 1, reach);
         }
@@ -429,6 +454,12 @@ public final class MapArt extends Module implements PrintProjection {
                 actions.target = pos(anchor, route.blocked);
                 status("blocked", actions.target.toShortString());
             }
+            return;
+        }
+        if (route.exploring()) {
+            route.stocked = false;
+            status("scan");
+            actions.approach(pos(anchor, route.first), 1);
             return;
         }
         if (!stock(player.getBlockPos())) {
@@ -476,16 +507,26 @@ public final class MapArt extends Module implements PrintProjection {
     }
 
     private boolean stock(BlockPos player) {
+        if (route.stocked && actions.count(route.firstItem()) > 0) return true;
         var need = route.demand(repair.get());
+        var stock = new MapStock(need, actions.mc.player.getInventory()::getStack, refill.get() && drop.get());
+        if (route.stocked && !stock.space() && refill.get()) return useAvailable(stock);
+        if (SchematicPrinter.busy()) {
+            actions.stop();
+            return false;
+        }
+        route.visitMaterials(stock::reserve);
+        route.limited |= stock.limited();
         var sources = new ArrayList<BlockPos>();
         Item missing = null, fetch = null;
         BlockPos box = null;
-        for (var entry : need.entrySet()) {
-            Item item = entry.getKey();
-            int have = actions.count(item);
-            if (!MapRoute.needsStock(route.stocked, have, entry.getValue())) continue;
-            if (have == 0 || refill.get()) missing = item;
-            if (!refill.get()) continue;
+        for (var item : need.keySet()) {
+            if (!refill.get()) {
+                if (need.get(item) > 0 && !stock.has(item)) missing = item;
+                continue;
+            }
+            if (stock.target(item, 0) == 0) continue;
+            missing = item;
             var station = stations.find(item, player);
             if (station == null) continue;
             sources.add(station);
@@ -494,19 +535,15 @@ public final class MapArt extends Module implements PrintProjection {
                 box = station;
             }
         }
-        if (missing != null && SchematicPrinter.busy()) {
-            actions.stop();
-            return false;
-        }
         if (box != null && ticks >= stockAt) {
             var access = actions.inRange(box) ? null : stations.access(box, sources, actions.mc.player.getEyePos());
             Debug.log(ID, "Restock lane=%d item=%s from=%s box=%s access=%s", route.lane, fetch, player, box, access);
-            actions.request(fetch, actions.stockTarget(need, fetch, extra.get().intValue()), box, access);
+            actions.request(fetch, stock.target(fetch, extra.get().intValue()), box, access);
             return false;
         }
         if (missing != null) {
             if (refill.get() && ticks >= stockAt && walk.get()) {
-                BlockPos look = stations.unexplored(player, route.target);
+                BlockPos look = stations.unexplored(player, route.target, missing);
                 if (look != null) {
                     status("search", missing.getName());
                     actions.approach(look, 4);
@@ -519,12 +556,35 @@ public final class MapArt extends Module implements PrintProjection {
             else status("missing", missing.getName());
             return false;
         }
-        if (!route.stocked) {
+        if (!route.stocked && route.preparations < PlayerInventory.HOTBAR_SIZE && refill.get()) {
+            var move = MapStock.prepare(need, actions.mc.player.getInventory()::getStack);
+            if (move != null && SchematicPrinter.prepareMapStack(actions.mc, move.source(), move.hotbar())) {
+                route.preparations++;
+                actions.stop();
+                status("prepare");
+                return false;
+            }
+        }
+        if (!route.stocked && !route.limited) {
             route.orient(actions.mc.player.getX(), repair.get());
             route.update(repair.get());
         }
         route.stocked = true;
-        return true;
+        return useAvailable(stock);
+    }
+
+    private boolean useAvailable(MapStock stock) {
+        if (stock.has(route.firstItem()) || route.selectAvailable(stock::has)) return true;
+        actions.stop();
+        status("full");
+        return false;
+    }
+
+    int discardSlot(Item item) {
+        if (route == null || !refill.get() || !drop.get() || tile() != route.lane) return -1;
+        var need = route.demand(repair.get());
+        if (actions.count(item) >= need.getOrDefault(item, 0)) return -1;
+        return new MapStock(need, actions.mc.player.getInventory()::getStack, true).discardSlot();
     }
 
     boolean owns(BlockPos pos) {
@@ -546,8 +606,14 @@ public final class MapArt extends Module implements PrintProjection {
         return reserved == 0 || actions.count(item) > reserved;
     }
 
-    public double placementOrder(BlockPos pos) {
-        return progress.lane(index(anchor, pos)) == tile() ? route.priority(pos) : Double.POSITIVE_INFINITY;
+    public double placementOrder(BlockPos pos, double playerX, boolean waiting) {
+        return progress.lane(index(anchor, pos)) == tile()
+                ? route.priority(pos, playerX, waiting) : Double.POSITIVE_INFINITY;
+    }
+
+    public boolean needsStackNow(BlockPos pos, double playerX) {
+        return route != null && route.target != null && index(anchor, pos) == route.first
+                && Math.abs(route.target.x - playerX) < 1;
     }
 
     @Override public BlockState state(BlockPos pos) {

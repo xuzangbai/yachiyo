@@ -23,8 +23,7 @@ final class MapTeam {
     private final Path directory;
     private Board solo = new Board();
     private long renewed;
-    private boolean finished;
-    private long advanceAt;
+    private long finishedAt, advanceAt;
 
     private static final class Board {
         String queue;
@@ -33,6 +32,7 @@ final class MapTeam {
         String pixels;
         String leader;
         long stableSince, nextAt;
+        MapTimes times;
     }
 
     private static final class Worker {
@@ -41,7 +41,8 @@ final class MapTeam {
         boolean busy, wet, north;
     }
 
-    record Assignment(int index, int tile, BitSet others, int players, boolean leader, long nextAt) {}
+    record Assignment(int index, int tile, BitSet others, int players, boolean leader, long nextAt,
+                      MapTimes times) {}
 
     MapTeam(Path root, String platform, List<MapSheet> sheets) {
         directory = root == null ? null : root.resolve(key(platform + "/lanes"));
@@ -55,8 +56,8 @@ final class MapTeam {
 
     boolean valid(long now) { return renewed != 0 && now >= renewed && now - renewed < LEASE - 1000; }
 
-    void finish(long nextAt) {
-        finished = true;
+    void finish(long now, long nextAt) {
+        finishedAt = now;
         advanceAt = nextAt;
     }
 
@@ -76,14 +77,17 @@ final class MapTeam {
 
     private Assignment assign(Board board, int index, MapProgress progress, BlockPos player,
                               boolean busy, boolean available, long now) throws IOException {
+        boolean returning = board.workers.containsKey(member);
         board.workers.values().removeIf(w -> now - w.last >= LEASE || now < w.last);
         if (board.workers.isEmpty()) {
+            if (!returning) board.times = null;
             board.queue = queue;
             board.index = index;
             board.leader = board.pixels = null;
             board.nextAt = board.stableSince = 0;
         }
         if (!queue.equals(board.queue)) throw new Conflict();
+        if (board.times == null) board.times = new MapTimes(now);
         if (board.lanes != progress.lanes() && board.index == index) {
             if (board.workers.keySet().stream().anyMatch(id -> !id.equals(member))) throw new Conflict();
             board.lanes = progress.lanes();
@@ -94,14 +98,17 @@ final class MapTeam {
         me.busy = busy;
         me.wet = progress.wet();
         renewed = now;
-        if (finished && member.equals(board.leader) && index == board.index && board.nextAt == 0)
+        if (finishedAt != 0 && member.equals(board.leader) && index == board.index && board.nextAt == 0) {
+            board.times.finish(index, finishedAt, index + 1 == count);
             board.nextAt = advanceAt;
-        finished = false;
+        }
+        finishedAt = 0;
         // Each client can see a different set of chunks. Never start the next sheet into flowing water.
         if (board.nextAt != 0 && board.index + 1 < count && board.workers.values().stream().anyMatch(w -> w.wet))
             board.nextAt = Math.max(board.nextAt, now + 1200);
         if (board.nextAt != 0 && now >= board.nextAt && board.index < count) {
             board.index++;
+            if (board.index < count) board.times.next(now);
             board.pixels = board.leader = null;
             board.nextAt = board.stableSince = 0;
             for (Worker worker : board.workers.values()) worker.tile = -1;
@@ -127,7 +134,8 @@ final class MapTeam {
                 else if (available && now - board.stableSince >= 1000) board.leader = member;
             }
         }
-        return new Assignment(board.index, me.tile, taken, board.workers.size(), member.equals(board.leader), board.nextAt);
+        return new Assignment(board.index, me.tile, taken, board.workers.size(), member.equals(board.leader),
+                board.nextAt, board.times);
     }
 
     private Board read() throws IOException {

@@ -49,19 +49,21 @@ final class MapArtScreen extends Screen {
             Text2D.drawRight(ctx, Text.literal(job.number() + " / " + job.size()), 448, 14, DIM, false);
         }
         MapView.draw(ctx, job, 16, 34, 256, !design, design);
-        Render2D.roundedRect(ctx, 284, 34, 164, 74, 7, PANEL);
-        Text2D.draw(ctx, text("progress"), 294, 44, DIM, false);
-        Text2D.drawRight(ctx, percent(p), 438, 44, MINT, false);
-        bar(ctx, p, 294, 61, 144);
-        if (p != null) Text2D.draw(ctx, Text.literal(p.done + " / " + p.sheet.total()), 294, 73, INK, false);
+        Render2D.roundedRect(ctx, 284, 34, 164, 92, 7, PANEL);
+        Text2D.draw(ctx, text("progress"), 294, 43, DIM, false);
+        Text2D.drawRight(ctx, percent(p), 438, 43, MINT, false);
+        bar(ctx, p, 294, 57, 144);
+        if (p != null) Text2D.draw(ctx, Text.literal(p.done + " / " + p.sheet.total()), 294, 67, INK, false);
         var team = job.assignment();
         Text2D.draw(ctx, Text2D.trim(text("peers", team == null ? 0 : team.players(), job.stations()), 144),
-                294, 89, DIM, false);
+                294, 80, DIM, false);
+        times(ctx, job, 294, 93, 144);
         for (int i = 0; i < 5; i++) {
             int color = SWATCH[i];
-            Render2D.roundedRect(ctx, 288, 121 + 14 * i, 6, 6, 2, color);
-            Text2D.draw(ctx, text("state_" + i), 301, 120 + 14 * i, INK, false);
-            if (p != null) Text2D.drawRight(ctx, Text.literal(Integer.toString(p.count(i))), 444, 120 + 14 * i, color, false);
+            int row = 135 + 12 * i;
+            Render2D.roundedRect(ctx, 288, row + 1, 6, 6, 2, color);
+            Text2D.draw(ctx, text("state_" + i), 301, row, INK, false);
+            if (p != null) Text2D.drawRight(ctx, Text.literal(Integer.toString(p.count(i))), 444, row, color, false);
         }
         boolean hover = p != null && x >= 16 && x < 272 && y >= 34 && y < 290;
         if (hover) {
