@@ -18,6 +18,7 @@ import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Direction;
 
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 
 /** Only the elected client makes a map. Existing filled maps are never candidates for a workstation. */
@@ -164,9 +165,12 @@ final class MapFinisher {
     }
 
     private boolean need(Item item) {
-        if (actions.count(item) > 0) return true;
+        if (actions.count(item) > 0) {
+            job.supplied(item);
+            return true;
+        }
         BlockPos box = actions.stations.find(Items.REDSTONE, mc.player.getBlockPos());
-        if (box == null) job.status("missing", item.getName());
+        if (box == null) job.reportShortage(List.of(item));
         else actions.request(item, 1, box);
         return false;
     }

@@ -62,9 +62,11 @@ public final class ClientSilentRotation {
             course.observe(input, keys);
             return active == null ? RotationManager.returnInput(input, keys) : keys;
         }
-        RotationManager.beforeInput(active.player, keys, active.viewYaw);
+        // Map travel generates forward relative to its waypoint, independently of the camera.
+        float inputYaw = RotationManager.steeringMapPath(active.player) ? active.player.getYaw() : active.viewYaw;
+        RotationManager.beforeInput(active.player, keys, inputYaw);
         if (current != active) return keys;
-        return corrected(input, keys, active.player.getYaw() - active.viewYaw);
+        return corrected(input, keys, active.player.getYaw() - inputYaw);
     }
 
     static void sampleMovement(ClientPlayerEntity player, PlayerInput raw, float viewYaw) {

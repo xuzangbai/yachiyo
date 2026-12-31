@@ -1,5 +1,6 @@
 package dev.yachiyoc.module.impl.tools.mapart;
 
+import dev.yachiyoc.module.setting.BoolSetting;
 import net.minecraft.block.Blocks;
 import net.minecraft.component.DataComponentTypes;
 import net.minecraft.item.ItemStack;
@@ -57,9 +58,12 @@ public final class MapArtChecks {
                 decode("broken", sample);
                 throw new AssertionError("Truncated state array");
             } catch (IOException expected) {}
+            walking();
             passes(queue.getFirst(), anchor);
             stock(queue.getFirst(), anchor);
+            surplusStock();
             supplies(anchor);
+            shortages();
             timing();
             team(temp, queue, anchor);
             Files.delete(a);
@@ -112,6 +116,27 @@ public final class MapArtChecks {
         Files.delete(old);
         Files.delete(old.getParent());
         Files.delete(base);
+    }
+
+    private static void walking() {
+        var job = new MapArt();
+        var options = new HashMap<String, BoolSetting>();
+        for (var setting : job.settings()) if (setting instanceof BoolSetting flag) options.put(flag.id(), flag);
+        var walk = options.get("walk");
+        var turn = options.get("walk_turn");
+        var sprint = options.get("sprint");
+        assert walk.get() && turn.isVisible() && !turn.get() && !sprint.isVisible() && !sprint.get();
+        turn.set(true);
+        assert sprint.isVisible() && !sprint.get();
+        sprint.set(true);
+        walk.set(false);
+        assert !turn.isVisible() && !sprint.isVisible();
+        walk.set(true);
+        turn.set(false);
+        assert !sprint.isVisible();
+        for (int x = -3; x <= 3; x++) for (int z = -3; z <= 3; z++) {
+            if (x != 0 || z != 0) assert MapWalk.directions(x, z, MapWalk.heading(x, z)) == 1;
+        }
     }
 
     private static void passes(MapSheet sheet, BlockPos anchor) {
@@ -198,6 +223,18 @@ public final class MapArtChecks {
         p.update(0, MapProgress.MISSING);
         assert route.demand(true).get(Items.WHITE_CARPET) == 1 && !route.exploring();
         assert route.demand(true).get(Items.BLUE_CARPET) == 0;
+        // One confirmed white and 64 unseen whites need both stacks, but no trip to the blue chest.
+        for (int i = 193; i < p.first(1); i++) p.update(i, MapProgress.RIGHT);
+        var unseen = new ItemStack[36];
+        Arrays.fill(unseen, ItemStack.EMPTY);
+        unseen[0] = new ItemStack(Items.WHITE_CARPET, 64);
+        unseen[1] = new ItemStack(Items.WHITE_CARPET, 64);
+        var keep = new MapStock(route.toKeep(true), i -> unseen[i], true);
+        route.visitMaterials(keep::reserve);
+        assert keep.discardSlot() == -1 && keep.target(Items.BLUE_CARPET, 0) == 0;
+        assert route.demand(true).get(Items.WHITE_CARPET) == 1;
+        p.update(3, MapProgress.RIGHT);
+        assert new MapStock(route.toKeep(true), i -> unseen[i], true).discardSlot() >= 0;
         for (int i = 0; i < p.first(1); i++) p.update(i, MapProgress.MISSING);
         var demand = route.demand(true);
         var first = route.firstItem();
@@ -226,6 +263,7 @@ public final class MapArtChecks {
         items[6] = new ItemStack(first, 62);
         var small = new MapStock(Map.of(first, 63, second, 64), i -> items[i], true);
         for (int i = 0; i < 63; i++) small.reserve(first);
+        assert small.has(first) && small.has(first, 62) && !small.has(first, 63);
         assert !small.limited() && small.target(first, 32) == 64 && small.discardSlot() == -1;
         var one = new MapStock(Map.of(first, 65, second, 64), i -> items[i], true);
         for (int i = 0; i < 65; i++) one.reserve(first);
@@ -248,6 +286,51 @@ public final class MapArtChecks {
         assert MapStock.prepare(demand, i -> items[i]) == null;
         items[8] = ItemStack.EMPTY;
         assert MapStock.prepare(demand, i -> items[i]).hotbar() == 8;
+    }
+
+    private static void surplusStock() {
+        var red = Items.RED_CARPET;
+        var blue = Items.BLUE_CARPET;
+        var white = Items.WHITE_CARPET;
+        var black = Items.BLACK_CARPET;
+        var need = Map.of(red, 1, blue, 10, white, 128, black, 64);
+        var items = new ItemStack[36];
+        Arrays.fill(items, new ItemStack(Items.STONE));
+        for (int i = 0; i < 3; i++) items[i] = new ItemStack(red, 64);
+        items[3] = new ItemStack(blue, 64);
+        items[4] = new ItemStack(blue, 64);
+        var disabled = new MapStock(need, i -> items[i], false);
+        assert !disabled.space() && disabled.discardSlot() == -1;
+
+        // Replan after each whole-stack throw, just as we do at the chest.
+        for (var next : List.of(white, white, black)) {
+            var stock = new MapStock(need, i -> items[i], true);
+            for (int i = 0; i < 128; i++) stock.reserve(white);
+            for (int i = 0; i < 64; i++) stock.reserve(black);
+            stock.reserve(red);
+            for (int i = 0; i < 10; i++) stock.reserve(blue);
+            assert !stock.limited() : "Three surplus stacks should cover both missing colours";
+            assert stock.target(white, 32) == (next == white ? 128 : 0);
+            assert stock.target(black, 32) == 64;
+            int slot = stock.discardSlot();
+            assert slot >= 0 && (items[slot].isOf(red) || items[slot].isOf(blue));
+            items[slot] = new ItemStack(next, 64);
+        }
+        var filled = new MapStock(need, i -> items[i], true);
+        assert !filled.space() && filled.discardSlot() == -1 && filled.has(red) && filled.has(blue);
+
+        // Either small stack fits the surplus on its own, but discarding both would leave only 64.
+        items[0] = new ItemStack(red, 5);
+        items[1] = new ItemStack(red, 3);
+        items[2] = new ItemStack(red, 64);
+        items[3] = new ItemStack(red, 64);
+        items[3].set(DataComponentTypes.CUSTOM_NAME, Text.literal("keep"));
+        items[4] = new ItemStack(Items.STONE);
+        var partial = new MapStock(Map.of(red, 65, white, 128), i -> items[i], true);
+        for (int i = 0; i < 128; i++) partial.reserve(white);
+        assert partial.discardSlot() == 1 && partial.limited() && partial.target(white, 32) == 64;
+        items[1] = new ItemStack(white, 64);
+        assert new MapStock(Map.of(red, 65, white, 128), i -> items[i], true).discardSlot() == -1;
     }
 
     private static void supplies(BlockPos anchor) {
@@ -275,6 +358,20 @@ public final class MapArtChecks {
         assert point != null && point.x < anchor.getX() + SIDE;
         for (var box : boxes) assert point.add(0, 1.7, 0).distanceTo(box.toCenterPos()) < 4.25;
         assert stations.access(east, List.of(east, west), eye) == null;
+    }
+
+    private static void shortages() {
+        var job = new MapArt();
+        var carpets = List.of(Items.WHITE_CARPET, Items.BLUE_CARPET);
+        assert job.recordShortages(carpets).equals(carpets);
+        assert job.recordShortages(carpets.reversed()).isEmpty();
+        assert job.recordShortages(List.of(Items.BLUE_CARPET, Items.RED_CARPET)).equals(List.of(Items.RED_CARPET));
+        job.supplied(Items.WHITE_CARPET);
+        assert job.recordShortages(carpets).equals(List.of(Items.WHITE_CARPET));
+        assert job.recordShortages(List.of(Items.MAP)).equals(List.of(Items.MAP));
+        assert job.recordShortages(List.of(Items.MAP)).isEmpty();
+        job.supplied(Items.MAP);
+        assert job.recordShortages(List.of(Items.MAP)).equals(List.of(Items.MAP));
     }
 
     private static void timing() {

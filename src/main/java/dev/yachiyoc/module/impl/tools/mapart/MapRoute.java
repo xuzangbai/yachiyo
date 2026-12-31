@@ -6,6 +6,7 @@ import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Vec3d;
 
 import java.util.Comparator;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.function.Consumer;
@@ -23,6 +24,7 @@ final class MapRoute {
     private final double[] span;
     private int[] order;
     private final Map<Item, Integer> demand = new LinkedHashMap<>();
+    private final Map<Item, Integer> unobserved = new IdentityHashMap<>();
     private int revision = -1, remaining;
     private boolean repairing;
     boolean east, stocked, limited;
@@ -94,18 +96,21 @@ final class MapRoute {
         int next = -1, unseen = -1;
         blocked = -1;
         demand.clear();
+        unobserved.clear();
         for (int i : order) {
             if (!needed(i, repair)) {
                 if (progress.pixels[i] >= WRONG) blocked = i;
                 continue;
             }
+            var item = material(i);
             if (progress.pixels[i] == UNKNOWN) {
-                // Keep the colour, but unobserved chunks must never cause a withdrawal or a drop.
-                demand.putIfAbsent(material(i), 0);
+                // Protect stock for unseen cells without sending the player to fetch it.
+                unobserved.merge(item, 1, Integer::sum);
+                demand.putIfAbsent(item, 0);
                 if (unseen < 0) unseen = i;
                 continue;
             }
-            demand.merge(material(i), 1, Integer::sum);
+            demand.merge(item, 1, Integer::sum);
             if (next < 0) next = i;
         }
         if (remaining != progress.remaining(lane)) stalled = 0;
@@ -146,5 +151,13 @@ final class MapRoute {
     Map<Item, Integer> demand(boolean repair) {
         update(repair);
         return demand;
+    }
+
+    Map<Item, Integer> toKeep(boolean repair) {
+        update(repair);
+        if (unobserved.isEmpty()) return demand;
+        var keep = new IdentityHashMap<>(demand);
+        unobserved.forEach((item, count) -> keep.merge(item, count, Integer::sum));
+        return keep;
     }
 }

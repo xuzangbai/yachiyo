@@ -6,6 +6,8 @@ import net.minecraft.item.BlockItem;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
 
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.Map;
@@ -48,15 +50,16 @@ final class MapStock {
     }
 
     private static final class Colour {
-        int have, capacity, used;
+        int have, capacity, used, ordinary;
     }
 
     private final Map<Item, Colour> colours = new IdentityHashMap<>();
     private int free, spare;
     private int discard = -1;
 
-    MapStock(Map<Item, Integer> demand, IntFunction<ItemStack> inventory, boolean drop) {
-        for (var item : demand.keySet()) colours.put(item, new Colour());
+    MapStock(Map<Item, Integer> keep, IntFunction<ItemStack> inventory, boolean drop) {
+        for (var item : keep.keySet()) colours.put(item, new Colour());
+        var candidates = new ArrayList<Integer>();
         for (int i = 0; i < PlayerInventory.MAIN_SIZE; i++) {
             var stack = inventory.apply(i);
             if (stack.isEmpty()) {
@@ -67,15 +70,32 @@ final class MapStock {
             if (colour != null) {
                 colour.have += stack.getCount();
                 colour.capacity += stack.getComponentChanges().isEmpty() ? stack.getMaxCount() : stack.getCount();
-            } else if (drop && plain(stack)) {
-                spare++;
-                if (discard < 0 || inventory.apply(discard).getCount() > stack.getCount()) discard = i;
             }
+            if (drop && plain(stack)) {
+                candidates.add(i);
+                if (colour != null) colour.ordinary += stack.getCount();
+            }
+        }
+
+        // Plan whole stacks together. Two stacks may each be safe to drop, but not both.
+        candidates.sort(Comparator.comparingInt(i -> inventory.apply(i).getCount()));
+        for (int i : candidates) {
+            var stack = inventory.apply(i);
+            var colour = colours.get(stack.getItem());
+            if (colour != null) {
+                if (colour.ordinary - stack.getCount() < keep.get(stack.getItem())) continue;
+                colour.ordinary -= stack.getCount();
+                colour.have -= stack.getCount();
+                colour.capacity -= stack.getMaxCount();
+            }
+            spare++;
+            if (discard < 0) discard = i;
         }
     }
 
     int discardSlot() { return discard; }
-    boolean has(Item item) { return colours.get(item).have > 0; }
+    boolean has(Item item) { return has(item, 1); }
+    boolean has(Item item, int amount) { return colours.get(item).have >= amount; }
     boolean space() { return free + spare > 0; }
 
     void reserve(Item item) {

@@ -4,6 +4,7 @@ import com.llamalad7.mixinextras.injector.ModifyExpressionValue;
 import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import dev.yachiyoc.module.impl.movement.ElytraControl;
+import dev.yachiyoc.module.impl.tools.mapart.MapArt;
 import dev.yachiyoc.rotation.BaritoneMovement;
 import dev.yachiyoc.rotation.ClientSilentRotation;
 import dev.yachiyoc.rotation.RotationManager;
@@ -40,6 +41,8 @@ public abstract class ClientPlayerEntityMixin {
         var player = (ClientPlayerEntity) (Object) this;
         boolean previous = yachiyoc$previousForward == null ? vanilla : yachiyoc$previousForward;
         yachiyoc$previousForward = null;
+        // Include the short movement taps when braking or alternating between placements.
+        if (player.input instanceof KeyboardInput keys && MapArt.walkingInput(keys)) return true;
         if (ClientSilentRotation.controls(player) && player.input instanceof KeyboardInput && !player.hasVehicle()) {
             var options = MinecraftClient.getInstance().options;
             yachiyoc$previousForward = options.forwardKey.isPressed() && !options.backKey.isPressed();

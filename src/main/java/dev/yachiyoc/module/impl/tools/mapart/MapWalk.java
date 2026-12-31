@@ -1,10 +1,13 @@
 package dev.yachiyoc.module.impl.tools.mapart;
 
 import dev.yachiyoc.rotation.ClientSilentRotation;
+import dev.yachiyoc.rotation.RotationManager;
+import dev.yachiyoc.rotation.RotationMode;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.block.DyedCarpetBlock;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.input.KeyboardInput;
+import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.client.option.KeyBinding;
 import net.minecraft.client.world.ClientWorld;
 import net.minecraft.util.math.BlockPos;
@@ -13,8 +16,9 @@ import net.minecraft.util.math.Vec3d;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 
-/** Map-only direction keys. Never starts a Baritone process or writes player rotation. */
+/** Map-only movement. Baritone can supply a detour, but never owns the controls. */
 final class MapWalk {
+    private static final double LOOKAHEAD = 1.8;
     private static final boolean BARITONE = FabricLoader.getInstance().isModLoaded("baritone-meteor")
             || FabricLoader.getInstance().isModLoaded("baritone");
     private final MinecraftClient mc;
@@ -22,14 +26,16 @@ final class MapWalk {
     private CompletableFuture<List<BlockPos>> pending;
     private List<BlockPos> path = List.of();
     private int cursor, retry;
-    private boolean following;
+    private boolean following, inReach, sprint;
+    private ClientPlayerEntity sprinter;
 
     MapWalk(MinecraftClient mc) { this.mc = mc; }
     boolean driving() { return waypoint != null; }
 
     void stop() {
+        stopSprint();
         destination = waypoint = null;
-        following = false;
+        following = inReach = false;
         path = List.of();
         if (pending != null) pending.cancel(false);
         pending = null;
@@ -43,6 +49,7 @@ final class MapWalk {
 
     void approach(Vec3d target, double radius) {
         if (!target.equals(destination)) { stop(); destination = target; }
+        following = inReach = false;
         var from = mc.player.getEntityPos();
         waypoint = null;
         if (distanceSq(from, target) <= radius * radius || !(mc.player.input instanceof KeyboardInput)) return;
@@ -68,10 +75,53 @@ final class MapWalk {
         }
     }
 
-    void follow(Vec3d point) {
+    void follow(Vec3d point, boolean reachable) {
         approach(point, .18);
         following = point.equals(waypoint);
+        inReach = reachable;
+        if (inReach) stopSprint();
     }
+
+    boolean manual() {
+        var keys = mc.options;
+        return keys.forwardKey.isPressed() || keys.backKey.isPressed()
+                || keys.leftKey.isPressed() || keys.rightKey.isPressed();
+    }
+
+    private void stopSprint() {
+        sprint = false;
+        // Releasing the sprint key alone leaves vanilla sprinting as long as W stays down.
+        if (sprinter != null && sprinter == mc.player && !mc.options.sprintKey.isPressed())
+            sprinter.setSprinting(false);
+        sprinter = null;
+    }
+
+    void steer(RotationMode mode, boolean allowSprint) {
+        var p = mc.player;
+        // Screen clicks belong to the UI. MapActions stops the walk for user-owned containers.
+        if (mode == RotationMode.NONE || waypoint == null || inReach || p == null || mc.isPaused()
+                || mc.getCameraEntity() != p || !(p.input instanceof KeyboardInput) || manual()
+                || mc.interactionManager.isBreakingBlock()
+                || (mc.currentScreen == null && mc.getOverlay() == null
+                && (mc.options.attackKey.isPressed() || mc.options.useKey.isPressed()))) {
+            stopSprint();
+            return;
+        }
+        var pos = p.getEntityPos();
+        var velocity = p.getVelocity();
+        double dx = waypoint.x - pos.x - velocity.x * LOOKAHEAD;
+        double dz = waypoint.z - pos.z - velocity.z * LOOKAHEAD;
+        double gap = dx * dx + dz * dz;
+        // Leave the last steps to the existing centring and braking logic.
+        if (gap < .65 * .65 || !RotationManager.steerMapPath(p, mode, heading(dx, dz))) {
+            stopSprint();
+            return;
+        }
+        if (allowSprint && gap > 1.5 * 1.5 && !p.isSneaking() && !mc.options.sneakKey.isPressed()) sprint = true;
+        else stopSprint();
+    }
+
+    static float heading(double dx, double dz) { return (float) Math.toDegrees(Math.atan2(-dx, dz)); }
 
     // Never drive blindly through an unloaded edge, a hole, or a wall. A detour is
     // only a list of points, and is checked again on the client thread before use.
@@ -94,15 +144,19 @@ final class MapWalk {
 
     boolean pressed(KeyBinding key) {
         var p = mc.player;
-        if (waypoint == null || p == null || p.hasVehicle()) return false;
         var keys = mc.options;
+        if (RotationManager.steeringMapPath(p)) {
+            if (key == keys.sprintKey && sprint) {
+                sprinter = p;
+                return true;
+            }
+            return key == keys.forwardKey;
+        }
         if (key != keys.forwardKey && key != keys.backKey && key != keys.leftKey && key != keys.rightKey) return false;
-        if (keys.forwardKey.isPressed() || keys.backKey.isPressed() || keys.leftKey.isPressed() || keys.rightKey.isPressed())
-            return false;
         var pos = p.getEntityPos();
         var velocity = p.getVelocity();
-        double dx = waypoint.x - pos.x - velocity.x * 1.8;
-        double dz = waypoint.z - pos.z - velocity.z * 1.8;
+        double dx = waypoint.x - pos.x - velocity.x * LOOKAHEAD;
+        double dz = waypoint.z - pos.z - velocity.z * LOOKAHEAD;
         if (following && Math.abs(dz) < 1) {
             // Short lookahead holds the centre line even with eight-way camera-relative input.
             double remaining = Math.hypot(dx, dz);

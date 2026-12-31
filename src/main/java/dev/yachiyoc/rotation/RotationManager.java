@@ -153,12 +153,28 @@ public final class RotationManager {
         ticks.put(source, tick);
     }
 
-    // Baritone supplies its own course at input time. Reserve its rank without queuing
-    // a second rotation packet or replacing a higher-ranked, movement-corrected aim.
+    // The walk rank may come before the printer has chosen this tick's waypoint.
     public static void registerMapPath(Predicate<MinecraftClient> driving) {
         register(RotationSource.MAP_PATH, client -> {
             if (driving.test(client)) priority.claim(RotationSource.MAP_PATH);
         });
+    }
+
+    /** Collect a movement heading after the map printer has had a chance to aim. */
+    public static boolean steerMapPath(ClientPlayerEntity player, RotationMode mode, float yaw) {
+        var source = RotationSource.MAP_PATH;
+        if (!collecting || moved || turn != null || mode == RotationMode.NONE
+                || !priority.owns(source) && !priority.claim(source)) return false;
+        ServerMovementState.ensure(player);
+        if (mode != RotationMode.PRECISE_CLIENT_SILENT) ClientSilentRotation.resetMovement();
+        // All modes need the heading during travel. There is no click to send on a legacy turn.
+        turn = new Turn(source, player, mode, yaw, player.getPitch(), false, null, null, null);
+        turn.pathInput = true;
+        return true;
+    }
+
+    public static boolean steeringMapPath(ClientPlayerEntity player) {
+        return turn != null && turn.player == player && turn.source == RotationSource.MAP_PATH && !turn.sent;
     }
 
     public static void registerFlight(Predicate<MinecraftClient> active, Consumer<MinecraftClient> tick) {
@@ -442,7 +458,7 @@ public final class RotationManager {
         return moved || priority.conflicts(owner);
     }
 
-    public static boolean hasPendingAttack() { return turn != null; }
+    public static boolean hasPendingAttack() { return turn != null && turn.source != RotationSource.MAP_PATH; }
 
     static boolean auraOwnsTurn() { return priority.owns(RotationSource.AURA); }
 
@@ -604,6 +620,7 @@ public final class RotationManager {
         // Attached rockets can sample the actor after sendMovementPackets in the same tick.
         if (turn.airborne) return;
         if (turn.appliedAtSend || turn.onlyOnSend
+                || turn.source == RotationSource.MAP_PATH && turn.mode == RotationMode.LEGACY_SILENT
                 || turn.mode == RotationMode.DELAY_MOVEMENT || turn.mode == RotationMode.MOVEMENT_POST) {
             turn.restore();
         }

@@ -13,6 +13,7 @@ import dev.yachiyoc.platform.Chat;
 import dev.yachiyoc.platform.Debug;
 import dev.yachiyoc.render.Render3DCallbacks;
 import dev.yachiyoc.rotation.RotationManager;
+import dev.yachiyoc.rotation.RotationMode;
 import dev.yachiyoc.rotation.RotationSource;
 import dev.yachiyoc.ui.RotationPriorityScreen;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
@@ -26,12 +27,15 @@ import net.minecraft.entity.EntityPose;
 import net.minecraft.entity.player.PlayerInventory;
 import net.minecraft.item.Item;
 import net.minecraft.text.Text;
+import net.minecraft.text.Texts;
+import net.minecraft.util.Util;
 import net.minecraft.util.WorldSavePath;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Box;
 import net.minecraft.util.math.Vec3d;
 
 import java.io.IOException;
+import java.net.URI;
 import java.nio.file.Path;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
@@ -42,6 +46,7 @@ import static dev.yachiyoc.module.impl.tools.mapart.MapSheet.*;
 
 public final class MapArt extends Module implements PrintProjection {
     static final String ID = "map_art";
+    private static final URI GENERATOR_URL = URI.create("https://xuzangbai.github.io/Better-Map-Art-Generation/");
     enum Output { AUTO, LOCK, PRINT }
     private static MapArt instance;
 
@@ -54,12 +59,16 @@ public final class MapArt extends Module implements PrintProjection {
     private final StringSetting folder = add(new StringSetting(ID, "folder", MapLibrary.DEFAULT, this::normalizeFolder).localOnly());
     private final StringSetting files = add(new StringSetting(ID, "files", "").localOnly());
     private final ButtonSetting open = add(new ButtonSetting(ID, "open", this::openFolder, () -> text("browse")));
+    final ButtonSetting generator = add(new ButtonSetting(ID, "generator",
+            () -> Util.getOperatingSystem().open(GENERATOR_URL), () -> text("open_site")));
     private final DoubleSetting offset = add(new DoubleSetting(ID, "offset", 0, -8, 8, 1));
     private final BoolSetting next = add(new BoolSetting(ID, "next", true));
     private final BoolSetting clear = add(new BoolSetting(ID, "clear", true));
     private final DoubleSetting pause = add(new DoubleSetting(ID, "pause", 200, 0, 2400, 20));
     private final BoolSetting cooperate = add(new BoolSetting(ID, "cooperate", true));
     private final BoolSetting walk = add(new BoolSetting(ID, "walk", true));
+    private final BoolSetting walkTurn = add(new BoolSetting(ID, "walk_turn", false));
+    private final BoolSetting sprint = add(new BoolSetting(ID, "sprint", false));
     private final DoubleSetting width = add(new DoubleSetting(ID, "width", 0, 0, 10, 1));
     private final BoolSetting routeOnly = add(new BoolSetting(ID, "route_only", true));
     private final DoubleSetting interval = add(new DoubleSetting(ID, "interval", 0, 0, 20, 1));
@@ -87,6 +96,7 @@ public final class MapArt extends Module implements PrintProjection {
     private int index, ticks, syncAt, stockAt, yieldUntil;
     private MapRoute route;
     private MapStations stations;
+    private final Set<Item> reportedMissing = new HashSet<>();
     private boolean printing, submitted;
     private Text message = text("idle");
 
@@ -94,11 +104,13 @@ public final class MapArt extends Module implements PrintProjection {
         super(ID, ModuleCategory.TOOLS);
         instance = this;
         group("map_view", show, display, pin, overlay);
-        group("map_queue", folder, files, open, offset, next, clear, pause);
-        group("map_build", cooperate, walk, width, routeOnly, interval, priority, repair, refill, drop, extra);
+        group("map_queue", folder, files, open, generator, offset, next, clear, pause);
+        group("map_build", cooperate, walk, walkTurn, sprint, width, routeOnly, interval, priority, repair, refill, drop, extra);
         group("map_output", output, rename);
         folder.visibleWhen(() -> false);
         files.visibleWhen(() -> false);
+        walkTurn.visibleWhen(walk::get);
+        sprint.visibleWhen(() -> walk.get() && walkTurn.get());
         extra.visibleWhen(refill::get);
         drop.visibleWhen(refill::get);
         clear.visibleWhen(next::get);
@@ -109,6 +121,11 @@ public final class MapArt extends Module implements PrintProjection {
         RotationManager.register(RotationSource.MAP_PRINT, mc -> {
             tick(mc);
             SchematicPrinter.tickMap(mc, this);
+            // On the return trip the printer can scan long before a carpet comes into reach.
+            if (actions != null) {
+                boolean travel = walk.get() && walkTurn.get() && !SchematicPrinter.busy() && canAct(actions);
+                actions.walk.steer(travel ? SchematicPrinter.rotationMode() : RotationMode.NONE, sprint.get());
+            }
         });
         RotationManager.registerMapPath(mc -> enabled() && actions != null && mc.world == world
                 && walk.get() && actions.driving());
@@ -120,12 +137,16 @@ public final class MapArt extends Module implements PrintProjection {
     }
 
     static MapArt instance() { return instance; }
-    public static boolean walkKey(KeyboardInput input, KeyBinding key) {
+    public static boolean walkingInput(KeyboardInput input) {
         var job = instance;
         if (job == null || !job.enabled() || job.actions == null || !job.walking()) return false;
         var mc = job.actions.mc;
-        return mc.world == job.world && mc.player != null && mc.player.input == input
-                && job.actions.walk.pressed(key);
+        return mc.world == job.world && mc.player != null && mc.player.input == input && !mc.player.hasVehicle()
+                && job.actions.driving() && !job.actions.walk.manual();
+    }
+
+    public static boolean walkKey(KeyboardInput input, KeyBinding key) {
+        return walkingInput(input) && instance.actions.walk.pressed(key);
     }
     MapRoute route() { return route; }
     Vec3d destination() {
@@ -156,6 +177,23 @@ public final class MapArt extends Module implements PrintProjection {
     static Text text(String key, Object... args) { return Text.translatable("map.yachiyoc." + key, args); }
     void status(String key, Object... args) { message = text(key, args); }
     void full() { stockAt = ticks + 100; status("full"); }
+
+    void reportShortage(List<Item> items) {
+        status("missing", items.getLast().getName());
+        var fresh = recordShortages(items);
+        if (!fresh.isEmpty()) Chat.info(text("shortage", Texts.join(fresh, Item::getName)));
+    }
+
+    // Trying another box or yielding a lane should not repeat the same chat warning.
+    List<Item> recordShortages(List<Item> items) {
+        if (reportedMissing.containsAll(items)) return List.of();
+        var fresh = new ArrayList<>(items);
+        fresh.removeAll(reportedMissing);
+        reportedMissing.addAll(fresh);
+        return fresh;
+    }
+
+    void supplied(Item item) { reportedMissing.remove(item); }
 
     private void normalizeFolder(String value) {
         String normalized = MapLibrary.normalize(value);
@@ -307,6 +345,7 @@ public final class MapArt extends Module implements PrintProjection {
 
     void select(int number) {
         if (actions != null) actions.reset();
+        reportedMissing.clear();
         index = number;
         progress = new MapProgress(queue.get(index), anchor, laneWidth(MinecraftClient.getInstance()));
         assignment = null;
@@ -470,7 +509,8 @@ public final class MapArt extends Module implements PrintProjection {
         var at = pos(anchor, route.first);
         Vec3d point = route.target;
         double distance = MapWalk.distanceSq(here, point);
-        boolean reachable = player.getEyePos().squaredDistanceTo(at.toBottomCenterPos()) <= reach * reach;
+        double eyeDistanceSq = player.getEyePos().squaredDistanceTo(at.toBottomCenterPos());
+        boolean reachable = eyeDistanceSq <= reach * reach;
         boolean underfoot = player.getBoundingBox().intersects(new Box(at).withMaxY(at.getY() + .0625));
         if (reachable && progress.pixels[route.first] == WRONG && repair.get()) {
             if (SchematicPrinter.busy()) {
@@ -500,16 +540,22 @@ public final class MapArt extends Module implements PrintProjection {
             if (route.stalled > 120) status("stalled", at.toShortString());
         } else {
             actions.target = BlockPos.ofFloored(point);
-            actions.walk.follow(point);
+            // A corner can be placed before the cell centre is reachable. Brake one step ahead.
+            actions.walk.follow(point, eyeDistanceSq <= (reach + 1) * (reach + 1));
             if (!actions.driving()) status("manual", actions.target.toShortString());
         }
         printing = !actions.driving() || printFirst();
     }
 
+    private MapStock inventoryStock() {
+        return new MapStock(route.toKeep(repair.get()), actions.mc.player.getInventory()::getStack,
+                refill.get() && drop.get());
+    }
+
     private boolean stock(BlockPos player) {
         if (route.stocked && actions.count(route.firstItem()) > 0) return true;
         var need = route.demand(repair.get());
-        var stock = new MapStock(need, actions.mc.player.getInventory()::getStack, refill.get() && drop.get());
+        var stock = inventoryStock();
         if (route.stocked && !stock.space() && refill.get()) return useAvailable(stock);
         if (SchematicPrinter.busy()) {
             actions.stop();
@@ -518,15 +564,20 @@ public final class MapArt extends Module implements PrintProjection {
         route.visitMaterials(stock::reserve);
         route.limited |= stock.limited();
         var sources = new ArrayList<BlockPos>();
-        Item missing = null, fetch = null;
+        var missing = new ArrayList<Item>();
+        Item fetch = null;
         BlockPos box = null;
-        for (var item : need.keySet()) {
-            if (!refill.get()) {
-                if (need.get(item) > 0 && !stock.has(item)) missing = item;
+        for (var entry : need.entrySet()) {
+            if (entry.getValue() <= 0) continue;
+            Item item = entry.getKey();
+            if (stock.has(item, refill.get() ? entry.getValue() : 1)) {
+                supplied(item);
                 continue;
             }
-            if (stock.target(item, 0) == 0) continue;
-            missing = item;
+            // Lack of room is not a shortage and does not resolve a previous one.
+            if (refill.get() && stock.target(item, 0) == 0) continue;
+            missing.add(item);
+            if (!refill.get()) continue;
             var station = stations.find(item, player);
             if (station == null) continue;
             sources.add(station);
@@ -538,14 +589,17 @@ public final class MapArt extends Module implements PrintProjection {
         if (box != null && ticks >= stockAt) {
             var access = actions.inRange(box) ? null : stations.access(box, sources, actions.mc.player.getEyePos());
             Debug.log(ID, "Restock lane=%d item=%s from=%s box=%s access=%s", route.lane, fetch, player, box, access);
+            // A mid-pass refill must check the other colours after fetching the next pixel's colour.
+            route.stocked = false;
             actions.request(fetch, stock.target(fetch, extra.get().intValue()), box, access);
             return false;
         }
-        if (missing != null) {
+        if (!missing.isEmpty()) {
             if (refill.get() && ticks >= stockAt && walk.get()) {
-                BlockPos look = stations.unexplored(player, route.target, missing);
+                Item item = missing.getLast();
+                BlockPos look = stations.unexplored(player, route.target, item);
                 if (look != null) {
-                    status("search", missing.getName());
+                    status("search", item.getName());
                     actions.approach(look, 4);
                     return false;
                 }
@@ -553,7 +607,7 @@ public final class MapArt extends Module implements PrintProjection {
             actions.stop();
             if (assignment.players() > 1) yieldUntil = ticks + 80;
             if (ticks < stockAt) status("full");
-            else status("missing", missing.getName());
+            else reportShortage(missing);
             return false;
         }
         if (!route.stocked && route.preparations < PlayerInventory.HOTBAR_SIZE && refill.get()) {
@@ -584,7 +638,7 @@ public final class MapArt extends Module implements PrintProjection {
         if (route == null || !refill.get() || !drop.get() || tile() != route.lane) return -1;
         var need = route.demand(repair.get());
         if (actions.count(item) >= need.getOrDefault(item, 0)) return -1;
-        return new MapStock(need, actions.mc.player.getInventory()::getStack, true).discardSlot();
+        return inventoryStock().discardSlot();
     }
 
     boolean owns(BlockPos pos) {

@@ -219,7 +219,15 @@ final class MapLibraryScreen extends Screen {
     private void header(DrawContext ctx) {
         Render2D.roundedRect(ctx, 20, 14, 35, 35, 12, Theme.ACCENT);
         MoonArt.icon(ctx, "map_art", 37.5f, 31.5f, 21, Theme.KNOB);
-        label(ctx, title, 66, 23, 210, 15, Theme.TEXT);
+        label(ctx, title, 66, 23, 144, 15, Theme.TEXT);
+        Text generator = job.generator.label();
+        int linkX = 66 + Math.min(144, Math.round(Text2D.width(title) * 15f / Text2D.height())) + 12;
+        int linkWidth = 36 + Math.min(104, Math.round(Text2D.width(generator) * 11f / Text2D.height()));
+        boolean hot = hit(linkX, 11, linkWidth, 22, job.generator::run);
+        if (hot) detail = job.generator.description();
+        Render2D.roundedRect(ctx, linkX, 11, linkWidth, 22, 9, hot ? Theme.CARD_ACTIVE : Theme.CARD);
+        MoonArt.icon(ctx, "Globe", linkX + 14, 22, 13, Theme.ACCENT);
+        label(ctx, generator, linkX + 26, 23, 104, 11, hot ? Theme.TEXT : Theme.ACCENT);
         String path = setting();
         if (!Path.of(path).isAbsolute()) path = "schematics/" + path;
         if (hit(62, 34, 300, 17, null)) detail = Text.literal(folder.toString());
