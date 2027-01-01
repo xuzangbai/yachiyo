@@ -67,6 +67,7 @@ public final class MapArtChecks {
             stock(queue.getFirst(), anchor);
             surplusStock();
             carpetIds();
+            finishingStock();
             supplies(anchor);
             shortages();
             timing();
@@ -78,6 +79,31 @@ public final class MapArtChecks {
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
+    }
+
+    private static void finishingStock() {
+        var items = new ItemStack[41];
+        Arrays.fill(items, new ItemStack(Items.STONE));
+        items[0] = new ItemStack(Items.FILLED_MAP);
+        items[1] = new ItemStack(Items.MOSS_CARPET);
+        items[40] = new ItemStack(Items.RED_CARPET); // Offhand
+        assert MapStock.finishDiscardSlot(Items.MAP, i -> items[i], true) == -1;
+        items[3] = new ItemStack(Items.BLUE_CARPET, 6);
+        items[20] = new ItemStack(Items.WHITE_CARPET, 64);
+        items[35] = new ItemStack(Items.BLACK_CARPET, 2);
+        assert MapStock.finishDiscardSlot(Items.ANVIL, i -> items[i], true) == -1;
+        var supplies = List.of(Items.MAP, Items.GLASS_PANE, Items.EXPERIENCE_BOTTLE);
+        int[] expected = {35, 3, 20};
+        for (int n = 0; n < supplies.size(); n++) {
+            var supply = supplies.get(n);
+            assert MapStock.finishDiscardSlot(supply, i -> items[i], false) == -1;
+            int slot = MapStock.finishDiscardSlot(supply, i -> items[i], true);
+            assert slot == expected[n];
+            items[slot] = ItemStack.EMPTY;
+            assert MapStock.finishDiscardSlot(supply, i -> items[i], true) == -1;
+            items[slot] = new ItemStack(supply);
+        }
+        assert MapStock.finishDiscardSlot(Items.MAP, i -> items[i], true) == -1;
     }
 
     private static void library(Path root, Path a, Path b) throws IOException {

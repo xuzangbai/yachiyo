@@ -69,6 +69,12 @@ public final class ServerMovementState {
         pitch = player.getPitch();
     }
 
+    /** The reply already includes resolved relative angles. A teleport is not a fall. */
+    public static void onCorrection(PlayerMoveC2SPacket reply) {
+        if (reply.changesPosition()) valid = false;
+        onMovePacket(reply);
+    }
+
     /** Folds one outgoing movement packet into the mirror. */
     public static void onMovePacket(PlayerMoveC2SPacket packet) {
         if (packet == null) {

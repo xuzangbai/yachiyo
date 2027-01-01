@@ -24,6 +24,14 @@ final class MapStock {
             Items.LIGHT_GRAY_CARPET, Items.CYAN_CARPET, Items.PURPLE_CARPET, Items.BLUE_CARPET,
             Items.BROWN_CARPET, Items.GREEN_CARPET, Items.RED_CARPET, Items.BLACK_CARPET);
 
+    // The sheet is complete. There is no unfinished lane whose colours need reserving.
+    static int finishDiscardSlot(Item supply, IntFunction<ItemStack> inventory, boolean drop) {
+        if (!drop || (supply != Items.MAP && supply != Items.GLASS_PANE && supply != Items.EXPERIENCE_BOTTLE))
+            return -1;
+        var stock = new MapStock(Map.of(), inventory, true);
+        return stock.free == 0 ? stock.discardSlot() : -1;
+    }
+
     // A chest quick-move can fill all nine slots with a single colour. Keep one
     // stack per colour and put the most used missing colour in a spare slot.
     static Move prepare(Map<Item, Integer> demand, IntFunction<ItemStack> inventory) {

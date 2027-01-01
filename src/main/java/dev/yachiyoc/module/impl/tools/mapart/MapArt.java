@@ -678,6 +678,11 @@ public final class MapArt extends Module implements PrintProjection {
                 refill.get() && drop.get());
     }
 
+    int finishDiscardSlot(Item supply) {
+        return MapStock.finishDiscardSlot(supply, actions.mc.player.getInventory()::getStack,
+                finisher != null && refill.get() && drop.get());
+    }
+
     private boolean stock(BlockPos player) {
         if (route.stocked && actions.count(route.firstItem()) > 0) return true;
         var need = route.demand(repair.get());

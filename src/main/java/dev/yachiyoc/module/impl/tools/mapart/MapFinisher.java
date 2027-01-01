@@ -96,18 +96,30 @@ final class MapFinisher {
             }
             case SUPPLY -> {
                 if (!need(Items.MAP) || !need(Items.GLASS_PANE)) return false;
-                if (job.rename() && !mc.player.isCreative() && mc.player.experienceLevel < 1) {
-                    if (need(Items.EXPERIENCE_BOTTLE)) experience();
+                boolean needsLevel = job.rename() && !mc.player.isCreative() && mc.player.experienceLevel < 1;
+                if (needsLevel && !need(Items.EXPERIENCE_BOTTLE)) return false;
+                if (mc.player.currentScreenHandler != mc.player.playerScreenHandler) {
+                    actions.close();
                     return false;
                 }
-                if (actions.find(ItemStack::isEmpty) < 0) { job.full(); return false; }
+                if (needsLevel) {
+                    experience();
+                    return false;
+                }
                 step = Step.DRAW;
             }
             case DRAW -> {
                 if (!center()) return false;
-                int emptyMap = actions.find(s -> s.isOf(Items.MAP));
+                int emptyMap = actions.find(s -> s.isOf(Items.MAP) && s.getCount() == 1);
+                if (emptyMap < 0) emptyMap = actions.find(s -> s.isOf(Items.MAP));
                 if (emptyMap < 0) { step = Step.SUPPLY; return false; }
                 if (!actions.hold(emptyMap)) return false;
+                // In survival the last blank map is replaced in hand. Otherwise the result needs a slot.
+                if ((mc.player.isCreative() || mc.player.getMainHandStack().getCount() > 1)
+                        && actions.find(ItemStack::isEmpty) < 0) {
+                    actions.freeFinishSlot(mc.player.playerScreenHandler, Items.MAP);
+                    return false;
+                }
                 rememberMaps();
                 mc.interactionManager.interactItem(mc.player, Hand.MAIN_HAND);
                 step = Step.EXPLORE;
@@ -196,8 +208,10 @@ final class MapFinisher {
             return true;
         }
         BlockPos box = actions.stations.find(Items.REDSTONE, mc.player.getBlockPos());
-        if (box == null) job.reportShortage(List.of(item));
-        else actions.request(item, 1, box);
+        if (box == null) {
+            actions.close();
+            job.reportShortage(List.of(item));
+        } else actions.request(item, 1, box);
         return false;
     }
 

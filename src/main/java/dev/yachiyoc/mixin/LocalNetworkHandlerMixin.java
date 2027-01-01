@@ -2,8 +2,10 @@ package dev.yachiyoc.mixin;
 
 import com.mojang.brigadier.CommandDispatcher;
 import dev.yachiyoc.module.impl.tools.FakeAdmin;
+import dev.yachiyoc.net.ServerMovementState;
 import net.minecraft.client.network.ClientCommandSource;
 import net.minecraft.client.network.ClientPlayNetworkHandler;
+import net.minecraft.network.packet.c2s.play.PlayerMoveC2SPacket;
 import net.minecraft.network.packet.s2c.play.BlockEntityUpdateS2CPacket;
 import net.minecraft.network.packet.s2c.play.ChunkDataS2CPacket;
 import net.minecraft.network.packet.s2c.play.UnloadChunkS2CPacket;
@@ -20,7 +22,11 @@ abstract class LocalNetworkHandlerMixin {
             at = @At(value = "INVOKE", target = "Lnet/minecraft/network/ClientConnection;send(Lnet/minecraft/network/packet/Packet;)V"))
     private void yachiyoc$acknowledgeServerPosition(net.minecraft.network.ClientConnection connection,
             net.minecraft.network.packet.Packet<?> reply, com.llamalad7.mixinextras.injector.wrapoperation.Operation<Void> send) {
-        FakeAdmin.serverReply(reply, () -> send.call(connection,reply));
+        FakeAdmin.serverReply(reply, () -> {
+            send.call(connection, reply);
+            // Vanilla replies directly on the connection, bypassing ClientCommonNetworkHandler.sendPacket.
+            if (reply instanceof PlayerMoveC2SPacket move) ServerMovementState.onCorrection(move);
+        });
     }
     @Inject(method = "getCommandDispatcher", at = @At("HEAD"), cancellable = true)
     private void yachiyoc$localTree(CallbackInfoReturnable<CommandDispatcher<ClientCommandSource>> ci) {

@@ -244,6 +244,24 @@ final class MapActions {
         return h.getSlotIndex(mc.player.getInventory(), index).orElse(-1);
     }
 
+    private boolean discard(ScreenHandler h, int index) {
+        int slot = inventorySlot(h, index);
+        if (slot < 0 || !h.getCursorStack().isEmpty() || !h.getSlot(slot).canTakeItems(mc.player)) return false;
+        click(h, slot, 1, SlotActionType.THROW);
+        return true;
+    }
+
+    void freeFinishSlot(ScreenHandler h, Item item) {
+        if (discard(h, job.finishDiscardSlot(item))) return;
+        waitForSpace();
+    }
+
+    private void waitForSpace() {
+        stop();
+        job.full();
+        delay = 10;
+    }
+
     boolean hold(int index) {
         if (index < 0) return false;
         var inv = mc.player.getInventory();
@@ -275,9 +293,19 @@ final class MapActions {
         int have = count(supply);
         job.status("restock", supply.getName(), have, amount);
         boolean carpet = supply instanceof BlockItem item && item.getBlock() instanceof DyedCarpetBlock;
-        if (have >= amount || (carpet && stations.labels.get(source) != supply)
+        if (have >= amount) {
+            // Let the finisher request the next supply from the same box before closing it.
+            endRestock(supply == Items.MAP || supply == Items.GLASS_PANE);
+            return;
+        }
+        if ((carpet && stations.labels.get(source) != supply)
                 || (MapStations.loaded(mc.world, source) && !MapStations.storage(mc.world.getBlockState(source).getBlock()))) {
-            endRestock();
+            endRestock(false);
+            return;
+        }
+        if (!carpet && opening == null && have == 0 && find(ItemStack::isEmpty) < 0
+                && job.finishDiscardSlot(supply) < 0) {
+            waitForSpace();
             return;
         }
         if (carpet && opening == null && !inRange(source)) {
@@ -300,7 +328,8 @@ final class MapActions {
         int free = find(ItemStack::isEmpty);
         boolean noRoom = false;
         for (var slot : h.slots) {
-            if (slot.inventory == mc.player.getInventory() || !slot.getStack().isOf(supply)) continue;
+            if (slot.inventory == mc.player.getInventory() || !slot.getStack().isOf(supply)
+                    || !slot.canTakeItems(mc.player)) continue;
             if (free < 0 && find(s -> ItemStack.areItemsAndComponentsEqual(s, slot.getStack())
                     && s.getCount() < s.getMaxCount()) < 0) {
                 if (carpet) {
@@ -308,9 +337,8 @@ final class MapActions {
                     noRoom = true;
                     continue;
                 }
-                endRestock();
-                job.full();
-                delay = 40;
+                // Only make room once we know the box actually contains the requested supply.
+                freeFinishSlot(h, supply);
                 return;
             }
             if (amount == 1 && slot.getStack().getCount() > 1 && free >= 0 && supply != Items.EXPERIENCE_BOTTLE) {
@@ -327,20 +355,16 @@ final class MapActions {
             return;
         }
         if (noRoom) {
-            int index = inventorySlot(h, job.discardOrResume(supply, have));
-            if (index >= 0 && h.getSlot(index).canTakeItems(mc.player)) {
-                click(h, index, 1, SlotActionType.THROW);
-                return;
-            }
+            if (discard(h, job.discardOrResume(supply, have))) return;
         } else {
             stations.empty(source);
         }
-        endRestock();
+        endRestock(false);
     }
 
-    private void endRestock() {
+    private void endRestock(boolean keepOpen) {
         stop();
-        close();
+        if (!keepOpen) close();
         supply = null;
         source = null;
         access = null;

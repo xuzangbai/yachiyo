@@ -68,7 +68,7 @@
   "setting.yachiyoc.map_art.refill": "地毯补给",
   "setting.yachiyoc.map_art.refill.description": "记住展示框标记的箱子，就近取本趟缺少的颜色。背包装不下时，按铺设顺序分批取料。",
   "setting.yachiyoc.map_art.drop": "补给时丢弃多余地毯",
-  "setting.yachiyoc.map_art.drop.description": "只按物品 ID 识别原版 16 色地毯，改名或带自定义数据的地毯也可能被丢弃。保留本趟各色用量（含未探明区域），必需材料缺位置时优先丢弃数量少的多余整组。额外备货不会触发丢弃。",
+  "setting.yachiyoc.map_art.drop.description": "只按物品 ID 识别原版 16 色地毯，改名或带自定义数据的地毯也可能被丢弃。铺设时保留本趟各色用量（含未探明区域），额外备货不会触发丢弃。必需材料缺位置时优先丢弃数量最少的多余整组。收尾时取空地图、玻璃板、经验瓶或开图需要空位时也会丢弃地毯。",
   "setting.yachiyoc.map_art.extra": "额外补货量",
   "setting.yachiyoc.map_art.extra.description": "取材时在本行需求之外多备的数量。按堆取材，优先为其他颜色留出空位。",
   "setting.yachiyoc.map_art.output": "成品处理",

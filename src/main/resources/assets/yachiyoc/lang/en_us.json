@@ -68,7 +68,7 @@
   "setting.yachiyoc.map_art.refill": "Fetch carpets",
   "setting.yachiyoc.map_art.refill.description": "Remember marked chests and collect missing colours nearby. Split the supply run in walking order if space is limited.",
   "setting.yachiyoc.map_art.drop": "Drop spare carpets during resupply",
-  "setting.yachiyoc.map_art.drop.description": "Match the 16 vanilla carpet colours by item ID only. Named carpets and those with custom data can also be dropped. Keep enough for this pass, including unseen areas. Drop the smallest surplus stacks first when required supplies need space. Extra stock never triggers a drop.",
+  "setting.yachiyoc.map_art.drop.description": "Match the 16 vanilla carpet colours by item ID only. Named carpets and those with custom data can also be dropped. Keep enough for this pass, including unseen areas. Extra stock never triggers a drop. Drop the smallest surplus stack first when required supplies need space, including blank maps, glass panes and experience bottles. This also applies when creating a map needs a free slot.",
   "setting.yachiyoc.map_art.extra": "Extra carpets",
   "setting.yachiyoc.map_art.extra.description": "Extra carpets to take when restocking for a lane. Takes stacks and saves slots for other colours first.",
   "setting.yachiyoc.map_art.output": "Delivery",
