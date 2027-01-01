@@ -297,21 +297,16 @@ final class MapActions {
         }
         var h = open(source);
         if (h == null) return;
+        int free = find(ItemStack::isEmpty);
+        boolean noRoom = false;
         for (var slot : h.slots) {
             if (slot.inventory == mc.player.getInventory() || !slot.getStack().isOf(supply)) continue;
-            int free = find(ItemStack::isEmpty);
             if (free < 0 && find(s -> ItemStack.areItemsAndComponentsEqual(s, slot.getStack())
                     && s.getCount() < s.getMaxCount()) < 0) {
                 if (carpet) {
-                    // Revalidate after opening a stocked chest. Never discard for the optional buffer.
-                    int old = job.discardSlot(supply);
-                    int index = inventorySlot(h, old);
-                    if (index >= 0 && h.getSlot(index).canTakeItems(mc.player)) {
-                        click(h, index, 1, SlotActionType.THROW);
-                        return;
-                    }
-                    endRestock();
-                    return;
+                    // Same-colour carpets can have different components. Look for a stack that merges.
+                    noRoom = true;
+                    continue;
                 }
                 endRestock();
                 job.full();
@@ -331,7 +326,15 @@ final class MapActions {
             }
             return;
         }
-        stations.empty(source);
+        if (noRoom) {
+            int index = inventorySlot(h, job.discardOrResume(supply, have));
+            if (index >= 0 && h.getSlot(index).canTakeItems(mc.player)) {
+                click(h, index, 1, SlotActionType.THROW);
+                return;
+            }
+        } else {
+            stations.empty(source);
+        }
         endRestock();
     }
 

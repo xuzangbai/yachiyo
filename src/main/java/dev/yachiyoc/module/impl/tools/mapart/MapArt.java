@@ -20,6 +20,7 @@ import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.minecraft.block.BlockState;
 import net.minecraft.block.Blocks;
 import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.gui.screen.ConfirmScreen;
 import net.minecraft.client.input.KeyboardInput;
 import net.minecraft.client.option.KeyBinding;
 import net.minecraft.client.world.ClientWorld;
@@ -63,6 +64,10 @@ public final class MapArt extends Module implements PrintProjection {
             () -> Util.getOperatingSystem().open(GENERATOR_URL), () -> text("open_site")));
     private final DoubleSetting offset = add(new DoubleSetting(ID, "offset", 0, -8, 8, 1));
     private final BoolSetting next = add(new BoolSetting(ID, "next", true));
+    private final BoolSetting resume = add(new BoolSetting(ID, "resume", true));
+    private final ButtonSetting saved = add(new ButtonSetting(ID, "saved", this::show, this::savedNumber));
+    private final ButtonSetting resetProgress = add(new ButtonSetting(ID, "reset_progress", this::confirmReset,
+            () -> text("reset_progress")));
     private final BoolSetting clear = add(new BoolSetting(ID, "clear", true));
     private final DoubleSetting pause = add(new DoubleSetting(ID, "pause", 200, 0, 2400, 20));
     private final BoolSetting cooperate = add(new BoolSetting(ID, "cooperate", true));
@@ -99,12 +104,14 @@ public final class MapArt extends Module implements PrintProjection {
     private final Set<Item> reportedMissing = new HashSet<>();
     private boolean printing, submitted;
     private Text message = text("idle");
+    private long refreshAt;
+    private MapCheckpoint savedProgress;
 
     public MapArt() {
         super(ID, ModuleCategory.TOOLS);
         instance = this;
         group("map_view", show, display, pin, overlay);
-        group("map_queue", folder, files, open, generator, offset, next, clear, pause);
+        group("map_queue", folder, files, open, generator, offset, next, resume, saved, resetProgress, clear, pause);
         group("map_build", cooperate, walk, walkTurn, sprint, width, routeOnly, interval, priority, repair, refill, drop, extra);
         group("map_output", output, rename);
         folder.visibleWhen(() -> false);
@@ -118,6 +125,7 @@ public final class MapArt extends Module implements PrintProjection {
         rename.visibleWhen(() -> output.get() != Output.PRINT);
         for (var setting : settings()) if (setting.owner().equals(ID))
             setting.description(() -> Text.translatable(setting.translationKey() + ".description"));
+        saved.description(this::savedDescription);
         RotationManager.register(RotationSource.MAP_PRINT, mc -> {
             tick(mc);
             SchematicPrinter.tickMap(mc, this);
@@ -229,6 +237,74 @@ public final class MapArt extends Module implements PrintProjection {
         mc.setScreen(new MapArtScreen(mc.currentScreen, this));
     }
 
+    private Path directory(MinecraftClient mc, BlockPos corner) {
+        var server = mc.getCurrentServerEntry();
+        String scope = server != null ? server.address.toLowerCase(Locale.ROOT)
+                : mc.getServer() != null ? mc.getServer().getSavePath(WorldSavePath.ROOT).toAbsolutePath().normalize().toString()
+                : mc.getNetworkHandler().getConnection().getAddress().toString();
+        scope += "/" + mc.world.getRegistryKey().getValue() + "/" + corner.asLong();
+        if (!cooperate.get()) scope += "/solo/" + mc.player.getUuidAsString();
+        return MapTeam.directory(Path.of(System.getProperty("user.home"), ".yachiyoc", "map-art"), scope);
+    }
+
+    private MapCheckpoint savedProgress() {
+        var mc = MinecraftClient.getInstance();
+        if (mc == null || mc.player == null || mc.world == null) return null;
+        long now = Util.getMeasuringTimeMs();
+        if (now >= refreshAt) {
+            refreshAt = now + 1000;
+            try {
+                savedProgress = MapCheckpoint.read(directory(mc, origin(mc.player.getBlockPos(), offset.get().intValue())));
+            } catch (IOException e) { savedProgress = null; }
+        }
+        return savedProgress != null && savedProgress.stage != MapCheckpoint.Stage.COMPLETE ? savedProgress : null;
+    }
+
+    private Text savedNumber() {
+        if (team != null && progress != null) return Text.literal(number() + "/" + size());
+        var state = savedProgress();
+        return Text.literal(state == null ? "—" : (state.index + 1) + "/" + state.queue.size());
+    }
+
+    private Text savedDescription() {
+        if (team != null && progress != null) return text("saved_detail", savedNumber(), message, progress.sheet.name());
+        var state = savedProgress();
+        if (state == null) return Text.translatable(saved.translationKey() + ".description");
+        return text("saved_detail", savedNumber(), stageName(state.stage), state.queue.get(state.index).name());
+    }
+
+    private static Text stageName(MapCheckpoint.Stage stage) {
+        return text("stage_" + stage.name().toLowerCase(Locale.ROOT));
+    }
+
+    private void confirmReset() {
+        var mc = MinecraftClient.getInstance();
+        if (mc.world == null || mc.player == null) { Chat.error(text("reset_world")); return; }
+        if (enabled()) { Chat.error(text("reset_active")); return; }
+        var corner = origin(mc.player.getBlockPos(), offset.get().intValue());
+        var directory = directory(mc, corner);
+        var parent = mc.currentScreen;
+        mc.setScreen(new ConfirmScreen(ok -> {
+            mc.setScreen(parent);
+            if (!ok) return;
+            try {
+                if (enabled()) throw new MapTeam.Active();
+                MapTeam.reset(directory, System.currentTimeMillis());
+                refreshAt = 0;
+                reading = null;
+                times = null;
+                progress = null;
+                index = 0;
+                status("idle");
+                Chat.info(text("reset_done", corner.toShortString()));
+            } catch (MapTeam.Active e) {
+                Chat.error(text("reset_active"));
+            } catch (IOException e) {
+                Chat.error(text("error", e.getClass().getSimpleName()));
+            }
+        }, text("reset_title"), text("reset_confirm", corner.toShortString())));
+    }
+
     boolean pinned() {
         return HudManager.elements().stream().anyMatch(e -> e.id().equals(ID));
     }
@@ -249,7 +325,8 @@ public final class MapArt extends Module implements PrintProjection {
     }
 
     @Override public void onDisable() {
-        if (times != null) times.finish(index, System.currentTimeMillis(), true);
+        long now = System.currentTimeMillis();
+        if (times != null) times = times.paused(index, now);
         printing = false;
         reading = null;
         if (actions != null) actions.reset();
@@ -257,9 +334,13 @@ public final class MapArt extends Module implements PrintProjection {
         route = null;
         SchematicPrinter.mapJob(null);
         if (team != null) {
-            try { team.leave(); }
-            catch (IOException e) { Debug.log("map_art", "Leave: %s", e); }
+            try { team.leave(now); }
+            catch (IOException e) {
+                Debug.log("map_art", "Leave: %s", e);
+                Chat.error(text("save_failed"));
+            }
         }
+        refreshAt = 0;
         team = null;
         assignment = null;
         finisher = null;
@@ -274,6 +355,8 @@ public final class MapArt extends Module implements PrintProjection {
         reading = null;
         progress = null;
         queue = List.of();
+        savedProgress = null;
+        refreshAt = 0;
         status("idle");
     }
 
@@ -288,7 +371,10 @@ public final class MapArt extends Module implements PrintProjection {
 
     private void load(MinecraftClient mc) {
         var start = origin(mc.player.getBlockPos(), offset.get().intValue());
-        if (world != mc.world || !start.equals(anchor)) stations = null;
+        if (world != mc.world || !start.equals(anchor)) {
+            stations = null;
+            times = null;
+        }
         world = mc.world;
         anchor = start;
         status("loading");
@@ -305,7 +391,7 @@ public final class MapArt extends Module implements PrintProjection {
         } catch (RuntimeException e) { fail("invalid", folder.get()); }
     }
 
-    private void start(MinecraftClient mc) {
+    private void start(MinecraftClient mc) throws IOException {
         var loaded = reading.join();
         // Keep the last run available while browsing its sheets, never attach it to different files.
         if (times != null && !sameSheets(loaded)) times = null;
@@ -316,20 +402,39 @@ public final class MapArt extends Module implements PrintProjection {
             fail("bounds");
             return;
         }
-        select(0);
-        if (!enabled()) { status("preview"); return; }
-        var server = mc.getCurrentServerEntry();
-        String scope = server != null ? server.address.toLowerCase(Locale.ROOT)
-                : mc.getServer() != null ? mc.getServer().getSavePath(WorldSavePath.ROOT).toAbsolutePath().toString()
-                : mc.getNetworkHandler().getConnection().getAddress().toString();
-        scope += "/" + world.getRegistryKey().getValue() + "/" + anchor.asLong();
-        Path root = cooperate.get() ? Path.of(System.getProperty("user.home"), ".yachiyoc", "map-art") : null;
-        if (!next.get()) queue = List.of(queue.getFirst());
-        team = new MapTeam(root, scope, queue);
+        var directory = directory(mc, anchor);
+        var selected = next.get() ? queue : List.of(queue.getFirst());
+        if (!enabled()) {
+            var state = MapCheckpoint.read(directory);
+            if (state != null && state.stage != MapCheckpoint.Stage.COMPLETE
+                    && state.queue.equals(MapCheckpoint.describe(selected))) {
+                select(state.index);
+                times = state.times.paused(index, state.savedAt);
+                message = text("saved_preview", number(), selected.size(), stageName(state.stage));
+            } else {
+                select(0);
+                status(state != null && state.stage != MapCheckpoint.Stage.COMPLETE ? "changed_preview" : "preview");
+            }
+            return;
+        }
+        queue = selected;
+        team = new MapTeam(directory, queue, resume.get(), mc.player.getUuidAsString());
+    }
+
+    private void join(MinecraftClient mc) throws IOException {
+        var active = team.join(Math.ceilDiv(SIDE, laneWidth(mc)), System.currentTimeMillis());
+        if (active == null) return;
+        if (active.index() >= size()) {
+            setEnabled(false);
+            status("complete", size());
+            return;
+        }
+        times = active.times();
+        select(active.index());
         if (stations == null) stations = new MapStations(anchor);
         actions = new MapActions(mc, this, anchor, stations);
         SchematicPrinter.mapJob(this);
-        Chat.info(text("start", progress.sheet.name(), anchor.toShortString(), size()));
+        Chat.info(text("start", progress.sheet.name(), anchor.toShortString(), number(), size(), stageName(active.stage())));
     }
 
     private boolean sameSheets(List<MapSheet> loaded) {
@@ -370,12 +475,17 @@ public final class MapArt extends Module implements PrintProjection {
                 if (!reading.isDone()) return;
                 start(mc);
             }
+            if (team != null && actions == null) join(mc);
             if (actions != null) work(mc);
         } catch (CompletionException e) {
             Debug.log("map_art", "Read: %s", e.getCause());
             fail("invalid", e.getCause().getMessage());
         } catch (MapTeam.Conflict e) {
             fail("conflict");
+        } catch (MapTeam.Changed e) {
+            fail("changed");
+        } catch (MapCheckpoint.Invalid e) {
+            fail("invalid_progress");
         } catch (IOException | RuntimeException | LinkageError e) {
             Debug.log("map_art", "Stopped: %s %s", e, Arrays.toString(e.getStackTrace()));
             fail("error", e.getClass().getSimpleName());
@@ -411,6 +521,7 @@ public final class MapArt extends Module implements PrintProjection {
                     return;
                 }
                 if (update.index() != index) { select(update.index()); return; }
+                if (!update.leader()) finisher = null;
                 if (tile() != update.tile()) {
                     actions.reset();
                     route = null;
@@ -428,6 +539,11 @@ public final class MapArt extends Module implements PrintProjection {
             else status("wait", Math.max(0, (assignment.nextAt() - now + 999) / 1000));
             return;
         }
+        if (!assignment.leader() && assignment.delivery() != null) {
+            actions.stop();
+            status("delivery_owner");
+            return;
+        }
         if (!actions.ready()) return;
         if (actions.supplying()) {
             actions.restock();
@@ -435,11 +551,11 @@ public final class MapArt extends Module implements PrintProjection {
             return;
         }
         if (assignment.leader()) {
-            if (finisher == null) finisher = new MapFinisher(actions, progress.sheet.name());
+            if (finisher == null) finisher = new MapFinisher(actions, progress.sheet.name(), assignment);
             if (finisher.tick()) {
                 long after = index + 1 < size() ? 50L * pause.get().intValue() : 0;
                 if (finisher.triggered() && index + 1 < size()) after = Math.max(2000, after);
-                team.finish(now, now + after);
+                team.finish(index, now, now + after);
                 submitted = true;
                 syncAt = ticks + 1;
                 Chat.info(text("finished", progress.sheet.name(), times.sheet(index, now)));
@@ -453,6 +569,16 @@ public final class MapArt extends Module implements PrintProjection {
             return;
         }
         build(mc, c);
+    }
+
+    void delivering(MapCheckpoint.Delivery delivery) throws IOException {
+        team.delivering(index, delivery, System.currentTimeMillis());
+        syncAt = ticks + 1;
+    }
+
+    void clearing() throws IOException {
+        team.clearing(index, System.currentTimeMillis());
+        syncAt = ticks + 1;
     }
 
     boolean canAct(MapActions caller) {
@@ -634,11 +760,17 @@ public final class MapArt extends Module implements PrintProjection {
         return false;
     }
 
-    int discardSlot(Item item) {
-        if (route == null || !refill.get() || !drop.get() || tile() != route.lane) return -1;
-        var need = route.demand(repair.get());
-        if (actions.count(item) >= need.getOrDefault(item, 0)) return -1;
-        return inventoryStock().discardSlot();
+    // Called only after checking every matching stack in a stocked chest against a full inventory.
+    int discardOrResume(Item item, int have) {
+        if (route == null || !refill.get() || tile() != route.lane) return -1;
+        if (have >= route.demand(repair.get()).getOrDefault(item, 0)) return -1; // Optional buffer.
+        int slot = drop.get() ? inventoryStock().discardSlot() : -1;
+        if (slot < 0 && have > 0) {
+            // The partial stack cannot merge. Use it before trying this chest again.
+            route.limited = true;
+            route.stocked = true;
+        }
+        return slot;
     }
 
     boolean owns(BlockPos pos) {

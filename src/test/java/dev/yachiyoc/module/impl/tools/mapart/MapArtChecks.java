@@ -3,12 +3,16 @@ package dev.yachiyoc.module.impl.tools.mapart;
 import dev.yachiyoc.module.setting.BoolSetting;
 import net.minecraft.block.Blocks;
 import net.minecraft.component.DataComponentTypes;
+import net.minecraft.component.type.NbtComponent;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
 import net.minecraft.nbt.NbtCompound;
 import net.minecraft.nbt.NbtIo;
 import net.minecraft.nbt.NbtList;
+import net.minecraft.registry.Registries;
 import net.minecraft.text.Text;
+import net.minecraft.util.DyeColor;
+import net.minecraft.util.Identifier;
 import net.minecraft.util.math.BlockPos;
 
 import java.io.IOException;
@@ -62,10 +66,12 @@ public final class MapArtChecks {
             passes(queue.getFirst(), anchor);
             stock(queue.getFirst(), anchor);
             surplusStock();
+            carpetIds();
             supplies(anchor);
             shortages();
             timing();
             team(temp, queue, anchor);
+            resume(temp, queue, anchor);
             Files.delete(a);
             Files.delete(b);
             Files.delete(temp);
@@ -122,6 +128,7 @@ public final class MapArtChecks {
         var job = new MapArt();
         var options = new HashMap<String, BoolSetting>();
         for (var setting : job.settings()) if (setting instanceof BoolSetting flag) options.put(flag.id(), flag);
+        assert options.get("resume").get() && options.get("cooperate").get();
         var walk = options.get("walk");
         var turn = options.get("walk_turn");
         var sprint = options.get("sprint");
@@ -241,10 +248,10 @@ public final class MapArtChecks {
         var second = first == Items.BLUE_CARPET ? Items.WHITE_CARPET : Items.BLUE_CARPET;
         var items = new ItemStack[36];
         Arrays.fill(items, new ItemStack(Items.STONE, 64));
-        items[1] = new ItemStack(Items.PINK_CARPET);
-        items[1].set(DataComponentTypes.CUSTOM_NAME, Text.literal("keep"));
+        items[1] = new ItemStack(Items.PINK_WOOL);
         items[6] = new ItemStack(Items.RED_CARPET, 13);
         items[32] = new ItemStack(Items.ORANGE_CARPET, 3);
+        NbtComponent.set(DataComponentTypes.CUSTOM_DATA, items[32], tag -> tag.putInt("server", 1));
         var full = new MapStock(demand, i -> items[i], false);
         route.visitMaterials(full::reserve);
         assert full.discardSlot() == -1 && full.limited() && full.target(first, 32) == 0;
@@ -282,8 +289,8 @@ public final class MapArtChecks {
         items[3] = items[23];
         assert MapStock.prepare(demand, i -> items[i]) == null;
         items[3] = new ItemStack(Items.PINK_CARPET);
-        items[3].set(DataComponentTypes.CUSTOM_NAME, Text.literal("keep"));
-        assert MapStock.prepare(demand, i -> items[i]) == null;
+        items[3].set(DataComponentTypes.CUSTOM_NAME, Text.literal("spare"));
+        assert MapStock.prepare(demand, i -> items[i]).hotbar() == 3;
         items[8] = ItemStack.EMPTY;
         assert MapStock.prepare(demand, i -> items[i]).hotbar() == 8;
     }
@@ -322,15 +329,51 @@ public final class MapArtChecks {
         // Either small stack fits the surplus on its own, but discarding both would leave only 64.
         items[0] = new ItemStack(red, 5);
         items[1] = new ItemStack(red, 3);
+        items[1].set(DataComponentTypes.CUSTOM_NAME, Text.literal("spare"));
         items[2] = new ItemStack(red, 64);
-        items[3] = new ItemStack(red, 64);
-        items[3].set(DataComponentTypes.CUSTOM_NAME, Text.literal("keep"));
+        items[3] = new ItemStack(Items.STONE);
         items[4] = new ItemStack(Items.STONE);
         var partial = new MapStock(Map.of(red, 65, white, 128), i -> items[i], true);
         for (int i = 0; i < 128; i++) partial.reserve(white);
         assert partial.discardSlot() == 1 && partial.limited() && partial.target(white, 32) == 64;
         items[1] = new ItemStack(white, 64);
         assert new MapStock(Map.of(red, 65, white, 128), i -> items[i], true).discardSlot() == -1;
+    }
+
+    private static void carpetIds() {
+        var items = new ItemStack[41];
+        Arrays.fill(items, new ItemStack(Items.STONE));
+        items[0] = new ItemStack(Items.MOSS_CARPET);
+        items[1] = new ItemStack(Items.PALE_MOSS_CARPET);
+        items[2] = new ItemStack(Items.WHITE_WOOL);
+        items[2].set(DataComponentTypes.CUSTOM_NAME, Text.literal("minecraft:white_carpet"));
+        items[40] = new ItemStack(Items.RED_CARPET); // Offhand
+        assert !new MapStock(Map.of(), i -> items[i], true).space();
+
+        for (var dye : DyeColor.values()) {
+            var carpet = Registries.ITEM.get(Identifier.ofVanilla(dye.asString() + "_carpet"));
+            var missing = carpet == Items.WHITE_CARPET ? Items.BLACK_CARPET : Items.WHITE_CARPET;
+            var need = Map.of(missing, 64);
+            items[9] = new ItemStack(carpet, 3);
+            items[9].set(DataComponentTypes.CUSTOM_NAME, Text.literal("renamed"));
+            NbtComponent.set(DataComponentTypes.CUSTOM_DATA, items[9], tag -> {
+                tag.putBoolean("VV|custom_data", true);
+                tag.putString("server", "arbitrary");
+            });
+            var original = items[9].copy();
+            var stock = new MapStock(need, i -> items[i], true);
+            for (int i = 0; i < 64; i++) stock.reserve(missing);
+            assert stock.discardSlot() == 9 && stock.target(missing, 32) == 64 && !stock.limited() : dye;
+            assert !new MapStock(need, i -> items[i], false).space();
+            assert !new MapStock(Map.of(carpet, 1), i -> items[i], true).space();
+
+            // One colour can span stacks with different components. Keep the required total.
+            items[10] = new ItemStack(carpet, 64);
+            assert new MapStock(Map.of(carpet, 64), i -> items[i], true).discardSlot() == 9;
+            assert new MapStock(Map.of(carpet, 65), i -> items[i], true).discardSlot() == -1;
+            items[10] = new ItemStack(Items.STONE);
+            assert ItemStack.areEqual(original, items[9]);
+        }
     }
 
     private static void supplies(BlockPos anchor) {
@@ -400,9 +443,10 @@ public final class MapArtChecks {
 
     private static void team(Path root, List<MapSheet> queue, BlockPos anchor) throws IOException {
         var p = new MapProgress(queue.getFirst(), anchor, 8);
-        var a = new MapTeam(root, "world", queue);
-        var b = new MapTeam(root, "world", queue);
-        var c = new MapTeam(root, "world", queue);
+        var dir = MapTeam.directory(root, "world");
+        var a = new MapTeam(dir, queue, true, "a");
+        var b = new MapTeam(dir, queue, true, "b");
+        var c = new MapTeam(dir, queue, true, "c");
         long now = 100000;
         var south = anchor.south(100);
         var one = a.sync(0, p, south, false, true, now);
@@ -413,14 +457,14 @@ public final class MapArtChecks {
         assert three.others().cardinality() == 2;
         try {
             var different = new MapProgress(queue.getFirst(), anchor, 9);
-            new MapTeam(root, "world", queue).sync(0, different, south, false, true, now);
+            new MapTeam(dir, queue, true, "d").sync(0, different, south, false, true, now);
             throw new AssertionError("Different widths admitted");
         } catch (MapTeam.Conflict expected) {}
         try {
-            new MapTeam(root, "world", List.of(queue.getFirst())).sync(0, p, anchor, false, true, now);
+            new MapTeam(dir, List.of(queue.getFirst()), true, "d").sync(0, p, anchor, false, true, now);
             throw new AssertionError("Different queue admitted");
         } catch (MapTeam.Conflict expected) {}
-        b.leave();
+        b.leave(now);
         now += MapTeam.LEASE;
         assert !a.valid(now);
         assert c.sync(0, p, south, false, true, now).players() == 1;
@@ -437,7 +481,7 @@ public final class MapArtChecks {
         assert !c.sync(0, p, anchor, false, true, now + 1500).leader();
         assert c.sync(0, p, anchor, false, true, now + 2600).leader();
         assert !a.sync(0, p, anchor, false, true, now + 2700).leader();
-        c.finish(now + 2800, now + 3200);
+        c.finish(0, now + 2800, now + 3200);
         var wait = c.sync(0, p, anchor, false, true, now + 3000);
         assert wait.nextAt() == now + 3200;
         assert wait.times().sheet(0, now + 3000).equals("00:08");
@@ -451,20 +495,117 @@ public final class MapArtChecks {
         assert peer.index() == 1 && peer.times().sheet(1, now + 4300).equals("00:01");
         assert !c.sync(1, p, anchor, false, true, now + 3600).leader();
         assert c.sync(1, p, anchor, false, true, now + 4700).leader();
-        c.finish(now + 4900, now + 4900);
+        c.finish(1, now + 4900, now + 4900);
         var done = c.sync(1, p, anchor, false, true, now + 5100);
         assert done.index() == queue.size();
         var other = a.sync(1, p, anchor, false, true, now + 5500);
         assert other.times().sheet(1, now + 9000).equals("00:01");
         assert other.times().total(now + 9000).equals("00:10");
-        c.leave();
-        a.leave();
-        try (var dirs = Files.list(root)) {
-            for (var directory : dirs.filter(Files::isDirectory).toList()) {
-                Files.delete(directory.resolve("lock"));
-                Files.delete(directory);
-            }
+        c.leave(now + 5500);
+        a.leave(now + 5500);
+        Files.delete(dir.resolve("lock"));
+        Files.delete(dir);
+    }
+
+    private static void resume(Path root, List<MapSheet> queue, BlockPos anchor) throws IOException {
+        var dir = MapTeam.directory(root, "server/dimension/" + anchor.asLong());
+        var p = new MapProgress(queue.getFirst(), anchor, 8);
+        for (int i = 0; i < AREA; i++) p.update(i, MapProgress.RIGHT);
+        var a = new MapTeam(dir, queue, true, "a");
+        long now = 100_000;
+        assert a.join(p.lanes(), now).index() == 0;
+        a.sync(0, p, anchor, false, true, now);
+        assert a.sync(0, p, anchor, false, true, now + 1100).leader();
+        var delivery = new MapCheckpoint.Delivery("a", 123, anchor.asLong(), false);
+        a.delivering(0, delivery, now + 1200);
+        a.leave(now + 1300);
+        assert Files.notExists(dir.resolve("board.json"));
+        assert MapCheckpoint.read(dir).delivery.equals(delivery);
+
+        // Only the client that moved the locked map can verify its inventory.
+        now += 100_000;
+        var b = new MapTeam(dir, queue, true, "b");
+        assert b.join(p.lanes(), now).delivery().equals(delivery);
+        assert !b.sync(0, p, anchor, false, true, now).leader();
+        a = new MapTeam(dir, queue, true, "a");
+        assert a.sync(0, p, anchor, false, true, now).leader();
+        try {
+            b.finish(0, now, now);
+            throw new AssertionError("Non-leader committed handoff");
+        } catch (MapTeam.Conflict expected) {}
+        a.clearing(0, now + 100);
+        a.leave(now + 200);
+        b.leave(now + 200);
+        now += 100_000;
+        var c = new MapTeam(dir, queue, true, "c");
+        var washed = new MapProgress(queue.getFirst(), anchor, 8);
+        var clearing = c.sync(0, washed, anchor, false, true, now);
+        assert clearing.leader() && clearing.stage() == MapCheckpoint.Stage.CLEARING && clearing.tile() == -1;
+        c.finish(0, now + 500, now + 4500);
+        c.leave(now + 500); // No sync after finish.
+        assert MapCheckpoint.read(dir).stage == MapCheckpoint.Stage.WAITING;
+        a = new MapTeam(dir, queue, true, "a");
+        var waiting = a.join(p.lanes(), now + 3500);
+        assert waiting.nextAt() == now + 4500 && waiting.times().sheet(0, now + 3500).equals("00:02");
+        assert a.sync(0, washed, anchor, false, true, now + 4000).index() == 0;
+        assert a.sync(0, washed, anchor, false, true, now + 4500).index() == 1;
+        assert MapCheckpoint.read(dir).index == 1;
+        b = new MapTeam(dir, queue, false, "b");
+        assert b.join(p.lanes(), now + 5000).index() == 1; // Live team wins over local preference.
+        try {
+            MapTeam.reset(dir, now + 5000);
+            throw new AssertionError("Reset a live canvas");
+        } catch (MapTeam.Active expected) {}
+        a.leave(now + 5000);
+        b.leave(now + 6500);
+        assert Files.notExists(dir.resolve("board.json"));
+        assert MapCheckpoint.read(dir).index == 1;
+        now += 900_000;
+        var original = Files.readString(dir.resolve(MapCheckpoint.FILE));
+        var first = queue.getFirst();
+        var edited = new MapSheet(first.name(), first.blocks(), first.total(), "changed", first.colors());
+        for (var different : List.of(queue.reversed(), List.of(edited, queue.getLast()), List.of(first))) {
+            try {
+                new MapTeam(dir, different, true, "b").join(p.lanes(), now);
+                throw new AssertionError("Accepted a different saved queue");
+            } catch (MapTeam.Changed expected) {}
+            assert Files.readString(dir.resolve(MapCheckpoint.FILE)).equals(original);
         }
+        var d = new MapTeam(dir, queue, true, "d");
+        var resumed = d.join(p.lanes(), now);
+        assert resumed.index() == 1 && resumed.times().sheet(1, now).equals("00:02");
+        assert resumed.times().total(now).equals("00:05");
+        assert resumed.times().sheet(0, now).equals("00:02");
+        assert MapCheckpoint.read(MapTeam.directory(root, "other")) == null;
+        // Simulate a client crash. Its stale lanes disappear and offline time is excluded.
+        d.sync(1, washed, anchor, false, true, now + 1500);
+        now += 90_000;
+        var e = new MapTeam(dir, queue, true, "e");
+        var crash = e.join(p.lanes(), now);
+        assert crash.index() == 1 && crash.players() == 1;
+        assert crash.times().total(now).equals("00:06");
+        e.leave(now);
+        var expired = Files.writeString(dir.resolve("board.json"), "{truncated");
+        Files.setLastModifiedTime(expired, java.nio.file.attribute.FileTime.fromMillis(1));
+        var recovered = new MapTeam(dir, queue, true, "b");
+        assert recovered.join(p.lanes(), now).index() == 1;
+        recovered.leave(now);
+        var restart = new MapTeam(dir, queue, false, "a");
+        assert restart.join(p.lanes(), now).index() == 0;
+        try {
+            d.sync(1, washed, anchor, false, true, now);
+            throw new AssertionError("Stale worker rejoined a replacement run");
+        } catch (MapTeam.Conflict expected) {}
+        restart.leave(now);
+        Files.writeString(dir.resolve(MapCheckpoint.FILE), "{broken");
+        try {
+            new MapTeam(dir, queue, true, "a").join(p.lanes(), now);
+            throw new AssertionError("Overwrote malformed progress");
+        } catch (MapCheckpoint.Invalid expected) {}
+        MapTeam.reset(dir, now);
+        assert MapCheckpoint.read(dir) == null;
+        Files.delete(dir.resolve("lock"));
+        Files.delete(dir);
     }
 
     private static NbtCompound sample() {

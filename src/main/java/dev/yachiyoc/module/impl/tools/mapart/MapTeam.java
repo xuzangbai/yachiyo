@@ -1,38 +1,52 @@
 package dev.yachiyoc.module.impl.tools.mapart;
 
-import com.google.gson.Gson;
-import com.google.gson.JsonParseException;
 import net.minecraft.util.math.BlockPos;
 
 import java.io.IOException;
 import java.nio.channels.FileChannel;
+import java.nio.channels.FileLock;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.util.*;
+import java.util.concurrent.locks.LockSupport;
 
-import static java.nio.file.StandardCopyOption.*;
+import static dev.yachiyoc.module.impl.tools.mapart.MapCheckpoint.Stage.*;
 import static java.nio.file.StandardOpenOption.*;
 
-/** One small, local board per server/dimension/platform. No socket, shared game directory or server mod. */
+/** Live workers and observations expire. The ordered queue and its handoff state survive all clients. */
 final class MapTeam {
     static final long LEASE = 6000;
-    private static final Gson JSON = new Gson();
+    private static final String BOARD = "board.json";
     private final String member = UUID.randomUUID().toString();
-    private final String queue;
-    private final int count;
+    private final String player;
+    private final List<MapCheckpoint.Sheet> queue;
     private final Path directory;
-    private Board solo = new Board();
+    private final boolean resume;
+    private String run;
     private long renewed;
-    private long finishedAt, advanceAt;
 
     private static final class Board {
-        String queue;
+        String run;
         int index, lanes;
         Map<String, Worker> workers = new LinkedHashMap<>();
-        String pixels;
-        String leader;
-        long stableSince, nextAt;
-        MapTimes times;
+        String pixels, leader;
+        long stableSince;
+
+        void expire(long now) {
+            // Clients sample their tick time before contending for the lock, so timestamps can overlap.
+            workers.values().removeIf(w -> now - w.last >= LEASE || w.last - now >= LEASE);
+            if (leader != null && !workers.containsKey(leader)) leader = null;
+        }
+
+        void clearLanes(int sheet) {
+            index = sheet;
+            leader = pixels = null;
+            stableSince = 0;
+            workers.values().forEach(w -> {
+                w.tile = -1;
+                w.wet = w.busy = false;
+            });
+        }
     }
 
     private static final class Worker {
@@ -42,136 +56,223 @@ final class MapTeam {
     }
 
     record Assignment(int index, int tile, BitSet others, int players, boolean leader, long nextAt,
-                      MapTimes times) {}
+                      MapTimes times, MapCheckpoint.Stage stage, MapCheckpoint.Delivery delivery) {}
 
-    MapTeam(Path root, String platform, List<MapSheet> sheets) {
-        directory = root == null ? null : root.resolve(key(platform + "/lanes"));
-        queue = key(String.join("/", sheets.stream().map(MapSheet::fingerprint).toList()));
-        count = sheets.size();
+    MapTeam(Path directory, List<MapSheet> sheets, boolean resume, String player) {
+        this.directory = directory;
+        this.queue = MapCheckpoint.describe(sheets);
+        this.resume = resume;
+        this.player = player;
     }
 
-    private static String key(String value) {
-        return UUID.nameUUIDFromBytes(value.getBytes(StandardCharsets.UTF_8)).toString();
+    static Path directory(Path root, String platform) {
+        return root.resolve(UUID.nameUUIDFromBytes((platform + "/lanes").getBytes(StandardCharsets.UTF_8)).toString());
     }
 
     boolean valid(long now) { return renewed != 0 && now >= renewed && now - renewed < LEASE - 1000; }
 
-    void finish(long now, long nextAt) {
-        finishedAt = now;
-        advanceAt = nextAt;
+    // Register first so a late joiner never scans, walks or prints against its own idea of the sheet.
+    Assignment join(int lanes, long now) throws IOException {
+        return update(-1, lanes, null, null, false, false, now);
     }
 
     Assignment sync(int index, MapProgress progress, BlockPos player, boolean busy, boolean available, long now)
             throws IOException {
-        if (directory == null) return assign(solo, index, progress, player, busy, available, now);
-        Files.createDirectories(directory);
+        return update(index, progress.lanes(), progress, player, busy, available, now);
+    }
+
+    private Assignment update(int index, int lanes, MapProgress progress, BlockPos pos, boolean busy,
+                              boolean available, long now) throws IOException {
+        if (run == null) Files.createDirectories(directory);
         try (var channel = FileChannel.open(directory.resolve("lock"), CREATE, WRITE);
              var lock = channel.tryLock()) {
-            if (lock == null) return null; // Never wait on the render thread for another client.
-            Board board = read();
-            var result = assign(board, index, progress, player, busy, available, now);
-            write(board);
-            return result;
+            if (lock == null) return null;
+            Board board = board(directory);
+            var state = current(board, now);
+            if (board.index != state.index) board.clearLanes(state.index);
+            if (board.lanes != lanes && (progress == null || state.index == index)) {
+                if (board.workers.keySet().stream().anyMatch(id -> !id.equals(member))) throw new Conflict();
+                board.lanes = lanes;
+                board.workers.values().forEach(worker -> worker.tile = -1);
+            }
+            Worker me = board.workers.computeIfAbsent(member, k -> new Worker());
+            me.last = now;
+            var taken = new BitSet();
+            if (index == state.index && progress != null) {
+                me.busy = busy;
+                me.wet = progress.wet();
+                if (state.stage == WAITING) advance(state, board, now);
+                if (index == state.index && state.stage == PRINTING) {
+                    for (var w : board.workers.values()) if (w != me && w.tile >= 0) taken.set(w.tile);
+                    assign(board, me, progress, pos, taken, available, now);
+                } else if (state.stage == CLEARING || state.stage == DELIVERY) {
+                    if (board.leader == null && available && (state.delivery == null || player.equals(state.delivery.player())))
+                        board.leader = member;
+                }
+            }
+            if (now - state.savedAt >= 5000 && state.stage != COMPLETE) state.save(directory, now);
+            MapCheckpoint.write(directory.resolve(BOARD), board);
+            renewed = now;
+            run = state.run;
+            return new Assignment(state.index, me.tile, taken, board.workers.size(), member.equals(board.leader),
+                    state.nextAt, state.times, state.stage, state.delivery);
         }
     }
 
-    private Assignment assign(Board board, int index, MapProgress progress, BlockPos player,
-                              boolean busy, boolean available, long now) throws IOException {
+    private MapCheckpoint current(Board board, long now) throws IOException {
+        var state = MapCheckpoint.read(directory);
+        // Never let a stalled client recreate a run that another client completed or reset.
+        if (run != null && (state == null || !run.equals(state.run))) throw new Conflict();
         boolean returning = board.workers.containsKey(member);
-        board.workers.values().removeIf(w -> now - w.last >= LEASE || now < w.last);
-        if (board.workers.isEmpty()) {
-            if (!returning) board.times = null;
-            board.queue = queue;
-            board.index = index;
-            board.leader = board.pixels = null;
-            board.nextAt = board.stableSince = 0;
+        long last = board.workers.values().stream().mapToLong(w -> w.last).max().orElse(0);
+        board.expire(now);
+        if (!board.workers.isEmpty()) {
+            if (state == null || !state.run.equals(board.run) || !queue.equals(state.queue)) throw new Conflict();
+            return state;
         }
-        if (!queue.equals(board.queue)) throw new Conflict();
-        if (board.times == null) board.times = new MapTimes(now);
-        if (board.lanes != progress.lanes() && board.index == index) {
-            if (board.workers.keySet().stream().anyMatch(id -> !id.equals(member))) throw new Conflict();
-            board.lanes = progress.lanes();
+        if (run == null && (state == null || state.stage == COMPLETE || !resume)) {
+            state = new MapCheckpoint(queue, now);
+        } else {
+            if (!queue.equals(state.queue)) throw new Changed();
+            if (!returning) {
+                long paused = state.run.equals(board.run) ? Math.max(last, state.savedAt) : state.savedAt;
+                state.times.resume(paused, now);
+            }
+        }
+        state.save(directory, now);
+        board.run = state.run;
+        board.clearLanes(state.index);
+        return state;
+    }
+
+    private void advance(MapCheckpoint state, Board board, long now) throws IOException {
+        // Each client can see a different set of chunks. Never start the next sheet into flowing water.
+        if (board.workers.values().stream().anyMatch(w -> w.wet)) {
+            if (state.nextAt >= now + 1200) return;
+            state.nextAt = now + 1200;
+        } else {
+            if (now < state.nextAt) return;
+            state.index++;
+            state.times.next(now);
+            state.stage = PRINTING;
+            state.nextAt = 0;
+            board.clearLanes(state.index);
+        }
+        state.save(directory, now);
+    }
+
+    private void assign(Board board, Worker me, MapProgress progress, BlockPos pos, BitSet taken,
+                        boolean available, long now) throws IOException {
+        if (board.leader != null) return;
+        if (board.workers.size() > 1 || board.pixels != null) {
+            byte[] data = board.pixels == null ? new byte[MapSheet.AREA] : Base64.getDecoder().decode(board.pixels);
+            if (data.length != MapSheet.AREA) throw new IOException("Invalid map progress");
+            progress.share(data, taken);
+            board.pixels = Base64.getEncoder().encodeToString(data);
+        }
+        if (!me.busy && (!available || me.tile < 0 || progress.finished(me.tile))) {
+            if (me.tile < 0) me.north = pos.getZ() >= progress.origin.getZ() + MapSheet.SIDE / 2;
+            me.tile = available ? progress.nextLane(me.tile, taken, me.north) : -1;
+        }
+        if (progress.done < progress.sheet.total() || board.workers.values().stream().anyMatch(w -> w.busy))
+            board.stableSince = 0;
+        else if (board.stableSince == 0) board.stableSince = now;
+        else if (available && now - board.stableSince >= 1000) {
+            board.leader = member;
             board.workers.values().forEach(worker -> worker.tile = -1);
         }
-        Worker me = board.workers.computeIfAbsent(member, k -> new Worker());
-        me.last = now;
-        me.busy = busy;
-        me.wet = progress.wet();
-        renewed = now;
-        if (finishedAt != 0 && member.equals(board.leader) && index == board.index && board.nextAt == 0) {
-            board.times.finish(index, finishedAt, index + 1 == count);
-            board.nextAt = advanceAt;
-        }
-        finishedAt = 0;
-        // Each client can see a different set of chunks. Never start the next sheet into flowing water.
-        if (board.nextAt != 0 && board.index + 1 < count && board.workers.values().stream().anyMatch(w -> w.wet))
-            board.nextAt = Math.max(board.nextAt, now + 1200);
-        if (board.nextAt != 0 && now >= board.nextAt && board.index < count) {
-            board.index++;
-            if (board.index < count) board.times.next(now);
-            board.pixels = board.leader = null;
-            board.nextAt = board.stableSince = 0;
-            for (Worker worker : board.workers.values()) worker.tile = -1;
-        }
-        var taken = new BitSet();
-        for (var w : board.workers.values()) if (w != me && w.tile >= 0) taken.set(w.tile);
-        if (board.index == index && board.nextAt == 0) {
-            if (board.leader != null && !board.workers.containsKey(board.leader)) board.leader = null;
-            if (board.leader == null) {
-                if (directory != null) {
-                    byte[] data = board.pixels == null ? new byte[MapSheet.AREA] : Base64.getDecoder().decode(board.pixels);
-                    if (data.length != MapSheet.AREA) throw new IOException("Invalid map progress");
-                    progress.share(data, taken);
-                    board.pixels = Base64.getEncoder().encodeToString(data);
-                }
-                if (!busy && (!available || me.tile < 0 || progress.finished(me.tile))) {
-                    if (me.tile < 0) me.north = player.getZ() >= progress.origin.getZ() + MapSheet.SIDE / 2;
-                    me.tile = available ? progress.nextLane(me.tile, taken, me.north) : -1;
-                }
-                if (progress.done < progress.sheet.total() || board.workers.values().stream().anyMatch(w -> w.busy))
-                    board.stableSince = 0;
-                else if (board.stableSince == 0) board.stableSince = now;
-                else if (available && now - board.stableSince >= 1000) board.leader = member;
+    }
+
+    // Ordinary sync skips busy ticks. A handoff or leave must commit before returning, but a
+    // suspended peer must never be able to freeze another client's render thread indefinitely.
+    private static FileLock commitLock(FileChannel channel) throws IOException {
+        long start = System.nanoTime();
+        do {
+            var lock = channel.tryLock();
+            if (lock != null) return lock;
+            LockSupport.parkNanos(1_000_000);
+        } while (System.nanoTime() - start < 250_000_000);
+        throw new IOException("Map canvas lock timeout");
+    }
+
+    void delivering(int index, MapCheckpoint.Delivery delivery, long now) throws IOException {
+        commit(index, DELIVERY, delivery, now, 0);
+    }
+
+    void clearing(int index, long now) throws IOException {
+        commit(index, CLEARING, null, now, 0);
+    }
+
+    void finish(int index, long now, long nextAt) throws IOException {
+        commit(index, index + 1 == queue.size() ? COMPLETE : WAITING, null, now, nextAt);
+    }
+
+    private void commit(int index, MapCheckpoint.Stage stage, MapCheckpoint.Delivery delivery, long now, long nextAt)
+            throws IOException {
+        try (var channel = FileChannel.open(directory.resolve("lock"), CREATE, WRITE);
+             var lock = commitLock(channel)) {
+            Board board = board(directory);
+            var state = MapCheckpoint.read(directory);
+            if (!valid(now) || state == null || !state.run.equals(run) || !state.run.equals(board.run)
+                    || state.index != index || !member.equals(board.leader) || state.stage == WAITING)
+                throw new Conflict();
+            state.stage = stage;
+            state.delivery = delivery;
+            if (stage == WAITING || stage == COMPLETE) {
+                state.times.finish(index, now, stage == COMPLETE);
+                if (stage == COMPLETE) state.index++;
+                else state.nextAt = nextAt;
             }
+            state.save(directory, now);
         }
-        return new Assignment(board.index, me.tile, taken, board.workers.size(), member.equals(board.leader),
-                board.nextAt, board.times);
     }
 
-    private Board read() throws IOException {
-        Path path = directory.resolve("board.json");
-        if (!Files.exists(path)) return new Board();
+    private static Board board(Path directory) throws IOException {
+        var path = directory.resolve(BOARD);
         try {
-            var board = JSON.fromJson(Files.readString(path), Board.class);
-            if (board == null || board.workers == null) throw new IOException("Empty map board");
+            var board = MapCheckpoint.read(path, Board.class);
+            if (board == null) return new Board();
+            if (board.workers == null || board.workers.containsValue(null)) throw new MapCheckpoint.Invalid();
             return board;
-        } catch (JsonParseException bad) {
-            throw new IOException(bad);
+        } catch (MapCheckpoint.Invalid bad) {
+            // A damaged, abandoned lease file must not make a valid checkpoint unusable.
+            if (System.currentTimeMillis() - Files.getLastModifiedTime(path).toMillis() < LEASE) throw bad;
+            return new Board();
         }
     }
 
-    private void write(Board board) throws IOException {
-        Path temp = directory.resolve("board.tmp"), target = directory.resolve("board.json");
-        Files.writeString(temp, JSON.toJson(board));
-        try {
-            Files.move(temp, target, ATOMIC_MOVE, REPLACE_EXISTING);
-        } catch (AtomicMoveNotSupportedException e) {
-            Files.move(temp, target, REPLACE_EXISTING);
+    void leave(long now) throws IOException {
+        if (run == null) return;
+        try (var channel = FileChannel.open(directory.resolve("lock"), CREATE, WRITE);
+             var lock = commitLock(channel)) {
+            Board board = board(directory);
+            if (!run.equals(board.run) || board.workers.remove(member) == null) return;
+            board.expire(now);
+            if (board.workers.isEmpty()) {
+                var state = MapCheckpoint.read(directory);
+                if (state != null && run.equals(state.run)) {
+                    if (state.stage == COMPLETE) Files.deleteIfExists(directory.resolve(MapCheckpoint.FILE));
+                    else state.save(directory, now);
+                }
+                Files.deleteIfExists(directory.resolve(BOARD));
+            } else MapCheckpoint.write(directory.resolve(BOARD), board);
         }
     }
 
-    void leave() throws IOException {
-        if (directory == null || renewed == 0) return;
+    static void reset(Path directory, long now) throws IOException {
+        if (!Files.exists(directory)) return;
         try (var channel = FileChannel.open(directory.resolve("lock"), CREATE, WRITE);
              var lock = channel.tryLock()) {
-            if (lock == null) return; // Lease expiry will release this client's work.
-            Board board = read();
-            if (board.workers.remove(member) != null) {
-                if (board.workers.isEmpty()) Files.deleteIfExists(directory.resolve("board.json"));
-                else write(board);
-            }
+            if (lock == null) throw new Active();
+            Board board = board(directory);
+            board.expire(now);
+            if (!board.workers.isEmpty()) throw new Active();
+            Files.deleteIfExists(directory.resolve(MapCheckpoint.FILE));
+            Files.deleteIfExists(directory.resolve(BOARD));
         }
     }
 
     static final class Conflict extends IOException {}
+    static final class Changed extends IOException {}
+    static final class Active extends IOException {}
 }

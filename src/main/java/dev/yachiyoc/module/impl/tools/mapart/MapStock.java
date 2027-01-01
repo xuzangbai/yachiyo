@@ -1,26 +1,28 @@
 package dev.yachiyoc.module.impl.tools.mapart;
 
-import net.minecraft.block.DyedCarpetBlock;
 import net.minecraft.entity.player.PlayerInventory;
-import net.minecraft.item.BlockItem;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
+import net.minecraft.item.Items;
 
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.IntFunction;
 
 /** Assign slots in walking order, independently of the order in which chests are opened. */
 final class MapStock {
     record Move(int source, int hotbar) {}
 
-    private static boolean plain(ItemStack stack) {
-        return stack.getItem() instanceof BlockItem item && item.getBlock() instanceof DyedCarpetBlock
-                && stack.getComponentChanges().isEmpty();
-    }
+    // Only these registered items can be discarded, regardless of stack name or components.
+    private static final Set<Item> CARPETS = Set.of(
+            Items.WHITE_CARPET, Items.ORANGE_CARPET, Items.MAGENTA_CARPET, Items.LIGHT_BLUE_CARPET,
+            Items.YELLOW_CARPET, Items.LIME_CARPET, Items.PINK_CARPET, Items.GRAY_CARPET,
+            Items.LIGHT_GRAY_CARPET, Items.CYAN_CARPET, Items.PURPLE_CARPET, Items.BLUE_CARPET,
+            Items.BROWN_CARPET, Items.GREEN_CARPET, Items.RED_CARPET, Items.BLACK_CARPET);
 
     // A chest quick-move can fill all nine slots with a single colour. Keep one
     // stack per colour and put the most used missing colour in a spare slot.
@@ -31,7 +33,7 @@ final class MapStock {
             var stack = inventory.apply(i);
             if (stack.isEmpty()) {
                 spare = i;
-            } else if (plain(stack)) {
+            } else if (CARPETS.contains(stack.getItem())) {
                 boolean keep = demand.containsKey(stack.getItem()) && present.add(stack.getItem());
                 if (!keep && spare < 0) spare = i;
             }
@@ -41,7 +43,7 @@ final class MapStock {
         for (int i = PlayerInventory.HOTBAR_SIZE; i < PlayerInventory.MAIN_SIZE; i++) {
             var stack = inventory.apply(i);
             int need = demand.getOrDefault(stack.getItem(), 0);
-            if (need > most && !present.contains(stack.getItem()) && plain(stack)) {
+            if (need > most && !present.contains(stack.getItem()) && CARPETS.contains(stack.getItem())) {
                 best = i;
                 most = need;
             }
@@ -50,7 +52,7 @@ final class MapStock {
     }
 
     private static final class Colour {
-        int have, capacity, used, ordinary;
+        int have, capacity, used;
     }
 
     private final Map<Item, Colour> colours = new IdentityHashMap<>();
@@ -66,15 +68,13 @@ final class MapStock {
                 free++;
                 continue;
             }
-            var colour = colours.get(stack.getItem());
+            var item = stack.getItem();
+            var colour = colours.get(item);
             if (colour != null) {
                 colour.have += stack.getCount();
-                colour.capacity += stack.getComponentChanges().isEmpty() ? stack.getMaxCount() : stack.getCount();
+                colour.capacity += stack.getMaxCount();
             }
-            if (drop && plain(stack)) {
-                candidates.add(i);
-                if (colour != null) colour.ordinary += stack.getCount();
-            }
+            if (drop && CARPETS.contains(item)) candidates.add(i);
         }
 
         // Plan whole stacks together. Two stacks may each be safe to drop, but not both.
@@ -83,8 +83,7 @@ final class MapStock {
             var stack = inventory.apply(i);
             var colour = colours.get(stack.getItem());
             if (colour != null) {
-                if (colour.ordinary - stack.getCount() < keep.get(stack.getItem())) continue;
-                colour.ordinary -= stack.getCount();
+                if (colour.have - stack.getCount() < keep.get(stack.getItem())) continue;
                 colour.have -= stack.getCount();
                 colour.capacity -= stack.getMaxCount();
             }

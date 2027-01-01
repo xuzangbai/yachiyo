@@ -17,6 +17,7 @@ import net.minecraft.util.hit.BlockHitResult;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Direction;
 
+import java.io.IOException;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -34,16 +35,25 @@ final class MapFinisher {
     private Step step = Step.CENTER;
     private int wait, settling, retries;
     private BlockPos table, output, anvil;
-    private boolean triggered;
+    private boolean triggered, clearing;
 
     boolean triggered() { return triggered; }
 
-    MapFinisher(MapActions actions, String name) {
+    MapFinisher(MapActions actions, String name, MapTeam.Assignment assignment) {
         this.actions = actions;
         mc = actions.mc;
         job = actions.job;
         center = actions.origin.add(64, 0, 64);
         this.name = name.substring(0, Math.min(name.length(), AnvilScreenHandler.MAX_NAME_LENGTH));
+        clearing = assignment.stage() == MapCheckpoint.Stage.CLEARING;
+        var pending = assignment.delivery();
+        if (pending != null) {
+            id = new MapIdComponent(pending.map());
+            output = BlockPos.fromLong(pending.box());
+            triggered = pending.triggered();
+            step = Step.CHECK;
+            wait = 10;
+        }
     }
 
     private boolean center() {
@@ -55,18 +65,24 @@ final class MapFinisher {
         return true;
     }
 
-    boolean tick() {
+    boolean tick() throws IOException {
         if (wait > 0) { wait--; return false; }
         job.status("finish_" + step.name().toLowerCase(java.util.Locale.ROOT));
         var stations = actions.stations;
         switch (step) {
             case CENTER -> {
-                if (job.output() == MapArt.Output.PRINT && !job.flushNext()) return true;
+                if ((clearing || job.output() == MapArt.Output.PRINT) && !job.flushNext()) return true;
                 if (!center() || ++settling < 25) return false;
                 if (settling == 25) stations.scanCenter(mc.world);
+                if (clearing) {
+                    step = Step.CLEAR;
+                    return false;
+                }
                 output = stations.find(Items.REDSTONE_BLOCK, center);
                 if (job.output() == MapArt.Output.PRINT || output == null && job.output() == MapArt.Output.AUTO
                         && !stations.labels.containsValue(Items.REDSTONE)) {
+                    if (!job.flushNext()) return true;
+                    job.clearing();
                     step = Step.CLEAR;
                     return false;
                 }
@@ -115,7 +131,11 @@ final class MapFinisher {
             case LOCK -> lock();
             case VERIFY -> {
                 int map = newMap();
-                if (map < 0 || !actions.hold(map)) return false;
+                if (map < 0) return false;
+                // The server assigns the locked copy a new ID via the table's slot update.
+                // Closing before that update leaves the client looking at the old map.
+                actions.close();
+                if (!actions.hold(map)) return false;
                 var state = FilledMapItem.getMapState(mc.player.getMainHandStack(), mc.world);
                 if (state == null || !state.locked) return false;
                 step = job.rename() ? Step.RENAME : Step.OUTPUT;
@@ -130,6 +150,8 @@ final class MapFinisher {
                     job.status("map_missing");
                     return false;
                 }
+                // Save the exact locked map before the transfer. Only its owner can check the result.
+                job.delivering(new MapCheckpoint.Delivery(mc.player.getUuidAsString(), id.id(), output.asLong(), triggered));
                 actions.quick(handler, actions.inventorySlot(handler, map));
                 wait = 8;
                 step = Step.CHECK;
@@ -137,7 +159,11 @@ final class MapFinisher {
             case CHECK -> {
                 if (actions.find(this::mine) < 0) {
                     actions.close();
-                    step = Step.CLEAR;
+                    if (triggered || !job.flushNext()) return true;
+                    job.clearing();
+                    // A restored transfer started at CHECK and has not surveyed the wash trigger yet.
+                    clearing = true;
+                    step = settling == 0 ? Step.CENTER : Step.CLEAR;
                 } else {
                     // Keep the lid open when full. Reopening a trapped output would send another pulse.
                     job.status("output_full");
@@ -217,7 +243,6 @@ final class MapFinisher {
                 existing.add(id);
                 actions.quick(h, 2);
                 id = null;
-                actions.close();
                 wait = 8;
                 step = Step.VERIFY;
             }
